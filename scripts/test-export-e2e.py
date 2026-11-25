@@ -70,6 +70,11 @@ FIXTURES = {
     # given VITC at test time (FIXTURE_VITC)
     "pal_yc5_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     "ntsc_yc_vitc": ("src/tbc-video-export/tests/files", "ntsc_svideo", "NTSC"),
+    # pal_yc5 with export segments set (as tbc-analyse's Edit tab saves them):
+    # exported part by part with their framing, then joined
+    "pal_segments": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    # one segment's framing moved past the picture edge (ffmpeg crop/pad shift)
+    "pal_segments_edge": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
 }
 
 
@@ -122,7 +127,15 @@ def build_secam_composite(rel_dir: Path, base: str, dest: Path):
 FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite}
 
 # videoParameters overrides written into a fixture's copied .tbc.json
-FIXTURE_JSON_OVERRIDES = {"pal_yc_mono": {"chromaDecoder": "mono"}}
+FIXTURE_JSON_OVERRIDES = {
+    "pal_yc_mono": {"chromaDecoder": "mono"},
+    "pal_segments": {"UserSegmentsJson": json.dumps([
+        {"start": 1, "end": 2, "offsetX": 0, "offsetY": 0},
+        {"start": 4, "end": 5, "offsetX": 8, "offsetY": 4}])},
+    "pal_segments_edge": {"UserSegmentsJson": json.dumps([
+        {"start": 1, "end": 2, "offsetX": 0, "offsetY": 0},
+        {"start": 3, "end": 4, "offsetX": -200, "offsetY": 40}])},
+}
 # VITC written into both fields of each frame: (timecode per frame, frames per second)
 FIXTURE_VITC = {
     # two frames, then a cut to another timecode
@@ -385,7 +398,7 @@ def run_bytes(cmd):
 
 def probe(env: Env, path: Path):
     cmd = env.ffprobe + ["-v", "error", "-count_frames", "-show_entries",
-           "format=format_name:stream=codec_type,codec_name,width,height,pix_fmt,field_order,display_aspect_ratio,"
+           "format=format_name:format_tags:stream=codec_type,codec_name,width,height,pix_fmt,field_order,display_aspect_ratio,"
            "nb_read_frames,sample_rate,channels", "-of", "json", str(path)]
     code, out, err = run(cmd, os.environ, None, 300)
     if code != 0:
@@ -511,6 +524,10 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
         texts = [cue.splitlines()[2] for cue in cues if len(cue.splitlines()) == 3]
         if texts != expect["timecode_cues"]:
             problems.append(f"timecode cues {texts}, expected {expect['timecode_cues']}")
+    if expect.get("format_tag"):
+        tags = {k.lower() for k in data.get("format", {}).get("tags", {})}
+        if expect["format_tag"] not in tags:
+            problems.append(f"format tag {expect['format_tag']} missing (has {sorted(tags)})")
     for sidecar in expect.get("sidecars", []):
         if not (out_base.parent / (out_base.name + sidecar)).is_file():
             problems.append(f"missing sidecar {out_base.name}{sidecar}")
@@ -690,6 +707,26 @@ def cli_cases(env: Env, level: str):
     option_cases.append(("mxf-web-stays-progressive", "secam_yc",
                          ["--profile", "h264_web", "--profile-container", "mxf", "--length", "2"],
                          {"codec": "h264", "ext": "mxf", "field_order": "progressive"}))
+    # Export segments: the gaps are cut, each part keeps its framing (moved
+    # inside the decoder window or shifted in ffmpeg past the edge), and the
+    # joined file keeps the parts' size, field order and tags in every container
+    seg = {"frames": 4, "width": 928, "height": h["PAL"]}
+    option_cases += [
+        ("segments-mkv", "pal_segments", ["--audio-track", str(env.source / AUDIO_TRACK)],
+         {**seg, "ext": "mkv", "format_tag": "tbc_segments", "_audio": 1}),
+        ("segments-mxf-prores", "pal_segments", ["--profile", "prores_hq", "--profile-container", "mxf"],
+         {**seg, "codec": "prores", "ext": "mxf", "field_order_matches_resolved": True}),
+        ("segments-mp4-h264", "pal_segments", ["--profile", "h264", "--profile-container", "mp4"],
+         {**seg, "codec": "h264", "ext": "mp4"}),
+        ("segments-d10", "pal_segments", ["--profile", "d10"],
+         {"frames": 4, "codec": "mpeg2video", "ext": "mxf", "width": 720, "height": 608,
+          "field_order_matches_resolved": True}),
+        # web deinterlaces to double rate: 4 frames -> 8
+        ("segments-web", "pal_segments", ["--profile", "h264_web"],
+         {"frames": 8, "codec": "h264", "field_order": "progressive"}),
+        ("segments-past-edge", "pal_segments_edge", [], {**seg, "format_tag": "tbc_segments"}),
+        ("segments-ignored", "pal_segments", ["--ignore-segments", "--length", "5"], {**seg, "frames": 5}),
+    ]
     decoders = [("PAL2D", "pal_yc"), ("TRANSFORM2D", "pal_cvbs"), ("TRANSFORM3D", "pal_cvbs"),
                 ("NTSC1D", "ntsc_cvbs"), ("NTSC2D", "ntsc_cvbs"), ("NTSC3D", "ntsc_ld"),
                 ("NTSC3DNOADAPT", "ntsc_ld"), ("MONO", "pal_cvbs"), ("SECAM", "secam_yc")]
@@ -704,7 +741,8 @@ def cli_cases(env: Env, level: str):
                 "mxf-interlace-d10-secam_yc", "mxf-web-stays-progressive", "d10-d1-pal", "d10-d1-ntsc", "mono-yc-luma-only-pal_yc", "mono-yc-luma-only-secam_yc", "secam-bars", "secam-bars-web", "secam-bars-cvbs", "mesecam-bars",
                 "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "vbi",
                 "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
-                "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined"}
+                "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined",
+                "segments-mkv", "segments-mxf-prores", "segments-past-edge"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
         audio = expect.pop("_audio", 0)
@@ -934,11 +972,18 @@ def gui_cases(env: Env, level: str):
     ffv1_case("gui-mesecam-bars-dropout-heavy", [("dropoutModeComboBox", "heavy")] + secam_range,
               fixture="mesecam_yc", expect={"bars": "tfb"})
 
+    # A source with export segments (tbc-analyse's Edit tab) exports joined
+    ffv1_case("gui-segments", [], fixture="pal_segments",
+              expect={"frames": 4, "format_tag": "tbc_segments"})
+    cases.append(Case("gui", "gui-segments-prores", "pal_segments",
+                      widgets=[("profileComboBox", "prores")],
+                      expect={"codec": "prores", "frames": 4}))
+
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
                 "framing-ntsc-", "lossy-warning-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
-                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only")
+                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only", "gui-segments")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
     return cases
 
