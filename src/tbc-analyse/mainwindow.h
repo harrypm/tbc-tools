@@ -54,6 +54,7 @@
 #include "closedcaptionsdialog.h"
 #include "videoparametersdialog.h"
 #include "chromadecoderconfigdialog.h"
+#include "editsegmentswidget.h"
 #include "exportdialog.h"
 #include "vbiexportdialog.h"
 #include "metadataconversiondialog.h"
@@ -248,6 +249,8 @@ private:
     ChromaDecoderConfigDialog *chromaDecoderConfigDialog;
     MetadataConversionDialog *metadataConversionDialog;
     MetadataStatusDialog *metadataStatusDialog;
+    EditSegmentsWidget *editSegmentsWidget = nullptr;
+    int editSegmentAtCurrentFrame() const;
     ExportDialog *exportDialog;
     VbiExportDialog *vbiExportDialog = nullptr;
     AudioAlignmentDialog *audioAlignmentDialog = nullptr;
