@@ -77,8 +77,7 @@ class ProcessHandler:
             await asyncio.wait(pending)
 
         if self._has_run:
-            self._normalize_mkv_display_aspect()
-            self._normalize_mxf_interlace()
+            self.normalize_output()
             self._finish_mov_timecode_track()
             self._print_completion_message()
 
@@ -95,6 +94,15 @@ class ProcessHandler:
             self._user_cancellation_event.set()
 
         self._stop_event.set()
+
+    def normalize_output(self) -> None:
+        """Fix the container metadata FFmpeg writes wrongly into the output.
+
+        Also run on a joined segmented export, whose stream-copy join is muxed
+        afresh by FFmpeg.
+        """
+        self._normalize_mkv_display_aspect()
+        self._normalize_mxf_interlace()
 
     def _normalize_mkv_display_aspect(self) -> None:
         """Normalize anamorphic MKV display dimensions to whole-pixel units.
