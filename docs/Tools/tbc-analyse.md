@@ -193,6 +193,8 @@ The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit ta
 * With the playhead inside a segment, the picture shows that segment's active area: the boundary, the Hybrid view's levelled window and the Active-only view's trim all follow it. Dragging the area's left, right or top edge moves it for that segment only (its X and Y offsets), and the Video Parameters dialog shows and edits that segment's area (other parameters still apply to the whole source). The **Start** and **End** fields fine-tune the segment under the playhead; **Remove** deletes it.
 * Y offsets are even: an odd line shift would swap the field order. Every segment exports at the same size; where a moved area goes past the picture edge, the gap is black. An offset that moves the whole area off the picture is refused.
 * When segments exist, the export renders them in timeline order and joins them into one file, keeping the parts' field order (MXF is re-flagged after the join), display aspect and metadata tags. With no segments the export uses the in/out range as before.
+* With a D1 output size the offsets move the D1 raster itself, in the same samples and lines, so the size and the pixel aspect stay those of D1.
+* A joined file carries a timecode per frame only in MKV (the `Timecode` subtitle track). A joined MOV has the start timecode of its first segment only, so it is wrong after the first cut.
 * Segments are saved in the metadata (`UserSegmentsJson`) and recorded in MKV exports (`tbc_segments` tag and the attached metadata JSON). `tbc-video-export --ignore-segments` exports the plain range instead.
 
 ## Export tab and unsaved metadata changes

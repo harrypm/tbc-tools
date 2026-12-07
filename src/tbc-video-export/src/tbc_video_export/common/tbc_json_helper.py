@@ -92,16 +92,6 @@ class TBCJsonHelper:
         return self._get_video_parameter_int("fieldWidth")
 
     @cached_property
-    def active_video_start(self) -> int | None:
-        """Return activeVideoStart from videoParameters when available."""
-        return self._get_video_parameter_int("activeVideoStart")
-
-    @cached_property
-    def active_video_end(self) -> int | None:
-        """Return activeVideoEnd from videoParameters when available."""
-        return self._get_video_parameter_int("activeVideoEnd")
-
-    @cached_property
     def user_segments(self) -> list[dict[str, int]]:
         """Return the export segments set in tbc-analyse (UserSegmentsJson).
 
