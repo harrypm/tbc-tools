@@ -197,6 +197,7 @@ The Export tab exposes two metadata controls that map directly to supported `tbc
 * `Include FFmpeg metadata + CC` (enabled by default)
   * Adds `--export-metadata`.
   * Generates FFmpeg-compatible metadata and closed captions (SCC) via `tbc-export-metadata` and feeds those into the muxing step when supported by the chosen container/profile.
+  * When the capture has VITC, the timecode of every exported frame goes into the file, breaks included: a timecode track in MOV, and a subtitle track named `Timecode` (one cue per frame, off unless selected) in MKV. See [tbc-export-metadata](tbc-export-metadata.md#timecode-track-files-for-muxing).
 * `Disable decode JSON attachment`
   * Adds `--no-attach-json`.
   * Only disables embedding the decode `.tbc.json` as an attachment in containers that support attachments (for example MKV).

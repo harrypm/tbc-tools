@@ -16,9 +16,10 @@ Timecode on a tape can sit in two places: in the vertical interval of the pictur
 4. The start timecode of an export is the timecode of its first frame in that track:
    - `tbc-export-metadata --ffmetadata` writes it as `timecode=`.
    - `tbc-video-export` passes it as `-timecode` when `--export-metadata` is off. `TBCJsonHelper.get_timecode()` in `tbc_json_helper.py` is a Python port of the same rules.
-5. What FFmpeg does with the start timecode (checked with the dev-shell FFmpeg): MOV gets a real `tmcd` data track; MKV gets a `TIMECODE` tag and no track.
-
-So a MOV export of a capture with unbroken VITC already carries a correct timecode track. Everything below is about the cases that does not cover.
+5. What FFmpeg does with the start timecode (checked with the dev-shell FFmpeg 7.1): MOV gets a `tmcd` track with a single sample; MKV gets a `TIMECODE` tag and no track.
+6. The whole track goes into the export when `tbc-video-export --export-metadata` is used (see "Carrying the whole track" below):
+   - MOV: `tbc-export-metadata --timecode-mov` writes a QuickTime file holding only a `tmcd` track with one sample per run. FFmpeg copies it in (`-map N:d -c:d copy`). `common/mov_timecode.py` then puts back the flags FFmpeg clears.
+   - MKV: `tbc-export-metadata --timecode-srt` writes one cue per frame; it is muxed as a subtitle track named `Timecode`, flagged not default.
 
 ## LTC-to-stream converter (to do)
 
@@ -48,20 +49,31 @@ An audio file captured with the tape: a linear audio channel, a HiFi channel, or
 - **VITC and LTC together.** They can legitimately differ on one tape (time of day in one, record run in the other). Build one stream per source and let the user choose which feeds the export; do not merge them. `TimecodeStream::FrameReadings` holds exactly two readings per frame, which suits either source alone.
 - **Own decoder or libltc.** libltc (LGPL-3) has a mature decoder and encoder. Using it means packaging it for the Linux, macOS and Windows builds. Its availability in this project's pinned nixpkgs has not been checked. A decoder for play-speed captures is a few hundred lines.
 
-## Carrying the whole track in the exported file (open, applies to VITC and LTC)
+## Carrying the whole track in the exported file
 
-A single start timecode is wrong from the first break onwards. `tbc-export-metadata` now says when that applies ("holds up to frame N"). Options, none implemented:
+A single start timecode is wrong from the first break onwards. What is implemented, and what was found on the way:
 
-| Option | Reads as timecode in an NLE | Survives breaks | Cost |
+| Carrier | State | Reads as timecode in an editor | Survives breaks |
 | --- | --- | --- | --- |
-| One export per run, each with its own start timecode | yes | yes (no break inside a file) | small: the exporter already takes `--start`/`--length` |
-| LTC audio track generated from the stream | yes, in editors that read LTC from audio | yes | medium: a biphase encoder, the inverse of the decoder above |
-| MOV `tmcd` track with one sample per run | to be verified per editor | yes | larger: FFmpeg writes a single sample, so this needs a post-mux rewrite |
-| Chapter per run in the FFMETADATA | no (visible in players) | marks them | small |
-| Subtitle track with the timecode | no (visible in players) | yes | small |
-| Sidecar CSV only | no | yes | done |
+| MOV `tmcd` track, one sample per run | done | the start does; whether an editor follows later samples is untested | yes |
+| MKV subtitle track, one cue per frame | done | no (players list it with the subtitles) | yes |
+| LTC audio track generated from the stream | not done | yes, in editors that read LTC from audio | yes |
+| One export per run, each with its own start timecode | not done | yes | yes (no break inside a file) |
+| Sidecar CSV (`--timecode-csv`) | done | no | yes |
 
-MKV has no timecode track type, so for MKV the realistic choices are the LTC audio track, one file per run, or the sidecar.
+Findings:
+
+- FFmpeg's MOV muxer copies a `tmcd` track from another MOV with all its samples and durations, and links it to the video track (`tref`). It ignores the `timecode` metadata tag when it does (it says so at warning level).
+- It writes the track's sample description again with the flags field zero, so drop-frame is lost: 01:00:00;00 comes out as 00:59:56:12. `-metadata:s:d:0 timecode=...` and `-metadata timecode=...` do not bring it back. The exporter copies the four flag bytes over after the mux (`_finish_mov_timecode_track`).
+- Matroska has no timecode track type, and FFmpeg's Matroska muxer takes only video, audio, subtitles and attachments. Matroska does define a per-block SMPTE ST 12-1 timecode (BlockAdditional mapping type 121), but nothing in this toolchain can attach one to the frames an encoder produces. That is why MKV gets a text track.
+- A track with both drop-frame and non-drop runs cannot be flagged correctly: one sample description, one flag. The flag of the first exported frame is used.
+- An MKV export is remuxed by mkvmerge when the picture is anamorphic (`_normalize_mkv_display_aspect`); the Timecode track and its not-default flag survive that.
+
+Still open:
+
+- **LTC audio track.** This is the one carrier editors read as timecode from an MKV. It needs a biphase encoder (the inverse of the decoder described above) and should be opt-in, since a player would otherwise play the LTC as sound.
+- **MP4 and MXF** still get the start timecode only. FFmpeg can write a `tmcd` track into MP4 (`-write_tmcd`); MXF timecode components with breaks have not been looked at.
+- The track is only muxed with `--export-metadata`. Without it the export has the start timecode (`-timecode`).
 
 ## Loose ends from the VITC work
 

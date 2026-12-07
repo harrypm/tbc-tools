@@ -8,6 +8,7 @@ add_executable(tbc-export-metadata
     jsonio.cpp
     metadataconverter.cpp
     timecodecsv.cpp
+    timecodetrack.cpp
     vitcffmetadata.cpp
     metadataexportdialog.cpp
     metadataexportdialog.ui

@@ -21,6 +21,8 @@ tbc-export-metadata exports and converts metadata from TBC files into various hu
 - `--ffmetadata <file>`: Write navigation information as FFMETADATA1 (includes VITC `timecode` when available)
 - `--ffmpeg-vitc <file>`: Write FFmpeg readvitc filter style VITC text (`lavfi.readvitc.*`) for all frames
 - `--timecode-csv <file>`: Write the per-frame timecode track rebuilt from VITC as CSV (misreads dropped, unread frames counted on, a new run at each break)
+- `--timecode-mov <file>`: Write the timecode track as a QuickTime file holding only a timecode track, one sample per unbroken run (for muxing into a MOV)
+- `--timecode-srt <file>`: Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)
 - `--ffmetadata-no-vitc-timecode`: Disable writing FFmpeg-style VITC `timecode` in FFMETADATA output
 - `--closed-captions <file>`: Write closed captions as Scenarist SCC V1.0 format
 
@@ -67,6 +69,8 @@ tbc-export-metadata [options] <input>
 - `--ffmetadata <file>`: Write navigation information as FFMETADATA1 (includes VITC `timecode` when available)
 - `--ffmpeg-vitc <file>`: Write FFmpeg readvitc filter style VITC text (`lavfi.readvitc.*`) for all frames
 - `--timecode-csv <file>`: Write the per-frame timecode track rebuilt from VITC as CSV (misreads dropped, unread frames counted on, a new run at each break)
+- `--timecode-mov <file>`: Write the timecode track as a QuickTime file holding only a timecode track, one sample per unbroken run (for muxing into a MOV)
+- `--timecode-srt <file>`: Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)
 - `--ffmetadata-no-vitc-timecode`: Disable writing FFmpeg-style VITC `timecode` in FFMETADATA output
 - `--closed-captions <file>`: Write closed captions as Scenarist SCC V1.0 format
 

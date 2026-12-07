@@ -271,7 +271,7 @@ class WrapperFFmpeg(Wrapper):
 
         return input_opts
 
-    def _get_metadata_input_opts(self) -> FlatList:
+    def _get_metadata_input_opts(self) -> FlatList:  # noqa: C901
         """Return opts for metadata input."""
         input_opts = FlatList()
         if self._state.opts.export_metadata:
@@ -282,6 +282,13 @@ class WrapperFFmpeg(Wrapper):
                 input_opts.append(("{-i", "[SUBTITLE_FILE]}"))
             elif (cc_file := self._state.file_helper.cc_file).is_file():
                 input_opts.append(("-i", cc_file))
+
+            # timecode track
+            if self._state.opts.dry_run:
+                if self._state.file_helper.timecode_track_file is not None:
+                    input_opts.append(("{-i", "[TIMECODE_FILE]}"))
+            elif (timecode_file := self._get_timecode_track_file()) is not None:
+                input_opts.append(("-i", timecode_file))
 
             # metadata
             if self._state.opts.dry_run:
@@ -399,7 +406,7 @@ class WrapperFFmpeg(Wrapper):
             )
         )
 
-    def _get_map_opts(self) -> FlatList:
+    def _get_map_opts(self) -> FlatList:  # noqa: C901
         """Return FFmpeg video map opts."""
         # video
         input_opts = FlatList(("-map", f"{consts.FFMPEG_VIDEO_MAP}"))
@@ -424,6 +431,15 @@ class WrapperFFmpeg(Wrapper):
                 input_opts.append(("-map", f"{input_count}:s"))
                 input_count += 1
 
+            # timecode track: subtitles in the SubRip file, data in the MOV
+            if self._state.opts.dry_run:
+                if self._state.file_helper.timecode_track_file is not None:
+                    input_opts.append(("{-map", "[TIMECODE_INDEX]}"))
+            elif (timecode_file := self._get_timecode_track_file()) is not None:
+                stream = "s" if timecode_file.suffix == ".srt" else "d"
+                input_opts.append(("-map", f"{input_count}:{stream}"))
+                input_count += 1
+
             # metadata
             if self._state.opts.dry_run:
                 input_opts.append(("{-map_metadata", "[METADATA_INDEX]}"))
@@ -438,6 +454,16 @@ class WrapperFFmpeg(Wrapper):
             input_count += 1
 
         return input_opts
+
+    def _get_timecode_track_file(self) -> Path | None:
+        """Return the timecode track file to mux, when there is one.
+
+        tbc-export-metadata only writes it when the export range has timecode.
+        """
+        if not self._state.opts.export_metadata:
+            return None
+        track_file = self._state.file_helper.timecode_track_file
+        return track_file if track_file is not None and track_file.is_file() else None
 
     def _get_timecode_opt(self) -> FlatList:
         """Return opts for timecode."""
@@ -567,6 +593,12 @@ class WrapperFFmpeg(Wrapper):
             elif self._state.file_helper.cc_file.is_file():
                 codec_opts.append(("-c:s", self._get_subtitle_format()))
 
+        if (timecode_file := self._get_timecode_track_file()) is not None:
+            if timecode_file.suffix != ".srt":
+                codec_opts.append(("-c:d", "copy"))
+            elif "-c:s" not in codec_opts.data:
+                codec_opts.append(("-c:s", self._get_subtitle_format()))
+
         return codec_opts
 
     def _get_video_codec_profile_opts(self) -> FlatList | None:
@@ -675,6 +707,22 @@ class WrapperFFmpeg(Wrapper):
 
             if (layout := track.layout) is not None:
                 metadata_opts.append((f"-channel_layout:a:{idx}", f"{layout}"))
+
+        # timecode subtitle track: named, and never shown unless chosen
+        timecode_file = self._get_timecode_track_file()
+        if timecode_file is not None and timecode_file.suffix == ".srt":
+            # the captions, when there are any, are the first subtitle track
+            index = int(self._state.file_helper.cc_file.is_file())
+            metadata_opts.append(
+                (
+                    f"-metadata:s:s:{index}",
+                    "title=Timecode",
+                    f"-disposition:s:{index}",
+                    "0",
+                    # alone, it would be made the default subtitle track
+                    ("-default_mode", "infer_no_subs") if index == 0 else None,
+                )
+            )
 
         # attachment
         if self._get_supports_attachments() and not self._state.opts.no_attach_json:

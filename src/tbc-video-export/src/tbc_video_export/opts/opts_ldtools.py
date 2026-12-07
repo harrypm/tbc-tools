@@ -436,7 +436,10 @@ def add_ldtool_opts(parent: argparse.ArgumentParser) -> None:
         default=False,
         help=(
             "Run tbc-export-metadata before exporting. (default: no)\n\n"
-            "  - The generated subtitles and ffmetadata will be muxed when encoding."
+            "  - The generated subtitles and ffmetadata will be muxed when encoding.\n"
+            "  - When the capture has VITC, the timecode of every exported frame is "
+            "muxed too:\n"
+            "    a timecode track in MOV, a subtitle track named Timecode in MKV."
             "\n\n"
         ),
     )

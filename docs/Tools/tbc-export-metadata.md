@@ -32,7 +32,9 @@ Options:
   --ffmetadata <file>       Write navigation information as FFMETADATA1 (includes VITC timecode when available)
   --ffmpeg-vitc <file>      Write FFmpeg readvitc filter style VITC text (lavfi.readvitc.*)
   --timecode-csv <file>     Write the per-frame timecode track rebuilt from VITC as CSV
-  --start <frame>           FFMETADATA and timecode CSV export start frame (1-based)
+  --timecode-mov <file>     Write the timecode track as a QuickTime file holding only a timecode track, one sample per unbroken run (for muxing into a MOV)
+  --timecode-srt <file>     Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)
+  --start <frame>           FFMETADATA and timecode track export start frame (1-based)
   --length <frames>         FFMETADATA and timecode CSV export frame length
   --closed-captions <file>  Write closed captions as Scenarist SCC V1.0 format
 
@@ -64,3 +66,22 @@ frame,timecode,source,run,userBits
 - `source`: `vitc` (read from this frame), `filled` (counted on from other frames) or `none`
 - `run`: number of the unbroken stretch of timecode the frame belongs to
 - `userBits`: the eight VITC binary groups as hex, first group last; only for frames that were read
+
+### Timecode track files for muxing
+
+A start timecode alone is wrong from the first break in the timecode onwards. These two options write the whole track for the exported range (`--start`/`--length`) in a form a container can hold. `tbc-video-export --export-metadata` uses them itself; see below for what ends up in the export.
+
+- `--timecode-mov <file>` writes a QuickTime file with nothing in it but a timecode (`tmcd`) track. The track has one sample per run, lasting as long as the run, so a break in the timecode on the tape is a break in the track at the same frame. Drop-frame timecode is flagged as such.
+- `--timecode-srt <file>` writes SubRip text with one cue per frame. Each cue is shown for exactly its frame and holds that frame's timecode.
+
+Neither writes a file when the range has no usable VITC (an existing file of that name is removed).
+
+What an export made with `tbc-video-export --export-metadata` carries:
+
+| Container | Timecode in the file |
+| --- | --- |
+| MOV | A timecode track with one sample per run, copied from the `--timecode-mov` file. |
+| MKV | A subtitle track named `Timecode` with one cue per frame, not shown unless selected, plus the `TIMECODE` tag with the start timecode. The cue file is kept beside the export as `<name>.timecode.srt`. |
+| MP4, MXF | The start timecode only, as before. |
+
+Matroska has no timecode track type, which is why MKV gets a text track. Players list it with the subtitles; editors do not read it as timecode.

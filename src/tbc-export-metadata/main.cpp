@@ -35,6 +35,7 @@
 #include "csv.h"
 #include "ffmetadata.h"
 #include "timecodecsv.h"
+#include "timecodetrack.h"
 #include "vitcffmetadata.h"
 #include "closedcaptions.h"
 #include "metadataconverter.h"
@@ -66,6 +67,8 @@ struct ExportCommandLineOptions {
     QCommandLineOption writeFfmetadataOption;
     QCommandLineOption writeFfmpegVitcOption;
     QCommandLineOption writeTimecodeCsvOption;
+    QCommandLineOption writeTimecodeMovOption;
+    QCommandLineOption writeTimecodeSrtOption;
     QCommandLineOption ffmetadataNoVitcTimecodeOption;
     QCommandLineOption ffmetadataStartOption;
     QCommandLineOption ffmetadataLengthOption;
@@ -113,10 +116,16 @@ struct ExportCommandLineOptions {
         writeTimecodeCsvOption("timecode-csv",
                                QCoreApplication::translate("main", "Write the per-frame timecode track rebuilt from VITC as CSV"),
                                QCoreApplication::translate("main", "file")),
+        writeTimecodeMovOption("timecode-mov",
+                               QCoreApplication::translate("main", "Write the timecode track as a QuickTime file holding only a timecode track, one sample per unbroken run (for muxing into a MOV)"),
+                               QCoreApplication::translate("main", "file")),
+        writeTimecodeSrtOption("timecode-srt",
+                               QCoreApplication::translate("main", "Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)"),
+                               QCoreApplication::translate("main", "file")),
         ffmetadataNoVitcTimecodeOption("ffmetadata-no-vitc-timecode",
                                        QCoreApplication::translate("main", "Disable FFmpeg-style VITC timecode output in FFMETADATA")),
         ffmetadataStartOption("start",
-                              QCoreApplication::translate("main", "FFMETADATA and timecode CSV export start frame (1-based)"),
+                              QCoreApplication::translate("main", "FFMETADATA and timecode track export start frame (1-based)"),
                               QCoreApplication::translate("main", "frame")),
         ffmetadataLengthOption("length",
                                QCoreApplication::translate("main", "FFMETADATA and timecode CSV export frame length"),
@@ -144,6 +153,8 @@ struct ExportCommandLineOptions {
         parser.addOption(writeFfmetadataOption);
         parser.addOption(writeFfmpegVitcOption);
         parser.addOption(writeTimecodeCsvOption);
+        parser.addOption(writeTimecodeMovOption);
+        parser.addOption(writeTimecodeSrtOption);
         parser.addOption(ffmetadataNoVitcTimecodeOption);
         parser.addOption(ffmetadataStartOption);
         parser.addOption(ffmetadataLengthOption);
@@ -362,6 +373,8 @@ int main(int argc, char *argv[])
                                   || parser.isSet(options.writeFfmetadataOption)
                                   || parser.isSet(options.writeFfmpegVitcOption)
                                   || parser.isSet(options.writeTimecodeCsvOption)
+                                  || parser.isSet(options.writeTimecodeMovOption)
+                                  || parser.isSet(options.writeTimecodeSrtOption)
                                   || parser.isSet(options.writeClosedCaptionsOption);
 
     if (!exportJsonRequested && !hasFormatExports) {
@@ -455,6 +468,20 @@ int main(int argc, char *argv[])
     if (parser.isSet(options.writeTimecodeCsvOption)) {
         const QString &fileName = parser.value(options.writeTimecodeCsvOption);
         if (!writeTimecodeCsv(metaData, fileName, startFrame, lengthFrames)) {
+            qCritical() << "Failed to write output file:" << fileName;
+            return 1;
+        }
+    }
+    if (parser.isSet(options.writeTimecodeMovOption)) {
+        const QString &fileName = parser.value(options.writeTimecodeMovOption);
+        if (!writeTimecodeMov(metaData, fileName, startFrame, lengthFrames)) {
+            qCritical() << "Failed to write output file:" << fileName;
+            return 1;
+        }
+    }
+    if (parser.isSet(options.writeTimecodeSrtOption)) {
+        const QString &fileName = parser.value(options.writeTimecodeSrtOption);
+        if (!writeTimecodeSrt(metaData, fileName, startFrame, lengthFrames)) {
             qCritical() << "Failed to write output file:" << fileName;
             return 1;
         }
