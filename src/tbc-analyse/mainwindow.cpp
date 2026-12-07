@@ -2424,11 +2424,6 @@ void MainWindow::processPendingSourceOpenRequest()
     });
 }
 
-TbcSource& MainWindow::getTbcSource()
-{
-	return this->tbcSource;
-}
-
 void MainWindow::resetGui()
 {
     setPlaybackRunning(false);

@@ -79,7 +79,6 @@ class MainWindow : public QMainWindow
 
 public:
     explicit MainWindow(QString inputFilenameParam, bool metadataOnlyParam = false, QWidget *parent = nullptr);
-	TbcSource& getTbcSource();
     ~MainWindow();
 
 private slots:

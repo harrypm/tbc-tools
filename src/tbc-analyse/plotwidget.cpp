@@ -1495,9 +1495,6 @@ void PlotMarker::paint(QPainter *painter, const QStyleOptionGraphicsItem *option
     }
     
     if (!m_label.isEmpty()) {
-        QFont font = painter->font();
-        QFontMetrics fm(font);
-        QRect textRect = fm.boundingRect(m_label);
         QPointF textPos = scenePos + QPointF(5, -5);
         painter->drawText(textPos, m_label);
     }

@@ -151,24 +151,6 @@ QString defaultMetadataOutputPath(const QString &inputFilename, MetadataConversi
 
     return QDir::toNativeSeparators(outputPath);
 }
-QString resolveExportDecodeMetadataPath()
-{
-    const QStringList toolNames = {
-        QStringLiteral("tbc-export-metadata")
-    };
-
-    return resolveToolPath(toolNames);
-}
-
-QString defaultExportDecodeMetadataOutputPath(const QString &inputFilename)
-{
-    const QString normalizedInput = normalizeForPathParsing(inputFilename);
-    QFileInfo info(normalizedInput);
-    if (info.suffix().compare(QStringLiteral("db"), Qt::CaseInsensitive) == 0) {
-        return QDir::toNativeSeparators(info.path() + QLatin1Char('/') + info.completeBaseName() + QStringLiteral(".export.json"));
-    }
-    return QDir::toNativeSeparators(normalizedInput + QStringLiteral(".export.json"));
-}
 
 bool runMetadataConverter(const QString &direction,
                           const QString &inputFilename,
@@ -227,63 +209,6 @@ bool runMetadataConverter(MetadataConversionDirection direction,
             *errorMessage = stdErr.isEmpty() ? stdOut : stdErr;
             if (errorMessage->isEmpty()) {
                 *errorMessage = QObject::tr("tbc-metadata-converter failed with exit code %1.").arg(process.exitCode());
-            }
-        }
-        return false;
-    }
-
-    return true;
-}
-
-bool runExportDecodeMetadata(const QString &inputFilename,
-                             const QString &outputFilename,
-                             QString *errorMessage)
-{
-    return runExportDecodeMetadata(inputFilename,
-                                   outputFilename,
-                                   ExportDecodeMetadataOptions(),
-                                   errorMessage);
-}
-
-bool runExportDecodeMetadata(const QString &inputFilename,
-                             const QString &outputFilename,
-                             const ExportDecodeMetadataOptions &options,
-                             QString *errorMessage)
-{
-    const QString toolPath = resolveExportDecodeMetadataPath();
-    if (toolPath.isEmpty()) {
-        if (errorMessage) {
-            *errorMessage = QObject::tr("tbc-export-metadata not found in PATH or alongside the application.");
-        }
-        return false;
-    }
-
-    QStringList arguments;
-    if (options.debug) {
-        arguments << QStringLiteral("--debug");
-    }
-    if (options.quiet) {
-        arguments << QStringLiteral("--quiet");
-    }
-    arguments << QStringLiteral("--input-sqlite") << normalizePathForCurrentPlatform(inputFilename)
-              << QStringLiteral("--output-json") << normalizePathForCurrentPlatform(outputFilename);
-
-    QProcess process;
-    process.start(toolPath, arguments);
-    if (!process.waitForFinished(-1)) {
-        if (errorMessage) {
-            *errorMessage = QObject::tr("tbc-export-metadata did not finish.");
-        }
-        return false;
-    }
-
-    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-        const QString stdErr = QString::fromLocal8Bit(process.readAllStandardError()).trimmed();
-        const QString stdOut = QString::fromLocal8Bit(process.readAllStandardOutput()).trimmed();
-        if (errorMessage) {
-            *errorMessage = stdErr.isEmpty() ? stdOut : stdErr;
-            if (errorMessage->isEmpty()) {
-                *errorMessage = QObject::tr("tbc-export-metadata failed with exit code %1.").arg(process.exitCode());
             }
         }
         return false;

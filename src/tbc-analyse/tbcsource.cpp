@@ -945,12 +945,6 @@ TbcSource::ViewMode TbcSource::getViewMode() const
     return viewMode;
 }
 
-// Method to determine if frame view is enabled
-bool TbcSource::getFrameViewEnabled() const
-{
-    return viewMode == ViewMode::FRAME_VIEW;
-}
-
 // Method to determine if field view is enabled
 bool TbcSource::getFieldViewEnabled() const
 {
@@ -1283,13 +1277,6 @@ QVector<double> TbcSource::getDropOutGraphData()
 QVector<double> TbcSource::getVisibleDropOutGraphData()
 {
     return visibleDropoutGraphData;
-}
-
-// Method to get the size of the graphing data
-qint32 TbcSource::getGraphDataSize()
-{
-    // All data vectors are the same size, just return the size on one
-    return dropoutGraphData.size();
 }
 
 // Method returns true if frame contains dropouts
@@ -1761,11 +1748,6 @@ const Comb::Configuration &TbcSource::getNtscConfiguration() const
 const MonoDecoder::MonoConfiguration &TbcSource::getMonoConfiguration() const
 {
     return monoConfiguration;
-}
-
-const OutputWriter::Configuration &TbcSource::getOutputConfiguration() const
-{
-    return outputConfiguration;
 }
 
 bool TbcSource::hasChapterMap() const
