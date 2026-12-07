@@ -1205,8 +1205,8 @@ bool executableSupportsOption(const QString &program, const QString &option)
         helpProcess.start(program, QStringList() << QStringLiteral("--help"));
         if (!helpProcess.waitForStarted(30000) || !helpProcess.waitForFinished(60000)
             || helpProcess.exitStatus() != QProcess::NormalExit) {
+            qWarning() << "Unable to probe" << program << "--help for option support:" << helpProcess.errorString();
             helpProcess.kill();
-            qWarning() << "Unable to probe" << program << "--help for option support";
             return false;
         }
         cached = helpTextCache.insert(program, QString::fromLocal8Bit(helpProcess.readAllStandardOutput()));
@@ -5373,7 +5373,11 @@ QString ExportDialog::createTemporaryExportConfig(QString *errorMessage,
         if (!dumpProcess.waitForStarted(30000)) {
             cleanupDumpDir();
             if (errorMessage) {
-                *errorMessage = tr("Failed to start export config generation.");
+                // Name what was run and why it would not start: "the wrong
+                // tbc-video-export was picked" and "it is not there" look the
+                // same without them.
+                *errorMessage = tr("Failed to start export config generation: %1 (%2)")
+                                    .arg(QDir::toNativeSeparators(exportPath), dumpProcess.errorString());
             }
             return QString();
         }
