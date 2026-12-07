@@ -29,8 +29,14 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio> // TEMP diagnostic
-#include <atomic> // TEMP diagnostic
+#include <cstdio>
+#include <atomic>
+
+#include "tbc/logging.h"
+
+// The SECAM tuning diagnostics below (SECAMCFG, SECAMINPUT, SECAMPROBE,
+// BOTTLEDIAG, BARDIAG, SECAMDIAG) go to stderr only when --debug is set, so
+// an ordinary decode or export log carries none of them.
 
 // The demodulation pipeline, its parameters and its comments are ported from
 // libchromadec v0.1.0 (the SECAM decoder vapoursynth-analog uses),
@@ -498,8 +504,8 @@ bool SecamDecoder::configure(const TbcMetaData::VideoParameters &videoParameters
         return false;
     }
 
-    // TEMP diagnostic: confirm window bounds vs blanking layout.
-    std::fprintf(stderr, "SECAMCFG sampleRate=%.1f fieldWidth=%d colourBurstStart=%d colourBurstEnd=%d activeVideoStart=%d activeVideoEnd=%d firstActiveFieldLine=%d -> blockSize=%d margin=%d porchStart=%d porchEnd=%d (len=%d)\n",
+    // Diagnostic: confirm window bounds vs blanking layout.
+    if (getDebugState()) std::fprintf(stderr, "SECAMCFG sampleRate=%.1f fieldWidth=%d colourBurstStart=%d colourBurstEnd=%d activeVideoStart=%d activeVideoEnd=%d firstActiveFieldLine=%d -> blockSize=%d margin=%d porchStart=%d porchEnd=%d (len=%d)\n",
                  videoParameters.sampleRate, videoParameters.fieldWidth,
                  videoParameters.colourBurstStart, videoParameters.colourBurstEnd,
                  videoParameters.activeVideoStart, videoParameters.activeVideoEnd,
@@ -767,8 +773,10 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
         // narrow band when the porch fit fails on it (weak-block capture).
         work.useNarrowBand = false;
         buildChromaMasks(work); // rebuild at the selected band
-        std::fprintf(stderr, "SECAMINPUT combined=%d (below-sync %.2f%%)\n",
-                     work.combinedInput ? 1 : 0, total > 0 ? 100.0 * below / total : 0.0); // TEMP diagnostic
+        if (getDebugState()) {
+            std::fprintf(stderr, "SECAMINPUT combined=%d (below-sync %.2f%%)\n",
+                         work.combinedInput ? 1 : 0, total > 0 ? 100.0 * below / total : 0.0);
+        }
     }
 
     // Central-window per-row stats over the picture region: the reference
@@ -824,10 +832,10 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
                             &work.fInstRef[static_cast<size_t>(row) * fieldWidth], work);
         }
 
-        // TEMP diagnostic: one-shot per-sample frequency profile across the
+        // Diagnostic: one-shot per-sample frequency profile across the
         // blanking/front-porch of one picture line, to locate the rest carrier.
         static std::atomic<bool> dumped{false};
-        if (!dumped.exchange(true)) {
+        if (getDebugState() && !dumped.exchange(true)) {
             const qint32 probeRow = 30; // a picture line in both trimmed and full-frame
             if (probeRow < fieldHeight) {
                 const double *fl = &work.fInst[static_cast<size_t>(probeRow) * fieldWidth];
@@ -984,7 +992,7 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
     // coin-flip confidence -- trusting it flickers the D'R/D'B lattice
     // field to field.
     qint32 identSource = 0;
-    work.identSource = 0; // TEMP diagnostic: 0 = porch, 1 = content, 2 = bottles
+    work.identSource = 0; // Diagnostic: 0 = porch, 1 = content, 2 = bottles
     const double porchConfidence = (picture > 0)
         ? static_cast<double>(std::max(agreeEvenIsRed, picture - agreeEvenIsRed)) / picture
         : 0.0;
@@ -1029,10 +1037,10 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
         const double bottleConfidence = (bottleRows > 0)
             ? static_cast<double>(std::max(bottleAgreeEvenIsRed, bottleRows - bottleAgreeEvenIsRed)) / bottleRows
             : 0.0;
-        // TEMP diagnostic: dump the per-row bottle inputs on the first field
+        // Diagnostic: dump the per-row bottle inputs on the first field
         // whose bottles fit fails to win, to see why.
         static std::atomic<bool> bottleDumped{false};
-        if (!(bottleRows >= 4 && bottleConfidence >= 0.75) && !bottleDumped.exchange(true)) {
+        if (getDebugState() && !(bottleRows >= 4 && bottleConfidence >= 0.75) && !bottleDumped.exchange(true)) {
             for (qint32 row = 5; row <= bottleLast && row < fieldHeight; row++) {
                 double f, e;
                 centreStats(row, f, e);
@@ -1084,7 +1092,7 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
         work.lineIsRed[row] = ((row % 2) == 0) == drOnEven;
     }
 
-    // TEMP diagnostic: capture vote tally + calibration. Confidence is the
+    // Diagnostic: capture vote tally + calibration. Confidence is the
     // majority share whichever parity won.
     work.parityEvenIsRed = agreeEvenIsRed;
     work.parityPicture = picture;
@@ -1190,11 +1198,11 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
         hasDr[row] = isRed;
         hasDb[row] = !isRed;
 
-        // TEMP diagnostic: mean fInst/demod per 1/8th of the active area on
+        // Diagnostic: mean fInst/demod per 1/8th of the active area on
         // one Db row and one Dr row (row 30 and 31: the active region only).
         // One-shot, like SECAMPROBE.
         static std::atomic<bool> barDumped{false};
-        if ((row == 30 || row == 31) && !barDumped.load()) {
+        if (getDebugState() && (row == 30 || row == 31) && !barDumped.load()) {
             const qint32 lo = videoParameters.activeVideoStart;
             const qint32 hi = videoParameters.activeVideoEnd;
             for (qint32 b = 0; b < 8; b++) {
@@ -1377,9 +1385,9 @@ void SecamDecoder::decodeFrames(const QVector<SourceField>& inputFields,
         decodeField(inputFields[fieldIndex].data, work[0]);
         decodeField(inputFields[fieldIndex + 1].data, work[1]);
 
-        // TEMP diagnostic: per-field calibration + parity vote, keyed to the
+        // Diagnostic: per-field calibration + parity vote, keyed to the
         // absolute field seqNo so frames can be ordered across threads.
-        for (int half = 0; half < 2; half++) {
+        for (int half = 0; getDebugState() && half < 2; half++) {
             const auto &sf = inputFields[fieldIndex + half].field;
             std::fprintf(stderr, "SECAMDIAG seqNo=%d isFirst=%d secamFLIR=%d half=%d fob=%.1f for=%.1f offset=%.1f calibrated=%d ident=%d drOnEven=%d agree=%d picture=%d confidence=%.2f noiseMad=%.1f\n",
                          sf.seqNo, sf.isFirstField ? 1 : 0, sf.secamFirstLineIsRed ? 1 : 0, half,
