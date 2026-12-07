@@ -92,15 +92,14 @@ void VbiLineDecoder::run()
             fieldMetadata.ntsc.inUse = true;
         }
 
-        // Get VITC data, trying each possible line and stopping when we find a valid one
+        // Get VITC data from whichever of the possible lines carries a valid one
         if (options.vitc) {
             VitcCode vitcCode;
+            std::vector<SourceVideo::Data> vitcLines;
             for (qint32 lineNumber: vitcCode.getLineNumbers(videoParameters)) {
-                if (vitcCode.decodeLine(getFieldLine(sourceFieldData, lineNumber, videoParameters),
-                                        videoParameters, fieldMetadata)) {
-                    break;
-                }
+                vitcLines.push_back(getFieldLine(sourceFieldData, lineNumber, videoParameters));
             }
+            vitcCode.decodeLines(vitcLines, videoParameters, fieldMetadata);
         }
 
         // Get Closed Caption data from line 21 (525-line) or 22 (625-line)
