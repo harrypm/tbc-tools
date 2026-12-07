@@ -105,6 +105,8 @@ void TransformPal2D::filterFields(const QVector<SourceField> &inputFields, qint3
     // Allocate and clear output buffers
     chromaBuf.resize(endIndex - startIndex);
     for (qint32 i = 0; i < chromaBuf.size(); i++) {
+        // reserve() first: a bare resize() rounds the allocation up to a power of two
+        chromaBuf[i].reserve(videoParameters.fieldWidth * videoParameters.fieldHeight);
         chromaBuf[i].resize(videoParameters.fieldWidth * videoParameters.fieldHeight);
         chromaBuf[i].fill(0.0);
 

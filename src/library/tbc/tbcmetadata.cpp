@@ -1396,11 +1396,19 @@ void TbcMetaData::readFields(JsonReader &reader)
 {
     reader.beginArray();
 
+    // The field count is known when videoParameters preceded this array;
+    // either way the list is left without growth slack, which is otherwise
+    // up to as much again for every field of a long capture
+    if (videoParameters.numberOfSequentialFields > 0) {
+        fields.reserve(videoParameters.numberOfSequentialFields);
+    }
+
     while (reader.readElement()) {
         Field field;
         field.read(reader);
         fields.push_back(field);
     }
+    fields.squeeze();
 
     reader.endArray();
 }

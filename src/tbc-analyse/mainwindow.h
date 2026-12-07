@@ -284,6 +284,7 @@ private:
     QImage cursorReadoutImage;
     QTimer* playbackTimer = nullptr;
     QTimer* resizeTimer = nullptr;
+    QTimer* idleTrimTimer = nullptr;
     // Real-time playback clock: ticks are scheduled against deadlines on
     // this clock so render time does not stretch the frame period.
     QElapsedTimer playbackClock;

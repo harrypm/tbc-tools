@@ -1863,6 +1863,12 @@ void TbcSource::resetState()
     yuvRangeOverlayCacheFieldNumber = -1;
     cache = QImage();
     cacheValid = false;
+
+    // Frame buffers of the previous source
+    inputFields.clear();
+    chromaInputFields.clear();
+    componentFrames.clear();
+    metadataOnlyFrame = ComponentFrame();
 }
 
 // Mark any cached data for the current field/frame as invalid
@@ -2768,7 +2774,6 @@ bool TbcSource::startBackgroundLoad(QString sourceFilename)
     // Get the video parameters from the metadata
     TbcMetaData::VideoParameters videoParameters = metaData.getVideoParameters();
     applyChromaSettingsFromMetadata(videoParameters);
-    metadataOnlyFrame.init(videoParameters);
 
     // Open the new source video
     tbcDebugStream() << "TbcSource::startBackgroundLoad(): Loading TBC file...";
