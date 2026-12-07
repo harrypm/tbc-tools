@@ -31,8 +31,10 @@ VitcDecoder::Vitc VitcDecoder::decode(const std::array<qint32, 8>& vitcData, Vid
     Vitc vitc;
     vitc.isValid = true;
 
-    // Some bit assignments differ between 25-frame and 30-frame systems
-    const bool is30Frame = (system != PAL && system != PAL_M && system != SECAM && system != MESECAM);
+    // Some bit assignments differ between 25-frame and 30-frame systems.
+    // The 525-line systems (NTSC and PAL-M) count 30 frames; PAL, SECAM and
+    // MESECAM are 625-line and count 25.
+    const bool is30Frame = (system == NTSC || system == PAL_M);
 
     // Decode time
     decodeBCD(vitcData[7] & 0x03, vitcData[6] & 0x0F, vitc.hour, vitc.isValid);
