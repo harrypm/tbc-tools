@@ -2231,7 +2231,17 @@ void TbcSource::decodeFrame()
 void TbcSource::setPlaybackPrefetch(bool enabled)
 {
     playbackPrefetch = enabled;
-    if (!enabled) stopPrefetch();
+    if (!enabled) {
+        stopPrefetch();
+        return;
+    }
+
+    // Start decoding ahead now, and have the next frame ready before the
+    // caller starts the playback clock. Setting the worker decoders up and
+    // decoding a first frame cold both take longer than a frame lasts: left
+    // to the first tick, playback opened by skipping frames to catch up.
+    schedulePrefetch();
+    if (!prefetchJobs.empty()) prefetchJobs.front()->future.waitForFinished();
 }
 
 // Keep the worker threads decoding the frames after the loaded one
