@@ -443,7 +443,10 @@ class WrapperFFmpeg(Wrapper):
         """Return opts for timecode."""
         if self._state.opts.export_metadata:
             return FlatList()
-        return FlatList(("-timecode", self._state.file_helper.tbc_json.timecode))
+        start_frame = self._state.opts.start or 1
+        return FlatList(
+            ("-timecode", self._state.file_helper.tbc_json.get_timecode(start_frame))
+        )
 
     def _get_framerate(self) -> str:
         """Return rate based on video system."""

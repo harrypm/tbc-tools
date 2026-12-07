@@ -4,6 +4,7 @@
 #include "ui_exportdialog.h"
 
 #include "tbcsource.h"
+#include "timecodestream.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -1266,23 +1267,9 @@ QString dropoutInterfieldCorrectionValue(const TbcSource *source, const QString 
     }
 }
 
-QString formatVitcTimecodeForFfmpeg(const VitcDecoder::Vitc &vitc)
-{
-    if (!vitc.isValid) {
-        return QString();
-    }
-    const QChar separator = vitc.isDropFrame ? QLatin1Char(';') : QLatin1Char(':');
-    return QStringLiteral("%1:%2:%3%4%5")
-        .arg(vitc.hour, 2, 10, QLatin1Char('0'))
-        .arg(vitc.minute, 2, 10, QLatin1Char('0'))
-        .arg(vitc.second, 2, 10, QLatin1Char('0'))
-        .arg(separator)
-        .arg(vitc.frame, 2, 10, QLatin1Char('0'));
-}
-
-QString firstValidVitcTimecodeForRange(const QString &metadataSnapshotPath,
-                                       int startFrameOneBased,
-                                       int lengthFrames)
+// The timecode the export starts on: that of its first frame in the timecode
+// track rebuilt from VITC, which is what tbc-video-export hands to FFmpeg.
+QString vitcStartTimecodeForFrame(const QString &metadataSnapshotPath, int startFrameOneBased)
 {
     if (metadataSnapshotPath.trimmed().isEmpty()) {
         return QString();
@@ -1292,38 +1279,7 @@ QString firstValidVitcTimecodeForRange(const QString &metadataSnapshotPath,
     if (!metadata.read(metadataSnapshotPath)) {
         return QString();
     }
-
-    const int totalFrames = metadata.getNumberOfFrames();
-    if (totalFrames < 1) {
-        return QString();
-    }
-
-    const int clampedStartFrame = qBound(1, qMax(1, startFrameOneBased), totalFrames);
-    const int maxLength = qMax(1, totalFrames - clampedStartFrame + 1);
-    const int clampedLength = qBound(1, qMax(1, lengthFrames), maxLength);
-    const int clampedEndFrame = qBound(clampedStartFrame,
-                                       clampedStartFrame + clampedLength - 1,
-                                       totalFrames);
-
-    const int startFieldOneBased = metadata.getFirstFieldNumber(clampedStartFrame);
-    const int endFieldOneBased = metadata.getSecondFieldNumber(clampedEndFrame);
-    if (startFieldOneBased < 1 || endFieldOneBased < startFieldOneBased) {
-        return QString();
-    }
-
-    const VideoSystem system = metadata.getVideoParameters().system;
-    for (int fieldNumber = startFieldOneBased; fieldNumber <= endFieldOneBased; ++fieldNumber) {
-        const TbcMetaData::Vitc &fieldVitc = metadata.getFieldVitc(fieldNumber);
-        if (!fieldVitc.inUse) {
-            continue;
-        }
-        const VitcDecoder::Vitc decoded = VitcDecoder::decode(fieldVitc.vitcData, system);
-        const QString timecode = formatVitcTimecodeForFfmpeg(decoded);
-        if (!timecode.isEmpty()) {
-            return timecode;
-        }
-    }
-    return QString();
+    return TimecodeStream::fromVitc(metadata).timecodeAt(qMax(1, startFrameOneBased) - 1).toString();
 }
 
 }
@@ -3539,9 +3495,7 @@ void ExportDialog::on_exportButton_clicked()
     }
     const int startFrameOneBased = inPoint;
     const int rangeLength = outPoint - inPoint + 1;
-    const QString vitcFfmpegTimecode = firstValidVitcTimecodeForRange(metadataSnapshotPath,
-                                                                       startFrameOneBased,
-                                                                       rangeLength);
+    const QString vitcFfmpegTimecode = vitcStartTimecodeForFrame(metadataSnapshotPath, startFrameOneBased);
     if (!vitcFfmpegTimecode.isEmpty()) {
         appendLog(tr("VITC start timecode (FFmpeg style): %1").arg(vitcFfmpegTimecode));
     } else {

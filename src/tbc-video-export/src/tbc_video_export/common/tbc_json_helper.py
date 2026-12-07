@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import json
 from functools import cached_property
 from pathlib import Path
@@ -11,6 +12,9 @@ from tbc_video_export.common.enums import VideoSystem
 
 class TBCJsonHelper:
     """Handles parsing the TBC json."""
+
+    # Frames in 24 hours of drop-frame timecode (17982 every ten minutes)
+    _DROP_FRAME_DAY = 17982 * 6 * 24
 
     def __init__(self, file_name: Path | None, json_data: Any = None) -> None:
         if file_name is not None:
@@ -31,6 +35,8 @@ class TBCJsonHelper:
                 ) from e
         else:
             self._json_data = json.loads(json_data)
+
+        self._timecodes: dict[int, str] = {}
 
     @property
     def file_name(self) -> Path:
@@ -282,56 +288,146 @@ class TBCJsonHelper:
         return start_samples / sample_rate, duration_samples / sample_rate
 
     @cached_property
-    def timecode(self) -> str:
-        """Attempt to read a VITC timecode for the first frame.
+    def _vitc_keys(  # noqa: C901
+        self,
+    ) -> tuple[list[tuple[int | None, int | None]], dict[int, list[int]]]:
+        """Return each frame's two VITC readings as keys, and the frames per key.
 
-        Return starting timecode if no VITC data found.
+        A key is the frame count the reading implies for frame 0, with the
+        drop-frame flag in bit 0: every reading of one unbroken stretch of
+        timecode has the same key, whatever is missing in between.
         """
-        if (
-            not self._json_data["fields"]
-            or "vitc" not in self._json_data["fields"][0]
-            or "vitcData" not in self._json_data["fields"][0]["vitc"]
-        ):
-            return "00:00:00:00"
+        fields = self._json_data.get("fields")
+        if not isinstance(fields, list):
+            return [], {}
 
-        is_valid = True
-        # Only the 525-line/30fps systems (NTSC, PAL-M) use 30-frame timecode;
-        # PAL, SECAM and MESECAM are 25fps (frames 0-24, never drop-frame).
-        is_30_frame = self.video_system in {VideoSystem.NTSC, VideoSystem.PAL_M}
-        vitc_data = self._json_data["fields"][0]["vitc"]["vitcData"]
+        # 525-line systems (NTSC, PAL-M) count 30 frames; PAL, SECAM and
+        # MESECAM count 25 and are never drop-frame.
+        rate = 30 if self.video_system in {VideoSystem.NTSC, VideoSystem.PAL_M} else 25
 
-        def decode_bcd(tens: int, units: int) -> int:
-            nonlocal is_valid
+        def field_key(field: Any, frame: int) -> int | None:
+            vitc = field.get("vitc") if isinstance(field, dict) else None
+            data = vitc.get("vitcData") if isinstance(vitc, dict) else None
+            if not isinstance(data, list) or len(data) < 8:
+                return None
+            digits = [
+                (data[7] & 0x03, data[6] & 0x0F),
+                (data[5] & 0x07, data[4] & 0x0F),
+                (data[3] & 0x07, data[2] & 0x0F),
+                (data[1] & 0x03, data[0] & 0x0F),
+            ]
+            if any(tens > 9 or units > 9 for tens, units in digits):
+                return None
+            hour, minute, second, number = (tens * 10 + units for tens, units in digits)
+            if hour > 23 or minute > 59 or second > 59 or number >= rate:
+                return None
+            drop = rate == 30 and (data[1] & 0x04) != 0
+            total_minutes = hour * 60 + minute
+            count = (total_minutes * 60 + second) * rate + number
+            if drop:
+                # Drop-frame skips numbers 00 and 01 except every tenth minute
+                if second == 0 and number < 2 and minute % 10 != 0:
+                    return None
+                count -= 2 * (total_minutes - total_minutes // 10)
+            day = self._DROP_FRAME_DAY if drop else rate * 86400
+            return ((count - frame) % day) * 2 + (1 if drop else 0)
 
-            if tens > 9:
-                is_valid = False
-                tens = 9
+        keys: list[tuple[int | None, int | None]] = []
+        holders: dict[int, list[int]] = {}
+        for frame in range(len(fields) // 2):
+            # As TbcMetaData does: a frame starts on a field flagged first
+            first = frame * 2
+            while (
+                first < len(fields) - 1
+                and isinstance(fields[first], dict)
+                and fields[first].get("isFirstField") is False
+            ):
+                first += 1
+            second = fields[first + 1] if first + 1 < len(fields) else None
+            pair = (field_key(fields[first], frame), field_key(second, frame))
+            keys.append(pair)
+            for key in dict.fromkeys(pair):
+                if key is not None:
+                    holders.setdefault(key, []).append(frame)
 
-            if units > 9:
-                is_valid = False
-                units = 9
+        return keys, holders
 
-            return (tens * 10) + units
+    def get_timecode(self, start_frame_one_based: int = 1) -> str:  # noqa: C901, PLR0912
+        """Return the timecode of a frame, for FFmpeg's -timecode.
 
-        hour = decode_bcd(vitc_data[7] & 0x03, vitc_data[6] & 0x0F)
-        minute = decode_bcd(vitc_data[5] & 0x07, vitc_data[4] & 0x0F)
-        second = decode_bcd(vitc_data[3] & 0x07, vitc_data[2] & 0x0F)
-        frame = decode_bcd(vitc_data[1] & 0x03, vitc_data[0] & 0x0F)
+        The VITC of both fields of each frame is joined into a running count
+        by the rules of TimecodeStream (src/library/tbc/timecodestream.cpp),
+        which tbc-export-metadata uses, so both give the same start timecode:
 
-        invalid_time = hour > 23 or minute > 59 or second > 59
+        - a reading is trusted when both fields of its frame agree, or another
+          frame within ten seconds continues the same count;
+        - unread frames are counted on from the readings before them, and the
+          frames ahead of the first reading are counted back from it;
+        - a different count only takes over when the running one is not seen
+          again within a second.
 
-        if (
-            invalid_time
-            or (is_30_frame and frame > 29)
-            or (not is_30_frame and frame > 24)
-        ):
-            is_valid = False
+        Returns 00:00:00:00 when the TBC has no usable VITC.
+        """
+        # FFmpeg commands are built several times over, and a long capture
+        # takes a moment to walk.
+        target = max(1, start_frame_one_based) - 1
+        if target in self._timecodes:
+            return self._timecodes[target]
 
-        is_drop_frame = (vitc_data[1] & 0x04) != 0 if is_30_frame else False
+        rate = 30 if self.video_system in {VideoSystem.NTSC, VideoSystem.PAL_M} else 25
+        keys, holders = self._vitc_keys
 
-        if not is_valid:
-            return "00:00:00:00"
+        def held_nearby(key: int, frame: int, window: int, ahead_only: bool) -> bool:
+            frames = holders.get(key, [])
+            after = bisect.bisect_right(frames, frame)
+            if after < len(frames) and frames[after] - frame <= window:
+                return True
+            if ahead_only:
+                return False
+            before = bisect.bisect_left(frames, frame)
+            return before > 0 and frame - frames[before - 1] <= window
 
-        sep = ";" if is_drop_frame else ":"
+        running: int | None = None
+        for frame, pair in enumerate(keys):
+            agree = pair[0] is not None and pair[0] == pair[1]
+            read: int | None = None
+            for key in pair:
+                if key is None:
+                    continue
+                if not (agree or held_nearby(key, frame, rate * 10, ahead_only=False)):
+                    continue
+                if key == running:
+                    read = key
+                    break
+                if read is None:
+                    read = key
+            if (
+                read is not None
+                and running is not None
+                and read != running
+                and held_nearby(running, frame, rate, ahead_only=True)
+            ):
+                read = None
+            if read is not None:
+                running = read
+            if running is not None and frame >= target:
+                break
 
-        return f"{hour:02d}:{minute:02d}:{second:02d}{sep}{frame:02d}"
+        timecode = "00:00:00:00"
+        if running is not None and target < len(keys):
+            drop = bool(running & 1)
+            day = self._DROP_FRAME_DAY if drop else rate * 86400
+            count = ((running >> 1) + target) % day
+            if drop:
+                ten_minutes, remainder = divmod(count, 17982)
+                count += 18 * ten_minutes
+                if remainder >= 2:
+                    count += 2 * ((remainder - 2) // 1798)
+            sep = ";" if drop else ":"
+            timecode = (
+                f"{count // (rate * 3600) % 24:02d}:{count // (rate * 60) % 60:02d}:"
+                f"{count // rate % 60:02d}{sep}{count % rate:02d}"
+            )
+
+        self._timecodes[target] = timecode
+        return timecode

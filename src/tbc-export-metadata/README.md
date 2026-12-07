@@ -20,6 +20,7 @@ tbc-export-metadata exports and converts metadata from TBC files into various hu
 - `--audacity-labels <file>`: Write navigation information as Audacity labels
 - `--ffmetadata <file>`: Write navigation information as FFMETADATA1 (includes VITC `timecode` when available)
 - `--ffmpeg-vitc <file>`: Write FFmpeg readvitc filter style VITC text (`lavfi.readvitc.*`) for all frames
+- `--timecode-csv <file>`: Write the per-frame timecode track rebuilt from VITC as CSV (misreads dropped, unread frames counted on, a new run at each break)
 - `--ffmetadata-no-vitc-timecode`: Disable writing FFmpeg-style VITC `timecode` in FFMETADATA output
 - `--closed-captions <file>`: Write closed captions as Scenarist SCC V1.0 format
 
@@ -65,6 +66,7 @@ tbc-export-metadata [options] <input>
 - `--audacity-labels <file>`: Write navigation information as Audacity labels
 - `--ffmetadata <file>`: Write navigation information as FFMETADATA1 (includes VITC `timecode` when available)
 - `--ffmpeg-vitc <file>`: Write FFmpeg readvitc filter style VITC text (`lavfi.readvitc.*`) for all frames
+- `--timecode-csv <file>`: Write the per-frame timecode track rebuilt from VITC as CSV (misreads dropped, unread frames counted on, a new run at each break)
 - `--ffmetadata-no-vitc-timecode`: Disable writing FFmpeg-style VITC `timecode` in FFMETADATA output
 - `--closed-captions <file>`: Write closed captions as Scenarist SCC V1.0 format
 
@@ -92,6 +94,12 @@ tbc-export-metadata --ffmetadata chapters.txt input.tbc.sqlite
 ```bash
 tbc-export-metadata --ffmpeg-vitc vitc.txt input.tbc
 ```
+
+#### Export the Timecode Track
+```bash
+tbc-export-metadata --timecode-csv timecode.csv input.tbc
+```
+See [the tool documentation](../../docs/Tools/tbc-export-metadata.md#timecode-track) for how the track is rebuilt and the CSV columns.
 
 #### Export User Markers Logs (TXT + CSV)
 ```bash

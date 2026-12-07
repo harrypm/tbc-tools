@@ -25,9 +25,10 @@
 #include "ffmetadata.h"
 
 #include "navigation.h"
-#include "vitcdecoder.h"
+#include "timecodestream.h"
 
 #include <QtGlobal>
+#include <QDebug>
 #include <QFile>
 #include <QRegularExpression>
 #include <QTextStream>
@@ -61,36 +62,6 @@ QString escapeFfmetadataValue(const QString &value)
         escaped.append(c);
     }
     return escaped;
-}
-
-QString formatVitcTimecode(const VitcDecoder::Vitc &vitc)
-{
-    const QChar separator = vitc.isDropFrame ? QLatin1Char(';') : QLatin1Char(':');
-    return QStringLiteral("%1:%2:%3%4%5")
-        .arg(vitc.hour, 2, 10, QLatin1Char('0'))
-        .arg(vitc.minute, 2, 10, QLatin1Char('0'))
-        .arg(vitc.second, 2, 10, QLatin1Char('0'))
-        .arg(separator)
-        .arg(vitc.frame, 2, 10, QLatin1Char('0'));
-}
-
-QString firstValidVitcTimecodeInRange(TbcMetaData &metaData,
-                                      qint32 exportStartField,
-                                      qint32 exportEndFieldExclusive)
-{
-    const VideoSystem system = metaData.getVideoParameters().system;
-    for (qint32 field = exportStartField; field < exportEndFieldExclusive; ++field) {
-        const TbcMetaData::Vitc &fieldVitc = metaData.getFieldVitc(field + 1);
-        if (!fieldVitc.inUse) {
-            continue;
-        }
-        const VitcDecoder::Vitc decoded = VitcDecoder::decode(fieldVitc.vitcData, system);
-        if (!decoded.isValid) {
-            continue;
-        }
-        return formatVitcTimecode(decoded);
-    }
-    return QString();
 }
 
 bool getFieldRangeForFrames(TbcMetaData &metaData,
@@ -241,11 +212,27 @@ bool writeFfmetadata(TbcMetaData &metaData,
         tbcDebug(QStringLiteral("writeFfmetadata: Could not resolve export start/length range"));
         return false;
     }
-    const QString vitcTimecode = includeVitcTimecode
-                                     ? firstValidVitcTimecodeInRange(metaData,
-                                                                     exportStartField,
-                                                                     exportEndFieldExclusive)
-                                     : QString();
+
+    // The timecode of the first exported frame. It need not have been read
+    // from that frame: the stream counts back from the frames that were.
+    QString vitcTimecode;
+    if (includeVitcTimecode) {
+        const TimecodeStream timecodeStream = TimecodeStream::fromVitc(metaData);
+        const qint32 firstFrame = qMax<qint32>(1, startFrameOneBased) - 1;
+        vitcTimecode = timecodeStream.timecodeAt(firstFrame).toString();
+        if (!vitcTimecode.isEmpty()) {
+            const qint32 frameCount = (exportEndFieldExclusive - exportStartField) / 2;
+            const qint32 lastFrame = qBound<qint32>(firstFrame, firstFrame + frameCount - 1,
+                                                    static_cast<qint32>(timecodeStream.frames().size()) - 1);
+            const TimecodeStream::Run &run = timecodeStream.runs()[timecodeStream.frames()[firstFrame].run];
+            if (timecodeStream.frames()[lastFrame].run != timecodeStream.frames()[firstFrame].run) {
+                qInfo().noquote() << QStringLiteral("VITC timecode is not continuous over the export: the start "
+                                                    "timecode %1 holds up to frame %2")
+                                         .arg(vitcTimecode)
+                                         .arg(run.firstFrame + run.length);
+            }
+        }
+    }
 
     // Extract navigation information
     const NavigationInfo navInfo(metaData);
