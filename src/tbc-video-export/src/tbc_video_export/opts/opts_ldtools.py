@@ -110,11 +110,14 @@ def add_ldtool_opts(parent: argparse.ArgumentParser) -> None:
         action="store_true",
         default=False,
         help=(
-            "Resize active-area output to standard D1 dimensions using auto "
-            "padding.\\n"
+            "Output the Rec.601 (D1) raster.\\n"
+            "  - Decodes the 53.33 us line that Rec.601 samples as 720 pixels "
+            "(946 samples of a PAL TBC, 764 of an NTSC one) and resamples it "
+            "to 720, so every column holds picture.\\n"
             "  - PAL/SECAM/MESECAM: 720x576 with SAR 128/117\\n"
-            "  - NTSC/PAL-M: 720x486 with SAR 12/13\\n"
-            "  - Works with custom active-area framing."
+            "  - NTSC/PAL-M: 720x486 with SAR 10/11, bottom field first\\n"
+            "  - The lines are the standard ones: not allowed with the active "
+            "line options, and --output-padding is ignored."
             "\\n\\n"
         ),
     )

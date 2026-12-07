@@ -283,6 +283,17 @@ int main(int argc, char *argv[])
                                            QCoreApplication::translate("main", "number"));
     parser.addOption(lastFrameLineOption);
 
+    // Options to override the horizontal active region from the metadata
+    QCommandLineOption activeVideoStartOption(QStringList() << "active_video_start",
+                                              QCoreApplication::translate("main", "The first sample of a line to output (default: activeVideoStart from the metadata)"),
+                                              QCoreApplication::translate("main", "number"));
+    parser.addOption(activeVideoStartOption);
+
+    QCommandLineOption activeVideoEndOption(QStringList() << "active_video_end",
+                                            QCoreApplication::translate("main", "The sample after the last sample of a line to output (default: activeVideoEnd from the metadata)"),
+                                            QCoreApplication::translate("main", "number"));
+    parser.addOption(activeVideoEndOption);
+
     // -- NTSC decoder options --
 
     // Option to overlay the adaptive filter map
@@ -803,7 +814,25 @@ int main(int argc, char *argv[])
     }
     
     metaData.processLineParameters(lineParameters);
-    
+
+    if (parser.isSet(activeVideoStartOption) || parser.isSet(activeVideoEndOption)) {
+        TbcMetaData::VideoParameters adjusted = metaData.getVideoParameters();
+        if (parser.isSet(activeVideoStartOption)) {
+            adjusted.activeVideoStart = parser.value(activeVideoStartOption).toInt();
+        }
+        if (parser.isSet(activeVideoEndOption)) {
+            adjusted.activeVideoEnd = parser.value(activeVideoEndOption).toInt();
+        }
+        if (adjusted.activeVideoStart < 0 || adjusted.activeVideoEnd > adjusted.fieldWidth
+            || adjusted.activeVideoStart >= adjusted.activeVideoEnd) {
+            qCritical().nospace() << "--active_video_start/--active_video_end must give a range inside the line (0 to "
+                                  << adjusted.fieldWidth << "); got " << adjusted.activeVideoStart << " to "
+                                  << adjusted.activeVideoEnd;
+            return -1;
+        }
+        metaData.setVideoParameters(adjusted);
+    }
+
     // Reverse field order if required
     if (parser.isSet(setReverseOption)) {
         qInfo() << "Expected field order is reversed to second field/first field";

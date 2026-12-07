@@ -181,12 +181,19 @@ Resolution happens in this order:
 Validation rule:
 - Setting a format alias without bitdepth is rejected (`--yuv420` etc. requires `--8bit/--10bit/--16bit`).
 
-### Standard scaling behavior
-- `--standard/--d1` injects:
-  - PAL: `scale=720:576:flags=lanczos:interl=1,setsar=128/117`
-  - NTSC/PAL-M: `scale=720:486:flags=lanczos:interl=1,setsar=12/13`
-- This is only valid with default active-area framing.
-- Validator rejects `--standard` with `--vbi`, `--full-vertical`, `--letterbox`, `--full-frame`, active-line overrides, and `--luma-4fsc`.
+### Standard (D1) output
+`--standard/--d1` outputs the Rec.601 raster. It is not a resize of the normal active area.
+
+- Rec.601 samples a line at 13.5 MHz and keeps 720 samples (53.33 µs), starting 132 sample periods after the sync edge in 625-line systems and 122 in 525-line systems. `ProgramState.d1_raster` turns that into TBC samples from the capture's sample rate: 173–1119 (946 samples) for PAL, 131–895 (764) for NTSC, 131–894 (763) for PAL-M.
+- `tbc-chroma-decoder` is given that window with `--active_video_start/--active_video_end`, the D1 lines with `--ffrl/--lfrl`, and `--pad 1`, so it emits exactly the raster.
+- FFmpeg then only resamples the line to 720:
+  - PAL/SECAM/MESECAM: `scale=720:576:flags=lanczos:interl=1,setsar=128/117`
+  - NTSC/PAL-M: `scale=720:486:flags=lanczos:interl=1,setsar=10/11`
+  - Web (deinterlaced) profiles get the same filter without `interl=1`: the filter also converts to the output pixel format, and after the deinterlacer the chroma is no longer interlaced.
+- 525-line D1 is lines 21–263 and 283–525. The decoder default stops one line short (485 lines), so D1 starts at frame line 39 instead of 40. That line is in the second field, so the output is bottom field first.
+- The sync edge is taken as TBC sample 0 (625-line) or 2 (525-line), measured on ld-decode and vhs-decode captures (spread about ±2 samples).
+- Validator rejects `--standard` with `--vbi`, `--full-vertical`, `--letterbox`, `--full-frame`, `--luma-4fsc` and the active-line options. `--output-padding` is ignored. A D10 profile keeps its own raster.
+- tbc-analyse passes `--d1` for "D1 720x576/486" at default framing, and `--d1` plus `crop=720:480:0:4` for "SD 720x480". With adjusted lines it falls back to scaling the framed picture with `--append-video-filter`.
 
 ### Codec-specific compatibility padding (`_get_chroma_alignment_filter`)
 Compatibility padding is only auto-added for:

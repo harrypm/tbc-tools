@@ -533,7 +533,9 @@ def cli_cases(env: Env, level: str):
     h = FRAME_HEIGHT
     option_cases = [
         ("d1-pal", "pal_yc", ["--d1"], {"width": 720, "height": h["PAL"]}),
-        ("d1-ntsc", "ntsc_yc", ["--d1"], {"width": 720, "height": h["NTSC"]}),
+        # 525-line D1 starts on a second-field line: bottom field first
+        ("d1-ntsc", "ntsc_yc", ["--d1"], {"width": 720, "height": h["NTSC"], "field_order": BFF_ORDERS}),
+        ("d1-palm", "palm_yc", ["--d1"], {"width": 720, "height": h["PAL-M"], "field_order": BFF_ORDERS}),
         ("d1-secam", "secam_yc", ["--d1", "--length", "2"], {"width": 720, "height": h["SECAM"]}),
         # --d1 must not resize D10's own raster away
         ("d10-d1-pal", "pal_cvbs", ["--profile", "d10", "--d1"],
@@ -636,7 +638,7 @@ def cli_cases(env: Env, level: str):
     if level != "full":
         keep = {"mxf-interlace-prores_hq-pal_cvbs", "mxf-interlace-ffv1-secam_yc", "mxf-interlace-j2k-ntsc_cvbs",
                 "mxf-interlace-d10-secam_yc", "mxf-web-stays-progressive", "d10-d1-pal", "d10-d1-ntsc", "mono-yc-luma-only-pal_yc", "mono-yc-luma-only-secam_yc", "secam-bars", "secam-bars-web", "secam-bars-cvbs", "mesecam-bars",
-                "secam-bars-check-rejects-luma-only", "d1-pal", "d1-secam", "vbi", "luma-only", "field-order-tff", "two-step", "process-vbi",
+                "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "vbi", "luma-only", "field-order-tff", "two-step", "process-vbi",
                 "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
@@ -765,6 +767,17 @@ def gui_cases(env: Env, level: str):
                 expect = {"width": 720, "height": system_height["PAL"]}
             ffv1_case(f"framing-{framing}" + (f"-{mode}" if mode else ""), widgets, expect=expect)
 
+    # 525-line D1 is the Rec.601 raster (bottom field first); SD 720x480 is
+    # that raster cropped, not a vertical resample.
+    ntsc_d1 = [("resolutionModeComboBox", "active_area")]
+    ffv1_case("framing-ntsc-d1", ntsc_d1 + [("outputResolutionModeComboBox", "default_safe")], fixture="ntsc_yc",
+              expect={"width": 720, "height": system_height["NTSC"], "field_order": BFF_ORDERS},
+              expect_log=["--d1"])
+    for mode in ("ntsc_480_43", "ntsc_480_169"):
+        ffv1_case(f"framing-ntsc-{mode}", ntsc_d1 + [("outputResolutionModeComboBox", mode)], fixture="ntsc_yc",
+                  expect={"width": 720, "height": 480, "field_order": BFF_ORDERS},
+                  expect_log=["--d1", "crop=720:480:0:4"])
+
     # Dropout mode x field mode.
     for mode in items(base, "dropoutModeComboBox"):
         fields = items(base, "dropoutFieldModeComboBox") if mode != "disabled" else [None]
@@ -848,6 +861,7 @@ def gui_cases(env: Env, level: str):
 
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
+                "framing-ntsc-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
                 "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]

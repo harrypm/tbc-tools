@@ -152,6 +152,20 @@ class WrapperTBCChromaDecoder(Wrapper):
         if opts.full_frame:
             return FlatList("--full-frame")
 
+        if (raster := self._state.d1_raster) is not None:
+            return FlatList(
+                (
+                    "--active_video_start",
+                    raster[0],
+                    "--active_video_end",
+                    raster[1],
+                    "--ffrl",
+                    raster[2],
+                    "--lfrl",
+                    raster[3],
+                )
+            )
+
         # return user values if set
         if self._state.opts.contains_active_line_opts():
             return FlatList(
@@ -206,6 +220,10 @@ class WrapperTBCChromaDecoder(Wrapper):
     def _get_padding_opt(self) -> FlatList | None:
         """Return padding opt."""
         opts = self._state.opts
+
+        if self._state.d1_raster is not None:
+            # the D1 raster is decoded exactly; nothing is added around it
+            return FlatList(("--pad", 1))
 
         if opts.output_padding is not None:
             return FlatList(self._state.opts.convert_opt("output_padding", "--pad"))

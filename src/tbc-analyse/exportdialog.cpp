@@ -877,7 +877,9 @@ OutputResamplePlan outputResamplePlanForModes(int system,
     if (outputResolutionMode == QStringLiteral("default_safe")
         || outputResolutionMode == QStringLiteral("bt601_720")) {
         plan.width = 720;
-        plan.sampleAspectRatio = bt601NonSquareSarForSystem(system);
+        // Rec.601 sampling: 10:11 for 525-line systems (as --d1 flags it)
+        plan.sampleAspectRatio = is625LineSystem(system) ? bt601NonSquareSarForSystem(system)
+                                                         : QStringLiteral("10/11");
     } else if ((outputResolutionMode == QStringLiteral("ntsc_480_43")
                 || outputResolutionMode == QStringLiteral("ntsc_480_169"))
                && !is625LineSystem(system)) {
@@ -1220,14 +1222,22 @@ bool executableSupportsD1OutputSizing(const QString &program)
            || executableSupportsOption(program, QStringLiteral("--standard"));
 }
 
-bool shouldUseD1OutputSizing(const QString &resolutionMode, const QString &outputResolutionMode)
+bool shouldUseD1OutputSizing(const QString &resolutionMode,
+                             const QString &outputResolutionMode,
+                             bool hasAnyVerticalLineAdjustment)
 {
-    if (resolutionMode != QStringLiteral("active_area")) {
+    // --d1 is the fixed Rec.601 raster: tbc-video-export decodes its own
+    // lines for it and refuses it together with line options.
+    if (!ExportArguments::isDefaultActiveAreaFraming(resolutionMode, hasAnyVerticalLineAdjustment)) {
         return false;
     }
 
+    // SD 720x480 is the D1 525-line raster less four lines at the top and
+    // two at the bottom.
     return outputResolutionMode == QStringLiteral("default_safe")
-           || outputResolutionMode == QStringLiteral("bt601_720");
+           || outputResolutionMode == QStringLiteral("bt601_720")
+           || outputResolutionMode == QStringLiteral("ntsc_480_43")
+           || outputResolutionMode == QStringLiteral("ntsc_480_169");
 }
 
 QString normalizedProxyCodecId(const QString &proxyCodecId)
@@ -3366,9 +3376,13 @@ void ExportDialog::on_exportButton_clicked()
                                                                                   resolutionMode,
                                                                                   outputResolutionMode);
         const bool useD1OutputSizing = outputResamplePlan.enabled
-                                       && shouldUseD1OutputSizing(resolutionMode, outputResolutionMode)
+                                       && shouldUseD1OutputSizing(
+                                           resolutionMode,
+                                           outputResolutionMode,
+                                           tbcSource
+                                               && hasAnyNonDefaultVerticalFraming(tbcSource->getVideoParameters()))
                                        && supportsD1OutputSizing
-                                       && !deinterlacedOutputProfile;
+                                       && (outputResamplePlan.height != 480 || supportsAppendVideoFilter);
         if (outputResamplePlan.enabled) {
             if (useD1OutputSizing) {
                 appendLog(tr("Output resolution mode '%1' will export %2x%3 with SAR %4 using --d1.")
@@ -5254,23 +5268,21 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
             executableSupportsOption(exportPath, QStringLiteral("--append-video-filter"));
         // Letterbox crop keeps its cropped height: tbc-video-export rejects
         // --d1 with --letterbox and applies no D1 sizing to it.
-        const bool requiresD1OutputSizing = outputResamplePlan.enabled
-                                            && !letterboxCropRequested
-                                            && shouldUseD1OutputSizing(resolutionMode,
-                                                                       outputResolutionMode);
-        const bool mainProfileIsDeinterlaced = isWebProfileName(selectedExportProfileName());
-        const bool proxyNtscD1Fallback = requiresD1OutputSizing
-                                         && usingProfileOverride
-                                         && deinterlacedOutputProfile
-                                         && isNtscSystem
-                                         && !mainProfileIsDeinterlaced
-                                         && !supportsAppendVideoFilter
-                                         && supportsD1OutputSizing;
-        const bool useD1OutputSizing = requiresD1OutputSizing
+        const bool sd480 = outputResamplePlan.height == 480;
+        const bool useD1OutputSizing = outputResamplePlan.enabled
+                                       && !letterboxCropRequested
+                                       && shouldUseD1OutputSizing(resolutionMode,
+                                                                  outputResolutionMode,
+                                                                  hasAnyVerticalLineAdjustment)
                                        && supportsD1OutputSizing
-                                       && (!deinterlacedOutputProfile || proxyNtscD1Fallback);
+                                       && (!sd480 || supportsAppendVideoFilter);
         if (useD1OutputSizing) {
             args << QStringLiteral("--d1");
+            if (sd480) {
+                // Four lines off the top keeps the field order of the 486-line raster
+                args << QStringLiteral("--append-video-filter")
+                     << QStringLiteral("crop=720:480:0:4,setsar=%1").arg(outputResamplePlan.sampleAspectRatio);
+            }
         } else if (outputResamplePlan.enabled && !letterboxCropRequested && supportsAppendVideoFilter) {
             const QString filterExpr = outputResampleFilter(outputResamplePlan,
                                                             !deinterlacedOutputProfile);

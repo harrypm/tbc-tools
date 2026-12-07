@@ -81,7 +81,7 @@ class TestWrappersFFmpeg:
             expected_str=["scale=720:576:flags=lanczos:interl=1,setsar=128/117"],
         ),
         WrapperTestCase(
-            id="standard output (pal, custom active frame lines)",
+            id="standard with active frame lines (exception)",
             input_tbc=f"{get_path('pal_svideo')}.tbc",
             input_opts=[
                 "--standard",
@@ -90,20 +90,20 @@ class TestWrappersFFmpeg:
                 "--last-active-frame-line",
                 "610",
             ],
-            expected_str=["scale=720:576:flags=lanczos:interl=1,setsar=128/117"],
+            expected_exc=pytest.raises(SystemExit),
         ),
         WrapperTestCase(
             id="standard output (ntsc)",
             input_tbc=f"{get_path('ntsc_svideo')}.tbc",
             input_opts=["--standard"],
-            expected_str=["scale=720:486:flags=lanczos:interl=1,setsar=12/13"],
+            expected_str=["scale=720:486:flags=lanczos:interl=1,setsar=10/11"],
         ),
         WrapperTestCase(
             id="standard output (ntsc h264 web no quarter-height pad)",
             input_tbc=f"{get_path('ntsc_svideo')}.tbc",
             input_opts=["--profile", "h264_web", "--standard"],
             expected_str=[
-                "scale=720:486:flags=lanczos:interl=1,setsar=12/13",
+                "bwdif,scale=720:486:flags=lanczos,setsar=10/11",
                 "pad=ceil(iw/2)*2:ceil(ih/2)*2:(ow-iw)/2:(oh-ih)/2",
             ],
             unexpected_str=["pad=ceil(iw/2)*2:ceil(ih/4)*4:(ow-iw)/2:(oh-ih)/2"],
@@ -112,10 +112,10 @@ class TestWrappersFFmpeg:
             id="d1 alias output (pal-m)",
             input_tbc=f"{get_path('palm_svideo')}.tbc",
             input_opts=["--d1"],
-            expected_str=["scale=720:486:flags=lanczos:interl=1,setsar=12/13"],
+            expected_str=["scale=720:486:flags=lanczos:interl=1,setsar=10/11"],
         ),
         WrapperTestCase(
-            id="d1 alias output (ntsc, custom active field lines)",
+            id="d1 with active field lines (exception)",
             input_tbc=f"{get_path('ntsc_svideo')}.tbc",
             input_opts=[
                 "--d1",
@@ -124,7 +124,7 @@ class TestWrappersFFmpeg:
                 "--last-active-field-line",
                 "259",
             ],
-            expected_str=["scale=720:486:flags=lanczos:interl=1,setsar=12/13"],
+            expected_exc=pytest.raises(SystemExit),
         ),
         WrapperTestCase(
             id="standard output (pal, force anamorphic)",
@@ -140,7 +140,7 @@ class TestWrappersFFmpeg:
             input_tbc=f"{get_path('ntsc_svideo')}.tbc",
             input_opts=["--standard", "--force-anamorphic"],
             expected_str=[
-                "scale=720:486:flags=lanczos:interl=1,setsar=12/13"
+                "scale=720:486:flags=lanczos:interl=1,setsar=10/11"
                 ",pad=ceil(iw/2)*2:ceil(ih/2)*2:(ow-iw)/2:(oh-ih)/2,setdar=16/9"
             ],
         ),

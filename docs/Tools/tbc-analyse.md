@@ -203,6 +203,19 @@ The Export tab exposes two metadata controls that map directly to supported `tbc
 
 These controls are independent. Disabling decode JSON attachment does not disable FFmpeg metadata/CC export, and disabling FFmpeg metadata/CC export does not disable normal video/audio export.
 
+### Export tab output size
+
+With `Active Area` framing the output size list offers:
+
+* `D1 720x576` (625-line) / `D1 720x486` (525-line): the Rec.601 raster, exported with `--d1`.
+  * The 53.33 µs of each line that Rec.601 samples as 720 pixels is decoded (946 samples of a PAL capture, 764 of an NTSC one) and resampled to 720. Every column comes from the capture; nothing is padded, and the picture is not stretched.
+  * All 576 or 486 lines are decoded. Nothing is resampled vertically. 525-line output is bottom field first, as D1 is.
+* `SD 720x480` (525-line): the D1 raster with four lines cropped from the top and two from the bottom.
+* `Native`: the decoder's own active area, unscaled.
+* `BT.601 702` and `Square 768`: the decoder's active area scaled to that width.
+
+If the active lines have been adjusted in the metadata, the D1 and SD choices scale the adjusted picture to the output size instead, because D1 has fixed lines.
+
 ### Export decoder defaults and mono behavior
 
 Export decoder selection follows metadata and profile settings, with the following behavior:

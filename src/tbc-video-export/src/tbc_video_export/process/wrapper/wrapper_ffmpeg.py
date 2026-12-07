@@ -471,29 +471,25 @@ class WrapperFFmpeg(Wrapper):
         return None  # do not return default ar
 
     def _get_standard_output_filter(self) -> str | None:
-        """Return auto D1 output sizing filter for --standard/--d1."""
-        if not self._state.opts.standard:
+        """Return the D1 output sizing filter for --standard/--d1.
+
+        The decoder has already produced the Rec.601 line and the D1 lines
+        (ProgramState.d1_raster), so this only resamples the line to 720. The
+        height is the decoder's, written out so that a mismatch would show.
+        """
+        if self._state.d1_raster is None:
             return None
 
-        # D10 has its own fixed raster (720x608 / 720x512, see the
-        # resize_*_d10 filter profiles); a D1 resize after it would undo that.
-        if self._get_profile().video_profile.output_format == "mxf_d10":
-            return None
-
-        if (
-            self._state.opts.vbi
-            or self._state.opts.full_vertical
-            or self._state.opts.letterbox
-            or self._state.opts.full_frame
-            or self._state.opts.luma_4fsc
-        ):
-            return None
-
+        # The same filter also converts to the output pixel format. For 4:2:0
+        # it must treat the chroma as interlaced only while the frames still
+        # are: after a web profile's deinterlacer they are not (and 4:2:0
+        # cannot be made from the 243-line fields of a 486-line frame).
+        interlaced = "" if self._is_web_profile() else ":interl=1"
         return (
-            "scale=720:576:flags=lanczos:interl=1,setsar=128/117"
+            f"scale=720:576:flags=lanczos{interlaced},setsar=128/117"
             if self._state.video_system
             in (VideoSystem.PAL, VideoSystem.SECAM, VideoSystem.MESECAM)
-            else "scale=720:486:flags=lanczos:interl=1,setsar=12/13"
+            else f"scale=720:486:flags=lanczos{interlaced},setsar=10/11"
         )
 
     def _is_web_profile(self) -> bool:

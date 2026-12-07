@@ -173,6 +173,63 @@ class ProgramState:
         return video_system.active_lines["default"]
 
     @cached_property
+    def d1_raster(self) -> tuple[int, int, int, int] | None:
+        """Return the Rec.601 raster for --standard/--d1, or None when it is off.
+
+        The result is (first sample, end sample, first frame line, end frame
+        line) in TBC terms, both ends exclusive, ready for tbc-chroma-decoder.
+
+        Rec.601 samples a line at 13.5 MHz and keeps 720 samples (53.33 us).
+        The first of them is 132 sample periods after the leading edge of
+        sync in 625-line systems and 122 in 525-line systems. Decoding exactly
+        that stretch of the line and resampling it to 720 gives a D1 line with
+        picture in every column, where resizing the narrower active area
+        (52 us) to 720 would stretch it.
+
+        Where the sync edge sits in a TBC line was measured on ld-decode and
+        vhs-decode captures: sample 0 (+/-1.5) for 625-line systems and
+        sample 2 (+/-2) for 525-line systems. With these a LaserDisc test
+        pattern lands within about a pixel of the nominal D1 position.
+
+        Vertically D1 is lines 23-310 and 336-623 (576 lines, the TBC default)
+        or lines 21-263 and 283-525 (486 lines). The 525-line TBC default
+        stops one line short of that, so it starts one frame line earlier
+        here; that line belongs to the second field, which makes the frame
+        bottom field first as D1 525 is.
+        """
+        if (
+            not self.opts.standard
+            or self.opts.vbi
+            or self.opts.full_vertical
+            or self.opts.letterbox
+            or self.opts.full_frame
+            or self.opts.luma_4fsc
+            or self.profile.include_vbi
+            # D10 has its own fixed raster (720x608 / 720x512, see the
+            # resize_*_d10 filter profiles).
+            or self.profile.video_profile.output_format == "mxf_d10"
+        ):
+            return None
+
+        is_525 = self.video_system in (VideoSystem.NTSC, VideoSystem.PAL_M)
+        video_system = self.video_system_data
+        sample_rate = self.tbc_json.sample_rate or float(
+            video_system.size["4fsc"].width
+            * (525 if is_525 else 625)
+            * video_system.fps_fraction
+        )
+        samples_per_pixel = sample_rate / 13_500_000
+        first_sample = round(
+            (2 if is_525 else 0) + (122 if is_525 else 132) * samples_per_pixel
+        )
+        return (
+            first_sample,
+            first_sample + round(720 * samples_per_pixel),
+            39 if is_525 else 44,
+            525 if is_525 else 620,
+        )
+
+    @cached_property
     def _effective_active_frame_lines(self) -> tuple[int, int]:
         """Return the (first, last) active frame lines the chroma decoder will use.
 
@@ -181,6 +238,9 @@ class ProgramState:
         TBC JSON, then the video-system default preset.
         """
         default_preset = self.video_system_data.active_lines["default"]
+
+        if self.d1_raster is not None:
+            return self.d1_raster[2], self.d1_raster[3]
 
         if self.opts.contains_active_line_opts():
             first = self.opts.first_active_frame_line
@@ -202,6 +262,8 @@ class ProgramState:
     @cached_property
     def _effective_output_padding(self) -> int:
         """Return the padding amount the chroma decoder will use."""
+        if self.d1_raster is not None:
+            return 1
         if self.opts.output_padding is not None:
             return self.opts.output_padding
         if (padding := self.decoder_line_preset.padding) is not None:

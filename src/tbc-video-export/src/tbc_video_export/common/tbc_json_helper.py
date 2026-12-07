@@ -151,6 +151,15 @@ class TBCJsonHelper:
         return self._get_video_parameter_int("lastActiveFrameLine")
 
     @cached_property
+    def sample_rate(self) -> float | None:
+        """Return the TBC sample rate in Hz from videoParameters when available."""
+        try:
+            sample_rate = float(self._get_video_parameter("sampleRate") or 0)
+        except ValueError:
+            return None
+        return sample_rate if sample_rate > 0 else None
+
+    @cached_property
     def source_video_system_normalized(self) -> str | None:
         """Return normalized source video-system string from metadata."""
         if (system := self.source_video_system) is None:
