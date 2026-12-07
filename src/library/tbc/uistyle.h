@@ -239,6 +239,16 @@ inline void enforceInputWidgetContrast(QApplication &application)
 // QApplication's default ApplicationPaletteChange propagation to top-level
 // windows/widgets; re-applying the palette synchronously inside event() can
 // recurse (setPalette -> ApplicationPaletteChange -> setPalette ...) and crash.
+//
+// Asserting the theme is itself two palette changes (stock palette, then the
+// contrast guard), so each one raises ApplicationPaletteChange. event() must
+// never answer those with another re-assert, or the app re-themes every
+// widget on every event-loop pass for as long as it runs (a full core at
+// idle, plus a frame re-render per pass in tbc-analyse). Two things prevent
+// it: m_asserting is held only across the synchronous setPalette() calls
+// (never across the event loop, where a second deferred pass could clear it
+// early), and the palette each assert ends on is recorded so event() only
+// reacts to a palette some other party left behind.
 // On Qt >= 6.8, setColorScheme() asks the platform to override the system color
 // scheme and ignore its changes (honored on macOS); it is only used for the
 // explicit pin (dark/light), never in follow-system mode where the platform
@@ -276,20 +286,8 @@ protected:
     {
         if (event && event->type() == QEvent::ApplicationPaletteChange) {
             const bool result = QApplication::event(event);
-            if (!m_reasserting) {
-                m_reasserting = true;
-                QTimer::singleShot(0, this, [this]() {
-                    if (m_followSystem) {
-                        // Follow mode: re-resolve the OS scheme and apply the
-                        // matching stock palette (the OS may have switched).
-                        reapplyStockThemeImmediate(systemPrefersDarkTheme());
-                    } else {
-                        QApplication::setPalette(m_reassertDark ? stockDarkPalette()
-                                                                 : stockLightPalette());
-                        enforceInputWidgetContrast(*this);
-                    }
-                    m_reasserting = false;
-                });
+            if (!m_asserting && palette() != m_assertedPalette) {
+                queueReassert();
             }
             return result;
         }
@@ -299,29 +297,53 @@ protected:
 private:
     void applyStockTheme(bool dark, bool pin)
     {
-        m_reassertDark = dark;
-        // Set the isDarkTheme property BEFORE setPalette(): setPalette()
-        // synchronously propagates PaletteChange to every widget, and
+        // Set the isDarkTheme property BEFORE the style and palette change:
+        // both synchronously propagate change events to every widget, and
         // custom-painted widgets (PlotWidget::changeEvent -> updateTheme() ->
         // isDarkTheme()) read this property during that propagation. If it's
         // still the previous value, they repaint with the stale theme and the
         // switch appears to need a second click.
         setProperty("isDarkTheme", dark);
         applyFusionStyleIfAvailable(*this);
-        setPalette(dark ? stockDarkPalette() : stockLightPalette());
+        assertStockPalette(dark, pin);
+
+        // Deferred second pass: a direct (non-system) setPalette() can leave
+        // some custom-painted widgets (QGraphicsView/scene-based plots, scopes
+        // that cache the theme) partially resolved until a second event. The
+        // macOS-switchover path already re-asserts the palette via a deferred
+        // timer and that completes in one pass; mirror that here so a menu
+        // click switches fully without needing a second click. Harmless at
+        // startup (same palette, no widgets yet).
+        QTimer::singleShot(0, this, [this]() {
+            assertStockPalette(m_reassertDark, false);
+        });
+    }
+
+    // Apply the stock palette and the contrast guard, record the palette that
+    // leaves in place, then force every custom-painted widget (scopes/analysis
+    // plots that read the theme in paintEvent) to repaint so the switch is
+    // complete in a single pass. setPalette() already propagates a
+    // PaletteChange (which QWidget forwards to changeEvent -> update), but
+    // this guarantees no widget is left showing the old theme.
+    void assertStockPalette(bool dark, bool pin)
+    {
+        m_reassertDark = dark;
+        // Property first - custom-painted widgets read it during the palette
+        // propagation below (same ordering rule as applyStockTheme).
+        setProperty("isDarkTheme", dark);
+        m_asserting = true;
+        QApplication::setPalette(dark ? stockDarkPalette() : stockLightPalette());
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
         if (pin) {
             styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
         }
+#else
+        Q_UNUSED(pin)
 #endif
         enforceInputWidgetContrast(*this);
+        m_asserting = false;
+        m_assertedPalette = palette();
 
-        // Force every custom-painted widget (scopes/analysis plots that read
-        // the theme in paintEvent) to repaint immediately so the switch is
-        // complete in a single pass. setPalette() already propagates a
-        // PaletteChange (which QWidget forwards to changeEvent -> update),
-        // but this guarantees no widget is left showing the old theme. No-op
-        // at startup when no widgets exist yet.
         const auto topLevels = QApplication::topLevelWidgets();
         for (QWidget *top : topLevels) {
             top->update();
@@ -330,54 +352,21 @@ private:
                 child->update();
             }
         }
-
-        // Deferred second pass: a direct (non-system) setPalette() can leave
-        // some custom-painted widgets (QGraphicsView/scene-based plots, scopes
-        // that cache the theme) partially resolved until a second event. The
-        // macOS-switchover path already re-asserts the palette via a deferred
-        // timer and that completes in one pass; mirror that here so a menu
-        // click switches fully without needing a second click. Re-apply the
-        // stock palette + contrast guard on the next loop tick, then force a
-        // repaint of every widget. Harmless at startup (same palette, no
-        // widgets yet). m_reasserting prevents the event() override from
-        // stacking another deferred re-assert on top of this one.
-        m_reasserting = true;
-        QTimer::singleShot(0, this, [this]() {
-            QApplication::setPalette(m_reassertDark ? stockDarkPalette()
-                                                     : stockLightPalette());
-            enforceInputWidgetContrast(*this);
-            const auto tops = QApplication::topLevelWidgets();
-            for (QWidget *top : tops) {
-                top->update();
-                const auto kids = top->findChildren<QWidget *>();
-                for (QWidget *kid : kids) {
-                    kid->update();
-                }
-            }
-            m_reasserting = false;
-        });
     }
 
-    // Immediate (no deferred second pass) stock-theme application used by the
-    // follow-system switch paths (scheme change / palette change re-resolve).
-    // The caller holds m_reasserting across the call so the synchronous
-    // setPalette() inside cannot recurse through event().
-    void reapplyStockThemeImmediate(bool dark)
+    // Re-assert on the next event-loop pass, after the triggering change has
+    // finished propagating. Follow mode re-resolves the OS scheme then (the OS
+    // may have switched); a pinned theme re-applies its own palette.
+    void queueReassert()
     {
-        m_reassertDark = dark;
-        // Property first - custom-painted widgets read it during the palette
-        // propagation below (same ordering rule as applyStockTheme).
-        setProperty("isDarkTheme", dark);
-        QApplication::setPalette(dark ? stockDarkPalette() : stockLightPalette());
-        enforceInputWidgetContrast(*this);
-        const auto tops = QApplication::topLevelWidgets();
-        for (QWidget *top : tops) {
-            top->update();
-            const auto kids = top->findChildren<QWidget *>();
-            for (QWidget *kid : kids) {
-                kid->update();
-            }
+        if (m_reassertQueued) {
+            return;
         }
+        m_reassertQueued = true;
+        QTimer::singleShot(0, this, [this]() {
+            m_reassertQueued = false;
+            assertStockPalette(m_followSystem ? systemPrefersDarkTheme() : m_reassertDark, false);
+        });
     }
 
     // Live OS scheme tracking (Qt >= 6.8): re-resolve and re-apply whenever
@@ -390,14 +379,9 @@ private:
         }
         m_schemeSignalConnected = true;
         QObject::connect(styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme) {
-            if (!m_followSystem || m_reasserting) {
-                return;
+            if (m_followSystem && !m_asserting) {
+                queueReassert();
             }
-            m_reasserting = true;
-            QTimer::singleShot(0, this, [this]() {
-                reapplyStockThemeImmediate(systemPrefersDarkTheme());
-                m_reasserting = false;
-            });
         });
 #else
         // Older Qt has no colorSchemeChanged; follow mode still resolves at
@@ -407,9 +391,11 @@ private:
     }
 
     bool m_reassertDark = true;
-    bool m_reasserting = false;
+    bool m_asserting = false;
+    bool m_reassertQueued = false;
     bool m_followSystem = false;
     bool m_schemeSignalConnected = false;
+    QPalette m_assertedPalette;
 };
 
 // Access the running ThemedApplication (nullptr if the QCoreApplication is not
