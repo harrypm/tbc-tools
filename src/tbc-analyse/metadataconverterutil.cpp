@@ -15,27 +15,36 @@ QString normalizeForPathParsing(const QString &path)
 }
 QString resolveToolPath(const QStringList &toolNames)
 {
+    // The copy shipped with this program first: a different version on PATH
+    // must not be picked over it. The Linux packages start through their
+    // bundled loader, which makes applicationDirPath() usr/lib; their
+    // launchers export the real binary dir (see exportdialog.cpp).
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList candidateDirs = {
+        QDir(appDir).filePath(QStringLiteral(".")),
+        QDir(appDir).filePath(QStringLiteral("..")),
+        QDir(appDir).filePath(QStringLiteral("../bin")),
+        QDir(appDir).filePath(QStringLiteral("../../bin"))
+    };
+    const QString bundledBinDir = qEnvironmentVariable("TBC_TOOLS_APP_BIN_DIR");
+    if (!bundledBinDir.isEmpty()) {
+        candidateDirs.prepend(bundledBinDir);
+    }
+
+    for (const QString &dir : candidateDirs) {
+        for (const QString &name : toolNames) {
+            // A file: a directory of the same name also "exists"
+            const QString localCandidate = QDir(dir).filePath(name);
+            if (QFileInfo(localCandidate).isFile()) {
+                return localCandidate;
+            }
+        }
+    }
+
     for (const QString &name : toolNames) {
         const QString toolPath = QStandardPaths::findExecutable(name);
         if (!toolPath.isEmpty()) {
             return toolPath;
-        }
-    }
-
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QStringList candidateDirs = {
-        QStringLiteral("."),
-        QStringLiteral(".."),
-        QStringLiteral("../bin"),
-        QStringLiteral("../../bin")
-    };
-
-    for (const QString &dir : candidateDirs) {
-        for (const QString &name : toolNames) {
-            const QString localCandidate = QDir(appDir).filePath(dir + QLatin1Char('/') + name);
-            if (QFileInfo::exists(localCandidate)) {
-                return localCandidate;
-            }
         }
     }
 
@@ -111,6 +120,9 @@ QString metadataConversionDirectionArgument(MetadataConversionDirection directio
 QString resolveMetadataConverterPath()
 {
     const QStringList converterNames = {
+#if defined(Q_OS_WIN)
+        QStringLiteral("tbc-metadata-converter.exe"),
+#endif
         QStringLiteral("tbc-metadata-converter")
     };
 
