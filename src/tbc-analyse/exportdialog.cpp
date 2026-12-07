@@ -2911,6 +2911,9 @@ void ExportDialog::updateAdvancedOptionsSummary()
     if (advancedOptions.threads > 0) {
         active << tr("%1 threads").arg(advancedOptions.threads);
     }
+    if (advancedOptions.ignoreLossyCodecWarnings) {
+        active << tr("no lossy warnings");
+    }
     const QString joined = active.join(QStringLiteral(", "));
     ui->advancedOptionsSummaryLabel->setText(active.isEmpty()
                                                   ? tr("Advanced: defaults")
@@ -3261,17 +3264,21 @@ void ExportDialog::on_exportButton_clicked()
     }
     if (isLossyProresProfileName(selectedProfile)) {
         const QString lossyWarning = proresLossyWarningText();
-        const QString promptText = tr("%1\n\nContinue with export?").arg(lossyWarning);
-        const QMessageBox::StandardButton warningChoice = QMessageBox::warning(
-            this,
-            tr("Lossy ProRes profile selected"),
-            promptText,
-            QMessageBox::Yes | QMessageBox::No,
-            QMessageBox::No);
-        if (warningChoice != QMessageBox::Yes) {
-            appendStatus(tr("Export cancelled: lossy ProRes profile warning not accepted."));
-            appendLog(tr("Export cancelled by user after lossy ProRes warning."));
-            return;
+        if (!advancedOptions.ignoreLossyCodecWarnings) {
+            const QString promptText =
+                tr("%1\n\nContinue with export?\n\n(Advanced options can turn this question off.)")
+                    .arg(lossyWarning);
+            const QMessageBox::StandardButton warningChoice = QMessageBox::warning(
+                this,
+                tr("Lossy ProRes profile selected"),
+                promptText,
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No);
+            if (warningChoice != QMessageBox::Yes) {
+                appendStatus(tr("Export cancelled: lossy ProRes profile warning not accepted."));
+                appendLog(tr("Export cancelled by user after lossy ProRes warning."));
+                return;
+            }
         }
         appendLog(lossyWarning);
     }

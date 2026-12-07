@@ -46,6 +46,7 @@ private:
     QCheckBox *forceAnamorphicCheckBox = nullptr;
     QCheckBox *reverseFieldOrderCheckBox = nullptr;
     QCheckBox *twoStepCheckBox = nullptr;
+    QCheckBox *ignoreLossyCodecWarningsCheckBox = nullptr;
     QSpinBox *outputPaddingSpinBox = nullptr;
     QSpinBox *threadsSpinBox = nullptr;
     QLabel *reverseNoteLabel = nullptr;

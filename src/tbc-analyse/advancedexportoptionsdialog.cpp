@@ -85,6 +85,13 @@ AdvancedExportOptionsDialog::AdvancedExportOptionsDialog(const ExportAdvancedOpt
     twoStepCheckBox->setChecked(currentOptions.twoStep);
     mainLayout->addWidget(twoStepCheckBox);
 
+    ignoreLossyCodecWarningsCheckBox = new QCheckBox(tr("Ignore lossy codec warnings"), this);
+    ignoreLossyCodecWarningsCheckBox->setToolTip(
+        tr("Start the export without asking for confirmation when a lossy profile is selected "
+           "(ProRes 422, 422 LT, 422 Proxy). The warning is still written to the export log."));
+    ignoreLossyCodecWarningsCheckBox->setChecked(currentOptions.ignoreLossyCodecWarnings);
+    mainLayout->addWidget(ignoreLossyCodecWarningsCheckBox);
+
     auto *tuningGroupBox = new QGroupBox(tr("Pipeline tuning"), this);
     auto *tuningForm = new QFormLayout(tuningGroupBox);
 
@@ -156,5 +163,6 @@ ExportAdvancedOptions AdvancedExportOptionsDialog::selectedOptions() const
     result.twoStep = twoStepCheckBox->isChecked();
     result.outputPadding = outputPaddingSpinBox->value();
     result.threads = threadsSpinBox->value();
+    result.ignoreLossyCodecWarnings = ignoreLossyCodecWarningsCheckBox->isChecked();
     return result;
 }

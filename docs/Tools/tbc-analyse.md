@@ -216,6 +216,10 @@ With `Active Area` framing the output size list offers:
 
 If the active lines have been adjusted in the metadata, the D1 and SD choices scale the adjusted picture to the output size instead, because D1 has fixed lines.
 
+### Ignore lossy codec warnings
+
+Starting an export with ProRes 422, 422 LT or 422 Proxy asks for confirmation because those profiles are lossy. `Advanced options...` → `Ignore lossy codec warnings` turns the question off. The warning is still written to the Export log. The setting is saved with the other advanced options.
+
 ### Export decoder defaults and mono behavior
 
 Export decoder selection follows metadata and profile settings, with the following behavior:

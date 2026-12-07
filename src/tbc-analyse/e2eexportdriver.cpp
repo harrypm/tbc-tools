@@ -193,6 +193,8 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         options.twoStep = advanced.value(QStringLiteral("twoStep")).toBool(options.twoStep);
         options.outputPadding = advanced.value(QStringLiteral("outputPadding")).toInt(options.outputPadding);
         options.threads = advanced.value(QStringLiteral("threads")).toInt(options.threads);
+        options.ignoreLossyCodecWarnings = advanced.value(QStringLiteral("ignoreLossyCodecWarnings"))
+                                               .toBool(options.ignoreLossyCodecWarnings);
         dialog->setExportAdvancedOptions(options);
     }
 

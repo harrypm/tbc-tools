@@ -211,6 +211,7 @@ class Case:
     allow_log: list = field(default_factory=list)
     expect_log: list = field(default_factory=list)  # gui: text the export log must contain
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
+    expect_modals: dict = field(default_factory=dict)  # gui: {dialog title: must it appear}
 
 
 @dataclass
@@ -778,6 +779,15 @@ def gui_cases(env: Env, level: str):
                   expect={"width": 720, "height": 480, "field_order": BFF_ORDERS},
                   expect_log=["--d1", "crop=720:480:0:4"])
 
+    # The lossy-profile confirmation, and the advanced option that skips it.
+    lossy = [("profileComboBox", "prores"), ("proresVariantComboBox", "prores_lt")]
+    lossy_title = "Lossy ProRes profile selected"
+    cases.append(Case("gui", "lossy-warning-asked", "pal_yc", widgets=lossy,
+                      expect={"codec": "prores"}, expect_modals={lossy_title: True}))
+    cases.append(Case("gui", "lossy-warning-ignored", "pal_yc", widgets=lossy,
+                      advanced={"ignoreLossyCodecWarnings": True},
+                      expect={"codec": "prores"}, expect_modals={lossy_title: False}))
+
     # Dropout mode x field mode.
     for mode in items(base, "dropoutModeComboBox"):
         fields = items(base, "dropoutFieldModeComboBox") if mode != "disabled" else [None]
@@ -861,7 +871,7 @@ def gui_cases(env: Env, level: str):
 
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
-                "framing-ntsc-",
+                "framing-ntsc-", "lossy-warning-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
                 "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
@@ -891,6 +901,10 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     for pattern in case.expect_log_regex:
         if not re.search(pattern, result.get("log", "")):
             problems.append(f"export log does not match {pattern!r}")
+    shown = {modal.get("title") for modal in result.get("modals", [])}
+    for title, wanted in case.expect_modals.items():
+        if (title in shown) != wanted:
+            problems.append(f"dialog {title!r} was {'not ' if wanted else ''}shown")
     return Outcome(case, not problems, time.monotonic() - started, "; ".join(problems))
 
 
