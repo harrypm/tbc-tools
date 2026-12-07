@@ -37,6 +37,18 @@ public:
                     const TbcMetaData::VideoParameters& videoParameters,
                     TbcMetaData::Field& fieldMetadata);
 
+    // A second reading for lines decodeLine cannot decode: a weak or lifted
+    // signal, noise, or a glitch ahead of the first bit.
+    bool decodeDegradedLine(const SourceVideo::Data &lineData,
+                            const TbcMetaData::VideoParameters& videoParameters,
+                            TbcMetaData::Field& fieldMetadata);
+
+    // Read one field's VITC from its candidate lines (see getLineNumbers), in
+    // order of preference: decodeLine on each, then decodeDegradedLine.
+    bool decodeLines(const std::vector<SourceVideo::Data> &lines,
+                     const TbcMetaData::VideoParameters& videoParameters,
+                     TbcMetaData::Field& fieldMetadata);
+
     std::vector<qint32> getLineNumbers(const TbcMetaData::VideoParameters& videoParameters);
 };
 

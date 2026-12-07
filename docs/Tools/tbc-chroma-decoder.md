@@ -117,6 +117,18 @@ Ranges:
 | PAL    | 2 - 620 | 620     |
 
 
+### Active Video Start and End
+
+
+`--active_video_start int`, `--active_video_end int`
+
+The first sample of a line to output, and the sample after the last one. They replace `activeVideoStart` and `activeVideoEnd` from the metadata, so the picture can be made wider or narrower without editing the metadata file. The range must lie inside the line (0 to `fieldWidth`).
+
+With `--pad` greater than 1 the range is still widened until its width is a multiple of the padding.
+
+`tbc-video-export --d1` uses these to decode the 53.33 µs line that Rec.601 samples as 720 pixels.
+
+
 # Chroma Decoding Control
 
 
@@ -257,6 +269,12 @@ Options:
   --lfrl, --last_active_frame_line <number>   The last visible line of a frame.
                                               Range 1-525 for NTSC (default:
                                               525), 1-620 for PAL (default: 620)
+  --active_video_start <number>               The first sample of a line to
+                                              output (default: activeVideoStart
+                                              from the metadata)
+  --active_video_end <number>                 The sample after the last sample
+                                              of a line to output (default:
+                                              activeVideoEnd from the metadata)
   -o, --oftest                                NTSC: Overlay the adaptive filter
                                               map (only used for testing)
   --chroma-nr <number>                        NTSC: Chroma noise reduction

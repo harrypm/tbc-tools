@@ -4,6 +4,7 @@
 #include "ui_exportdialog.h"
 
 #include "tbcsource.h"
+#include "timecodestream.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -876,7 +877,9 @@ OutputResamplePlan outputResamplePlanForModes(int system,
     if (outputResolutionMode == QStringLiteral("default_safe")
         || outputResolutionMode == QStringLiteral("bt601_720")) {
         plan.width = 720;
-        plan.sampleAspectRatio = bt601NonSquareSarForSystem(system);
+        // Rec.601 sampling: 10:11 for 525-line systems (as --d1 flags it)
+        plan.sampleAspectRatio = is625LineSystem(system) ? bt601NonSquareSarForSystem(system)
+                                                         : QStringLiteral("10/11");
     } else if ((outputResolutionMode == QStringLiteral("ntsc_480_43")
                 || outputResolutionMode == QStringLiteral("ntsc_480_169"))
                && !is625LineSystem(system)) {
@@ -1204,8 +1207,8 @@ bool executableSupportsOption(const QString &program, const QString &option)
         helpProcess.start(program, QStringList() << QStringLiteral("--help"));
         if (!helpProcess.waitForStarted(30000) || !helpProcess.waitForFinished(60000)
             || helpProcess.exitStatus() != QProcess::NormalExit) {
+            qWarning() << "Unable to probe" << program << "--help for option support:" << helpProcess.errorString();
             helpProcess.kill();
-            qWarning() << "Unable to probe" << program << "--help for option support";
             return false;
         }
         cached = helpTextCache.insert(program, QString::fromLocal8Bit(helpProcess.readAllStandardOutput()));
@@ -1219,14 +1222,22 @@ bool executableSupportsD1OutputSizing(const QString &program)
            || executableSupportsOption(program, QStringLiteral("--standard"));
 }
 
-bool shouldUseD1OutputSizing(const QString &resolutionMode, const QString &outputResolutionMode)
+bool shouldUseD1OutputSizing(const QString &resolutionMode,
+                             const QString &outputResolutionMode,
+                             bool hasAnyVerticalLineAdjustment)
 {
-    if (resolutionMode != QStringLiteral("active_area")) {
+    // --d1 is the fixed Rec.601 raster: tbc-video-export decodes its own
+    // lines for it and refuses it together with line options.
+    if (!ExportArguments::isDefaultActiveAreaFraming(resolutionMode, hasAnyVerticalLineAdjustment)) {
         return false;
     }
 
+    // SD 720x480 is the D1 525-line raster less four lines at the top and
+    // two at the bottom.
     return outputResolutionMode == QStringLiteral("default_safe")
-           || outputResolutionMode == QStringLiteral("bt601_720");
+           || outputResolutionMode == QStringLiteral("bt601_720")
+           || outputResolutionMode == QStringLiteral("ntsc_480_43")
+           || outputResolutionMode == QStringLiteral("ntsc_480_169");
 }
 
 QString normalizedProxyCodecId(const QString &proxyCodecId)
@@ -1266,23 +1277,9 @@ QString dropoutInterfieldCorrectionValue(const TbcSource *source, const QString 
     }
 }
 
-QString formatVitcTimecodeForFfmpeg(const VitcDecoder::Vitc &vitc)
-{
-    if (!vitc.isValid) {
-        return QString();
-    }
-    const QChar separator = vitc.isDropFrame ? QLatin1Char(';') : QLatin1Char(':');
-    return QStringLiteral("%1:%2:%3%4%5")
-        .arg(vitc.hour, 2, 10, QLatin1Char('0'))
-        .arg(vitc.minute, 2, 10, QLatin1Char('0'))
-        .arg(vitc.second, 2, 10, QLatin1Char('0'))
-        .arg(separator)
-        .arg(vitc.frame, 2, 10, QLatin1Char('0'));
-}
-
-QString firstValidVitcTimecodeForRange(const QString &metadataSnapshotPath,
-                                       int startFrameOneBased,
-                                       int lengthFrames)
+// The timecode the export starts on: that of its first frame in the timecode
+// track rebuilt from VITC, which is what tbc-video-export hands to FFmpeg.
+QString vitcStartTimecodeForFrame(const QString &metadataSnapshotPath, int startFrameOneBased)
 {
     if (metadataSnapshotPath.trimmed().isEmpty()) {
         return QString();
@@ -1292,38 +1289,7 @@ QString firstValidVitcTimecodeForRange(const QString &metadataSnapshotPath,
     if (!metadata.read(metadataSnapshotPath)) {
         return QString();
     }
-
-    const int totalFrames = metadata.getNumberOfFrames();
-    if (totalFrames < 1) {
-        return QString();
-    }
-
-    const int clampedStartFrame = qBound(1, qMax(1, startFrameOneBased), totalFrames);
-    const int maxLength = qMax(1, totalFrames - clampedStartFrame + 1);
-    const int clampedLength = qBound(1, qMax(1, lengthFrames), maxLength);
-    const int clampedEndFrame = qBound(clampedStartFrame,
-                                       clampedStartFrame + clampedLength - 1,
-                                       totalFrames);
-
-    const int startFieldOneBased = metadata.getFirstFieldNumber(clampedStartFrame);
-    const int endFieldOneBased = metadata.getSecondFieldNumber(clampedEndFrame);
-    if (startFieldOneBased < 1 || endFieldOneBased < startFieldOneBased) {
-        return QString();
-    }
-
-    const VideoSystem system = metadata.getVideoParameters().system;
-    for (int fieldNumber = startFieldOneBased; fieldNumber <= endFieldOneBased; ++fieldNumber) {
-        const TbcMetaData::Vitc &fieldVitc = metadata.getFieldVitc(fieldNumber);
-        if (!fieldVitc.inUse) {
-            continue;
-        }
-        const VitcDecoder::Vitc decoded = VitcDecoder::decode(fieldVitc.vitcData, system);
-        const QString timecode = formatVitcTimecodeForFfmpeg(decoded);
-        if (!timecode.isEmpty()) {
-            return timecode;
-        }
-    }
-    return QString();
+    return TimecodeStream::fromVitc(metadata).timecodeAt(qMax(1, startFrameOneBased) - 1).toString();
 }
 
 }
@@ -2945,6 +2911,9 @@ void ExportDialog::updateAdvancedOptionsSummary()
     if (advancedOptions.threads > 0) {
         active << tr("%1 threads").arg(advancedOptions.threads);
     }
+    if (advancedOptions.ignoreLossyCodecWarnings) {
+        active << tr("no lossy warnings");
+    }
     const QString joined = active.join(QStringLiteral(", "));
     ui->advancedOptionsSummaryLabel->setText(active.isEmpty()
                                                   ? tr("Advanced: defaults")
@@ -3295,17 +3264,21 @@ void ExportDialog::on_exportButton_clicked()
     }
     if (isLossyProresProfileName(selectedProfile)) {
         const QString lossyWarning = proresLossyWarningText();
-        const QString promptText = tr("%1\n\nContinue with export?").arg(lossyWarning);
-        const QMessageBox::StandardButton warningChoice = QMessageBox::warning(
-            this,
-            tr("Lossy ProRes profile selected"),
-            promptText,
-            QMessageBox::Yes | QMessageBox::No,
-            QMessageBox::No);
-        if (warningChoice != QMessageBox::Yes) {
-            appendStatus(tr("Export cancelled: lossy ProRes profile warning not accepted."));
-            appendLog(tr("Export cancelled by user after lossy ProRes warning."));
-            return;
+        if (!advancedOptions.ignoreLossyCodecWarnings) {
+            const QString promptText =
+                tr("%1\n\nContinue with export?\n\n(Advanced options can turn this question off.)")
+                    .arg(lossyWarning);
+            const QMessageBox::StandardButton warningChoice = QMessageBox::warning(
+                this,
+                tr("Lossy ProRes profile selected"),
+                promptText,
+                QMessageBox::Yes | QMessageBox::No,
+                QMessageBox::No);
+            if (warningChoice != QMessageBox::Yes) {
+                appendStatus(tr("Export cancelled: lossy ProRes profile warning not accepted."));
+                appendLog(tr("Export cancelled by user after lossy ProRes warning."));
+                return;
+            }
         }
         appendLog(lossyWarning);
     }
@@ -3410,9 +3383,13 @@ void ExportDialog::on_exportButton_clicked()
                                                                                   resolutionMode,
                                                                                   outputResolutionMode);
         const bool useD1OutputSizing = outputResamplePlan.enabled
-                                       && shouldUseD1OutputSizing(resolutionMode, outputResolutionMode)
+                                       && shouldUseD1OutputSizing(
+                                           resolutionMode,
+                                           outputResolutionMode,
+                                           tbcSource
+                                               && hasAnyNonDefaultVerticalFraming(tbcSource->getVideoParameters()))
                                        && supportsD1OutputSizing
-                                       && !deinterlacedOutputProfile;
+                                       && (outputResamplePlan.height != 480 || supportsAppendVideoFilter);
         if (outputResamplePlan.enabled) {
             if (useD1OutputSizing) {
                 appendLog(tr("Output resolution mode '%1' will export %2x%3 with SAR %4 using --d1.")
@@ -3539,9 +3516,7 @@ void ExportDialog::on_exportButton_clicked()
     }
     const int startFrameOneBased = inPoint;
     const int rangeLength = outPoint - inPoint + 1;
-    const QString vitcFfmpegTimecode = firstValidVitcTimecodeForRange(metadataSnapshotPath,
-                                                                       startFrameOneBased,
-                                                                       rangeLength);
+    const QString vitcFfmpegTimecode = vitcStartTimecodeForFrame(metadataSnapshotPath, startFrameOneBased);
     if (!vitcFfmpegTimecode.isEmpty()) {
         appendLog(tr("VITC start timecode (FFmpeg style): %1").arg(vitcFfmpegTimecode));
     } else {
@@ -4961,173 +4936,6 @@ void ExportDialog::clearRunState()
     updateFeedLogPaneMode();
     cleanupTemporaryMetadataSnapshot();
 }
-bool ExportDialog::prepareTrimmedAudioTracks(int zeroBasedStartFrame,
-                                             int rangeLengthFrames,
-                                             QStringList *audioTracks,
-                                             QString *errorMessage)
-{
-    if (errorMessage) {
-        errorMessage->clear();
-    }
-    if (!audioTracks) {
-        if (errorMessage) {
-            *errorMessage = tr("Internal error: no audio track list supplied.");
-        }
-        return false;
-    }
-    if (audioTracks->isEmpty()) {
-        return true;
-    }
-    if (!tbcSource) {
-        if (errorMessage) {
-            *errorMessage = tr("No source loaded.");
-        }
-        return false;
-    }
-
-    for (const QString &path : temporaryAudioTrackPaths) {
-        QFile::remove(path);
-    }
-    temporaryAudioTrackPaths.clear();
-
-    const QString ffmpegPath = resolveFfmpegPath();
-    if (ffmpegPath.isEmpty()) {
-        if (errorMessage) {
-            *errorMessage = tr("ffmpeg not found in PATH or alongside tbc-analyse.");
-        }
-        return false;
-    }
-
-    const int totalFrames = qMax(1, tbcSource->getNumberOfFrames());
-    const int clampedStart = qBound(0, zeroBasedStartFrame, qMax(0, totalFrames - 1));
-    const int maxLength = qMax(0, totalFrames - clampedStart);
-    const int clampedLength = qBound(1, rangeLengthFrames, qMax(1, maxLength));
-    if (clampedLength <= 0) {
-        if (errorMessage) {
-            *errorMessage = tr("Invalid audio trim range.");
-        }
-        return false;
-    }
-
-    const TbcMetaData::VideoParameters &videoParameters = tbcSource->getVideoParameters();
-    const double fps = frameRateForSystem(videoParameters.system);
-    if (fps <= 0.0) {
-        if (errorMessage) {
-            *errorMessage = tr("Invalid video frame rate for audio trimming.");
-        }
-        return false;
-    }
-
-    const QString startArg = QString::number(static_cast<double>(clampedStart) / fps, 'f', 6);
-    const QString durationArg = QString::number(static_cast<double>(clampedLength) / fps, 'f', 6);
-    const double trimDurationSeconds = static_cast<double>(clampedLength) / fps;
-    const qint64 minTrimTimeoutMs = 120000LL;
-    const qint64 maxTrimTimeoutMs = 21600000LL;
-    const qint64 estimatedTrimTimeoutMs =
-        static_cast<qint64>((trimDurationSeconds + 60.0) * 4000.0);
-    const qint64 trimTimeoutMs = qMax(minTrimTimeoutMs,
-                                      qMin(estimatedTrimTimeoutMs, maxTrimTimeoutMs));
-
-    QStringList trimmedTracks;
-    trimmedTracks.reserve(audioTracks->size());
-    for (int index = 0; index < audioTracks->size(); ++index) {
-        const QString sourceTrack = normalizeAudioTrackPathInput(audioTracks->at(index));
-        if (sourceTrack.isEmpty()) {
-            continue;
-        }
-
-        const QFileInfo sourceInfo(sourceTrack);
-        if (!sourceInfo.exists() || !sourceInfo.isFile()) {
-            for (const QString &path : trimmedTracks) {
-                QFile::remove(path);
-            }
-            trimmedTracks.clear();
-            temporaryAudioTrackPaths.clear();
-            if (errorMessage) {
-                *errorMessage = tr("Audio track not found: %1").arg(sourceTrack);
-            }
-            return false;
-        }
-
-        const QString trimmedPath = sourceStorageTemporaryPath(
-            QStringLiteral("tbc-analyse-audio-range-%1-%2.wav")
-                .arg(index + 1)
-                .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
-        const bool isRawPcmTrack = sourceInfo.suffix().compare(QStringLiteral("pcm"), Qt::CaseInsensitive) == 0;
-        QStringList ffmpegArgs;
-        ffmpegArgs << QStringLiteral("-hide_banner")
-                   << QStringLiteral("-v") << QStringLiteral("error")
-                   << QStringLiteral("-nostdin")
-                   << QStringLiteral("-y")
-                   << QStringLiteral("-ss") << startArg
-                   << QStringLiteral("-t") << durationArg;
-        if (isRawPcmTrack) {
-            ffmpegArgs << QStringLiteral("-f") << QStringLiteral("s16le")
-                       << QStringLiteral("-ar") << QStringLiteral("44100")
-                       << QStringLiteral("-ac") << QStringLiteral("2");
-        }
-        ffmpegArgs << QStringLiteral("-i") << sourceTrack
-                   << QStringLiteral("-map") << QStringLiteral("0:a:0")
-                   << QStringLiteral("-vn")
-                   << QStringLiteral("-sn")
-                   << QStringLiteral("-dn")
-                   << QStringLiteral("-c:a") << QStringLiteral("pcm_s24le")
-                   << trimmedPath;
-
-        QProcess ffmpegProcess;
-        ffmpegProcess.setProcessChannelMode(QProcess::MergedChannels);
-        ffmpegProcess.start(ffmpegPath, ffmpegArgs);
-        if (!ffmpegProcess.waitForStarted(5000)) {
-            for (const QString &path : trimmedTracks) {
-                QFile::remove(path);
-            }
-            trimmedTracks.clear();
-            temporaryAudioTrackPaths.clear();
-            if (errorMessage) {
-                *errorMessage = tr("Failed to start ffmpeg for audio track trimming.");
-            }
-            return false;
-        }
-        if (!ffmpegProcess.waitForFinished(trimTimeoutMs)) {
-            ffmpegProcess.kill();
-            for (const QString &path : trimmedTracks) {
-                QFile::remove(path);
-            }
-            trimmedTracks.clear();
-            temporaryAudioTrackPaths.clear();
-            if (errorMessage) {
-                *errorMessage = tr("ffmpeg timed out while trimming audio tracks (timeout: %1 seconds).")
-                                    .arg(trimTimeoutMs / 1000);
-            }
-            return false;
-        }
-
-        const QString ffmpegOutput = QString::fromLocal8Bit(ffmpegProcess.readAllStandardOutput()).trimmed();
-        const bool ffmpegOk = ffmpegProcess.exitStatus() == QProcess::NormalExit
-                              && ffmpegProcess.exitCode() == 0
-                              && QFileInfo::exists(trimmedPath);
-        if (!ffmpegOk) {
-            QFile::remove(trimmedPath);
-            for (const QString &path : trimmedTracks) {
-                QFile::remove(path);
-            }
-            trimmedTracks.clear();
-            temporaryAudioTrackPaths.clear();
-            if (errorMessage) {
-                *errorMessage = ffmpegOutput.isEmpty()
-                                    ? tr("ffmpeg failed while trimming audio tracks.")
-                                    : ffmpegOutput;
-            }
-            return false;
-        }
-
-        trimmedTracks << trimmedPath;
-    }
-
-    temporaryAudioTrackPaths = trimmedTracks;
-    *audioTracks = trimmedTracks;
-    return true;
-}
 
 QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &inputTbcJsonOverride,
                                          bool overwriteExisting,
@@ -5467,23 +5275,21 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
             executableSupportsOption(exportPath, QStringLiteral("--append-video-filter"));
         // Letterbox crop keeps its cropped height: tbc-video-export rejects
         // --d1 with --letterbox and applies no D1 sizing to it.
-        const bool requiresD1OutputSizing = outputResamplePlan.enabled
-                                            && !letterboxCropRequested
-                                            && shouldUseD1OutputSizing(resolutionMode,
-                                                                       outputResolutionMode);
-        const bool mainProfileIsDeinterlaced = isWebProfileName(selectedExportProfileName());
-        const bool proxyNtscD1Fallback = requiresD1OutputSizing
-                                         && usingProfileOverride
-                                         && deinterlacedOutputProfile
-                                         && isNtscSystem
-                                         && !mainProfileIsDeinterlaced
-                                         && !supportsAppendVideoFilter
-                                         && supportsD1OutputSizing;
-        const bool useD1OutputSizing = requiresD1OutputSizing
+        const bool sd480 = outputResamplePlan.height == 480;
+        const bool useD1OutputSizing = outputResamplePlan.enabled
+                                       && !letterboxCropRequested
+                                       && shouldUseD1OutputSizing(resolutionMode,
+                                                                  outputResolutionMode,
+                                                                  hasAnyVerticalLineAdjustment)
                                        && supportsD1OutputSizing
-                                       && (!deinterlacedOutputProfile || proxyNtscD1Fallback);
+                                       && (!sd480 || supportsAppendVideoFilter);
         if (useD1OutputSizing) {
             args << QStringLiteral("--d1");
+            if (sd480) {
+                // Four lines off the top keeps the field order of the 486-line raster
+                args << QStringLiteral("--append-video-filter")
+                     << QStringLiteral("crop=720:480:0:4,setsar=%1").arg(outputResamplePlan.sampleAspectRatio);
+            }
         } else if (outputResamplePlan.enabled && !letterboxCropRequested && supportsAppendVideoFilter) {
             const QString filterExpr = outputResampleFilter(outputResamplePlan,
                                                             !deinterlacedOutputProfile);
@@ -5586,7 +5392,11 @@ QString ExportDialog::createTemporaryExportConfig(QString *errorMessage,
         if (!dumpProcess.waitForStarted(30000)) {
             cleanupDumpDir();
             if (errorMessage) {
-                *errorMessage = tr("Failed to start export config generation.");
+                // Name what was run and why it would not start: "the wrong
+                // tbc-video-export was picked" and "it is not there" look the
+                // same without them.
+                *errorMessage = tr("Failed to start export config generation: %1 (%2)")
+                                    .arg(QDir::toNativeSeparators(exportPath), dumpProcess.errorString());
             }
             return QString();
         }
@@ -6027,10 +5837,6 @@ void ExportDialog::cleanupTemporaryMetadataSnapshot()
         QFile::remove(temporaryExportConfigPath);
         temporaryExportConfigPath.clear();
     }
-    for (const QString &path : temporaryAudioTrackPaths) {
-        QFile::remove(path);
-    }
-    temporaryAudioTrackPaths.clear();
     cleanupSourceStorageTemporaryRoot();
 }
 

@@ -12,6 +12,7 @@ add_library(tbc-library STATIC
     tbc/processingpool.cpp
     tbc/vbidecoder.cpp
     tbc/videoiddecoder.cpp
+    tbc/timecodestream.cpp
     tbc/vitcdecoder.cpp
     tbc/vbi/nabts_page.cpp
     tbc/vbi/naplps_font.cpp

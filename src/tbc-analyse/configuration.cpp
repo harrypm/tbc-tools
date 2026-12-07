@@ -133,6 +133,7 @@ void Configuration::writeConfiguration(void)
     configuration->setValue("twoStep", settings.exportAdvancedOptions.twoStep);
     configuration->setValue("outputPadding", settings.exportAdvancedOptions.outputPadding);
     configuration->setValue("threads", settings.exportAdvancedOptions.threads);
+    configuration->setValue("ignoreLossyCodecWarnings", settings.exportAdvancedOptions.ignoreLossyCodecWarnings);
     configuration->endGroup();
 
     // Export tab audio Monitor ticks
@@ -264,6 +265,8 @@ void Configuration::readConfiguration(void)
     settings.exportAdvancedOptions.twoStep = configuration->value("twoStep", false).toBool();
     settings.exportAdvancedOptions.outputPadding = configuration->value("outputPadding", 0).toInt();
     settings.exportAdvancedOptions.threads = configuration->value("threads", 0).toInt();
+    settings.exportAdvancedOptions.ignoreLossyCodecWarnings =
+        configuration->value("ignoreLossyCodecWarnings", false).toBool();
     if (settings.exportAdvancedOptions.outputPadding < 0) settings.exportAdvancedOptions.outputPadding = 0;
     if (settings.exportAdvancedOptions.threads < 0) settings.exportAdvancedOptions.threads = 0;
     configuration->endGroup();

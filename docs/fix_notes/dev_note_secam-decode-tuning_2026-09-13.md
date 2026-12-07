@@ -104,3 +104,6 @@ ctest 30/30, `ci/check_ci_contracts.py` pass, tbc-video-export pytest 73/73
 SECAM parity diagnostics (`SECAMCFG` / `SECAMPROBE` / `SECAMDIAG` stderr
 prints + `FieldWork` rest-carrier stats) are still in `secamdecoder.cpp` /
 `.h` for ongoing SECAM tuning. They write to stderr only; no effect on output.
+Since 2026-12-07 they print only when `--debug` is set (they were landing in
+every decode and export log, and tbc-analyse printed `SECAMCFG` for each
+decoder reconfigure whatever the source's colour system).

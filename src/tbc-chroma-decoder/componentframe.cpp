@@ -36,13 +36,18 @@ void ComponentFrame::init(const TbcMetaData::VideoParameters &videoParameters, b
 
     const qint32 size = width * height;
 
+    // reserve() allocates exactly; a bare resize() grows the allocation to the
+    // next power of two (8 MiB instead of 5.4 MiB per PAL plane)
+    yData.reserve(size);
     yData.resize(size);
     yData.fill(0.0);
 
     if(!mono) {
+        uData.reserve(size);
         uData.resize(size);
         uData.fill(0.0);
 
+        vData.reserve(size);
         vData.resize(size);
         vData.fill(0.0);
     } else {

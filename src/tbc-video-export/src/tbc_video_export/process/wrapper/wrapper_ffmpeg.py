@@ -271,7 +271,7 @@ class WrapperFFmpeg(Wrapper):
 
         return input_opts
 
-    def _get_metadata_input_opts(self) -> FlatList:
+    def _get_metadata_input_opts(self) -> FlatList:  # noqa: C901
         """Return opts for metadata input."""
         input_opts = FlatList()
         if self._state.opts.export_metadata:
@@ -282,6 +282,13 @@ class WrapperFFmpeg(Wrapper):
                 input_opts.append(("{-i", "[SUBTITLE_FILE]}"))
             elif (cc_file := self._state.file_helper.cc_file).is_file():
                 input_opts.append(("-i", cc_file))
+
+            # timecode track
+            if self._state.opts.dry_run:
+                if self._state.file_helper.timecode_track_file is not None:
+                    input_opts.append(("{-i", "[TIMECODE_FILE]}"))
+            elif (timecode_file := self._get_timecode_track_file()) is not None:
+                input_opts.append(("-i", timecode_file))
 
             # metadata
             if self._state.opts.dry_run:
@@ -399,7 +406,7 @@ class WrapperFFmpeg(Wrapper):
             )
         )
 
-    def _get_map_opts(self) -> FlatList:
+    def _get_map_opts(self) -> FlatList:  # noqa: C901
         """Return FFmpeg video map opts."""
         # video
         input_opts = FlatList(("-map", f"{consts.FFMPEG_VIDEO_MAP}"))
@@ -424,6 +431,15 @@ class WrapperFFmpeg(Wrapper):
                 input_opts.append(("-map", f"{input_count}:s"))
                 input_count += 1
 
+            # timecode track: subtitles in the SubRip file, data in the MOV
+            if self._state.opts.dry_run:
+                if self._state.file_helper.timecode_track_file is not None:
+                    input_opts.append(("{-map", "[TIMECODE_INDEX]}"))
+            elif (timecode_file := self._get_timecode_track_file()) is not None:
+                stream = "s" if timecode_file.suffix == ".srt" else "d"
+                input_opts.append(("-map", f"{input_count}:{stream}"))
+                input_count += 1
+
             # metadata
             if self._state.opts.dry_run:
                 input_opts.append(("{-map_metadata", "[METADATA_INDEX]}"))
@@ -439,11 +455,24 @@ class WrapperFFmpeg(Wrapper):
 
         return input_opts
 
+    def _get_timecode_track_file(self) -> Path | None:
+        """Return the timecode track file to mux, when there is one.
+
+        tbc-export-metadata only writes it when the export range has timecode.
+        """
+        if not self._state.opts.export_metadata:
+            return None
+        track_file = self._state.file_helper.timecode_track_file
+        return track_file if track_file is not None and track_file.is_file() else None
+
     def _get_timecode_opt(self) -> FlatList:
         """Return opts for timecode."""
         if self._state.opts.export_metadata:
             return FlatList()
-        return FlatList(("-timecode", self._state.file_helper.tbc_json.timecode))
+        start_frame = self._state.opts.start or 1
+        return FlatList(
+            ("-timecode", self._state.file_helper.tbc_json.get_timecode(start_frame))
+        )
 
     def _get_framerate(self) -> str:
         """Return rate based on video system."""
@@ -468,29 +497,25 @@ class WrapperFFmpeg(Wrapper):
         return None  # do not return default ar
 
     def _get_standard_output_filter(self) -> str | None:
-        """Return auto D1 output sizing filter for --standard/--d1."""
-        if not self._state.opts.standard:
+        """Return the D1 output sizing filter for --standard/--d1.
+
+        The decoder has already produced the Rec.601 line and the D1 lines
+        (ProgramState.d1_raster), so this only resamples the line to 720. The
+        height is the decoder's, written out so that a mismatch would show.
+        """
+        if self._state.d1_raster is None:
             return None
 
-        # D10 has its own fixed raster (720x608 / 720x512, see the
-        # resize_*_d10 filter profiles); a D1 resize after it would undo that.
-        if self._get_profile().video_profile.output_format == "mxf_d10":
-            return None
-
-        if (
-            self._state.opts.vbi
-            or self._state.opts.full_vertical
-            or self._state.opts.letterbox
-            or self._state.opts.full_frame
-            or self._state.opts.luma_4fsc
-        ):
-            return None
-
+        # The same filter also converts to the output pixel format. For 4:2:0
+        # it must treat the chroma as interlaced only while the frames still
+        # are: after a web profile's deinterlacer they are not (and 4:2:0
+        # cannot be made from the 243-line fields of a 486-line frame).
+        interlaced = "" if self._is_web_profile() else ":interl=1"
         return (
-            "scale=720:576:flags=lanczos:interl=1,setsar=128/117"
+            f"scale=720:576:flags=lanczos{interlaced},setsar=128/117"
             if self._state.video_system
             in (VideoSystem.PAL, VideoSystem.SECAM, VideoSystem.MESECAM)
-            else "scale=720:486:flags=lanczos:interl=1,setsar=12/13"
+            else f"scale=720:486:flags=lanczos{interlaced},setsar=10/11"
         )
 
     def _is_web_profile(self) -> bool:
@@ -566,6 +591,12 @@ class WrapperFFmpeg(Wrapper):
             if self._state.opts.dry_run:
                 codec_opts.append(("{-c:s", self._get_subtitle_format() + "}"))
             elif self._state.file_helper.cc_file.is_file():
+                codec_opts.append(("-c:s", self._get_subtitle_format()))
+
+        if (timecode_file := self._get_timecode_track_file()) is not None:
+            if timecode_file.suffix != ".srt":
+                codec_opts.append(("-c:d", "copy"))
+            elif "-c:s" not in codec_opts.data:
                 codec_opts.append(("-c:s", self._get_subtitle_format()))
 
         return codec_opts
@@ -676,6 +707,22 @@ class WrapperFFmpeg(Wrapper):
 
             if (layout := track.layout) is not None:
                 metadata_opts.append((f"-channel_layout:a:{idx}", f"{layout}"))
+
+        # timecode subtitle track: named, and never shown unless chosen
+        timecode_file = self._get_timecode_track_file()
+        if timecode_file is not None and timecode_file.suffix == ".srt":
+            # the captions, when there are any, are the first subtitle track
+            index = int(self._state.file_helper.cc_file.is_file())
+            metadata_opts.append(
+                (
+                    f"-metadata:s:s:{index}",
+                    "title=Timecode",
+                    f"-disposition:s:{index}",
+                    "0",
+                    # alone, it would be made the default subtitle track
+                    ("-default_mode", "infer_no_subs") if index == 0 else None,
+                )
+            )
 
         # attachment
         if self._get_supports_attachments() and not self._state.opts.no_attach_json:

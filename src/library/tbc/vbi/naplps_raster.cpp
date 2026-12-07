@@ -97,11 +97,6 @@ int pel_span(double extent) {
   return (std::max)(1, static_cast<int>(std::lround(std::fabs(extent))));
 }
 
-void pel_cells(double position, double extent, int& first, int& last) {
-  first = pel_anchor(position, extent);
-  last = first + pel_span(extent) - 1;
-}
-
 double normalised_radians(double angle) {
   double out = std::fmod(angle, 2.0 * kPi);
   if (out < 0.0) {

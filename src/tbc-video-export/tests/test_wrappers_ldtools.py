@@ -950,3 +950,49 @@ def test_chroma_decoder_omits_range_without_json_values(  # noqa: D103
     state = program_state([], f"{get_path('pal_composite')}.tbc", "out_file")
     cmds = ldtools_chroma_decoder_wrapper(state, TBCType.COMBINED).command.data
     assert "--ffrl" not in cmds and "--lfrl" not in cmds
+
+
+@pytest.mark.parametrize(
+    ("tbc", "tbc_type", "samples", "lines", "expected_order"),
+    [
+        ("pal_composite", TBCType.COMBINED, (173, 1119), (44, 620), "TFF"),
+        ("ntsc_composite", TBCType.COMBINED, (131, 895), (39, 525), "BFF"),
+        ("palm_svideo", TBCType.CHROMA, (131, 894), (39, 525), "BFF"),
+    ],
+)
+def test_chroma_decoder_d1_raster(  # noqa: D103
+    program_state: Callable[[list[str], str, str | None], ProgramState],
+    ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],
+    tbc: str,
+    tbc_type: TBCType,
+    samples: tuple[int, int],
+    lines: tuple[int, int],
+    expected_order: str,
+) -> None:
+    # --d1 decodes the 53.33 us line Rec.601 samples as 720 pixels (946 PAL
+    # samples, 764 NTSC) and the D1 lines, with nothing padded around them.
+    # 525-line D1 starts on a second-field line, so it is bottom field first.
+    state = program_state(["--d1", "--output-padding", "8"], f"{get_path(tbc)}.tbc", "out_file")
+    cmds = ldtools_chroma_decoder_wrapper(state, tbc_type).command.data
+
+    assert {
+        "--active_video_start",
+        str(samples[0]),
+        "--active_video_end",
+        str(samples[1]),
+        "--ffrl",
+        str(lines[0]),
+        "--lfrl",
+        str(lines[1]),
+    }.issubset(cmds)
+    assert cmds[cmds.index("--pad") + 1] == "1"
+    assert state.source_field_order.name == expected_order
+
+
+def test_chroma_decoder_d1_leaves_d10_raster_alone(  # noqa: D103
+    program_state: Callable[[list[str], str, str | None], ProgramState],
+    ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],
+) -> None:
+    state = program_state(["--d1", "--profile", "d10"], f"{get_path('pal_composite')}.tbc", "out_file")
+    cmds = ldtools_chroma_decoder_wrapper(state, TBCType.COMBINED).command.data
+    assert "--active_video_start" not in cmds

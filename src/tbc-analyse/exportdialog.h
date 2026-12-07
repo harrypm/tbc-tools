@@ -132,8 +132,6 @@ private:
                                   QString *programOut,
                                   QStringList *argsOut);
     void clearRunState();
-    bool prepareTrimmedAudioTracks(int zeroBasedStartFrame, int rangeLengthFrames,
-                                   QStringList *audioTracks, QString *errorMessage);
     QStringList buildArguments(QString *errorMessage, const QString &inputTbcJsonOverride = QString(),
                                bool overwriteExisting = false,
                                const QString &configFileOverride = QString(),
@@ -192,7 +190,6 @@ private:
     ExportAdvancedOptions advancedOptions;
     QString temporaryInputJsonPath;
     QString temporaryExportConfigPath;
-    QStringList temporaryAudioTrackPaths;
 
     // Audio monitor: ffmpeg decodes and mixes the ticked tracks into ffplay
     QProcess *audioMonitorDecoder = nullptr;

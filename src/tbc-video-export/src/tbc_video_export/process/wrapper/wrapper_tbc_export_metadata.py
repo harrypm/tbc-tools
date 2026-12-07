@@ -25,6 +25,12 @@ class WrapperTBCExportMetadata(Wrapper):
 
     @property
     def command(self) -> FlatList:  # noqa: D102
+        timecode_opts = FlatList()
+        if (track_file := self._state.file_helper.timecode_track_file) is not None:
+            timecode_opts.append(
+                (f"--timecode-{track_file.suffix.removeprefix('.')}", track_file)
+            )
+
         return FlatList(
             (
                 self.binary,
@@ -32,6 +38,7 @@ class WrapperTBCExportMetadata(Wrapper):
                 self._state.file_helper.ffmetadata_file,
                 "--closed-captions",
                 self._state.file_helper.cc_file,
+                timecode_opts,
                 self._state.opts.convert_opt("start", "--start"),
                 self._state.opts.convert_opt("length", "--length"),
                 self._state.file_helper.tbc_json.file_name,

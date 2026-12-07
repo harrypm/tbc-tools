@@ -22,7 +22,7 @@ tbc-process-vbi extracts and decodes Vertical Blanking Interval (VBI) data from 
 
 #### Time Codes
 - **IEC Time Code**: Standard time code format (HH:MM:SS:FF)
-- **Vertical Interval Time Code (VITC)**: Where available
+- **Vertical Interval Time Code (VITC)**: Where available. Every line VITC may be on is tried. A line the plain slicer (fixed 40 IRE level, one sample per bit) cannot decode gets a second reading that finds the code by its synchronisation bits, slices at the line's own levels and averages each bit, which recovers weak, lifted and noisy codes and codes with a glitch ahead of them. The per-field result is raw; `tbc-export-metadata --timecode-csv` joins it into a per-frame timecode track.
 
 #### User Data
 - **User Codes**: Custom data embedded by disc manufacturer

@@ -23,6 +23,10 @@
 
 ************************************************************************/
 
+// The checks below are assert()s: keep them in Release builds (-DNDEBUG),
+// where they would otherwise compile to nothing and the test always pass.
+#undef NDEBUG
+
 #include <QCoreApplication>
 #include <QCommandLineParser>
 #include <cmath>

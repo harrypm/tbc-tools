@@ -20,6 +20,7 @@ from tbc_video_export.common.enums import (
     ProcessName,
     TBCType,
 )
+from tbc_video_export.common.mov_timecode import copy_timecode_flags
 from tbc_video_export.common.mxf_interlace import fix_mxf_interlace
 from tbc_video_export.common.utils import ansi, strings
 from tbc_video_export.process.process import Process
@@ -78,6 +79,7 @@ class ProcessHandler:
         if self._has_run:
             self._normalize_mkv_display_aspect()
             self._normalize_mxf_interlace()
+            self._finish_mov_timecode_track()
             self._print_completion_message()
 
     async def stop(self, cancelled_by_user: bool = False) -> None:
@@ -243,6 +245,33 @@ class ProcessHandler:
                 ansi.success_color(
                     f"MXF flagged interlaced {field_order.name}: " + "; ".join(changes) + "."
                 )
+            )
+
+    def _finish_mov_timecode_track(self) -> None:
+        """Restore the flags of a MOV export's timecode track.
+
+        FFmpeg copies the track tbc-export-metadata wrote but clears the flags
+        of its sample description, drop-frame among them (see
+        common/mov_timecode.py). The track file is only a carrier and is
+        removed once the export holds the track.
+        """
+        track_file = self._state.file_helper.timecode_track_file
+        if (
+            not self._state.opts.export_metadata
+            or track_file is None
+            or track_file.suffix != ".mov"
+            or not track_file.is_file()
+        ):
+            return
+
+        output_file = self._state.file_helper.output_video_file
+        try:
+            if output_file.is_file():
+                copy_timecode_flags(track_file, output_file)
+            track_file.unlink()
+        except OSError as error:
+            self._state.export.append_message(
+                ansi.error_color(f"Unable to finish the MOV timecode track: {error}")
             )
 
     def _probe_video_stream(self, video_file: Path) -> dict[str, Any] | None:

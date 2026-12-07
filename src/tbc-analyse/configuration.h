@@ -33,6 +33,7 @@ struct ExportAdvancedOptions {
     bool twoStep = false;                   // --two-step
     int outputPadding = 0;                  // --output-padding (0 = off)
     int threads = 0;                        // --threads (0 = process defaults)
+    bool ignoreLossyCodecWarnings = false;  // export without the lossy-profile confirmation
 };
 
 class Configuration : public QObject

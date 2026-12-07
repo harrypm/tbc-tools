@@ -130,6 +130,12 @@ def _validate_line_opts(parser: argparse.ArgumentParser, opts: Opts) -> None:
             "[--vbi | --full-vertical | --letterbox | --full-frame | --luma-4fsc]"
         )
 
+    if opts.standard and opts.contains_active_line_opts():
+        parser.error(
+            "arguments --standard/--d1: not allowed with arguments "
+            "[--ffll | --lfll | --ffrl | --lfrl]"
+        )
+
     if opts.full_frame and opts.luma_4fsc:
         parser.error("arguments --full-frame: not allowed with --luma-4fsc")
 

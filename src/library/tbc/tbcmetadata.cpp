@@ -215,18 +215,6 @@ void TbcMetaData::Vbi::write(SqliteWriter &writer, int captureId, int fieldId) c
     }
 }
 
-// Read VideoParameters from SQLite (handled in main read method)
-void TbcMetaData::VideoParameters::read(SqliteReader &reader, int captureId)
-{
-    // This method is no longer used - data is read directly in TbcMetaData::read
-}
-
-// Write VideoParameters to SQLite (handled in main write method)
-void TbcMetaData::VideoParameters::write(SqliteWriter &writer, int captureId) const
-{
-    // This method is no longer used - data is written directly in TbcMetaData::write
-}
-
 // Read VitsMetrics from SQLite
 void TbcMetaData::VitsMetrics::read(SqliteReader &reader, int captureId, int fieldId)
 {
@@ -254,13 +242,6 @@ void TbcMetaData::Ntsc::read(SqliteReader &reader, int captureId, int fieldId, C
     // NTSC data is read directly from the field_record table in readFields
     // Closed caption is read separately
     closedCaption.read(reader, captureId, fieldId);
-}
-
-// Write Ntsc to SQLite (data is written to main field record)
-void TbcMetaData::Ntsc::write(SqliteWriter &writer, int captureId, int fieldId) const
-{
-    // NTSC data is written directly to the field_record table in Field::write
-    // This method is essentially a no-op since the data is handled elsewhere
 }
 
 // Read Vitc from SQLite
@@ -308,24 +289,6 @@ void TbcMetaData::ClosedCaption::write(SqliteWriter &writer, int captureId, int 
     if (inUse) {
         writer.writeFieldClosedCaption(captureId, fieldId, data0, data1);
     }
-}
-
-// Read PcmAudioParameters from SQLite (handled in main read method)
-void TbcMetaData::PcmAudioParameters::read(SqliteReader &reader, int captureId)
-{
-    // This method is no longer used - data is read directly in TbcMetaData::read
-}
-
-// Write PcmAudioParameters to SQLite (handled in main write method)
-void TbcMetaData::PcmAudioParameters::write(SqliteWriter &writer, int captureId) const
-{
-    // This method is no longer used - data is written directly in TbcMetaData::write
-}
-
-// Read Field from SQLite (data is read in readFields)
-void TbcMetaData::Field::read(SqliteReader &reader, int captureId)
-{
-    // This method is no longer used - data is read directly in TbcMetaData::readFields
 }
 
 // Write Field to SQLite
@@ -1396,11 +1359,19 @@ void TbcMetaData::readFields(JsonReader &reader)
 {
     reader.beginArray();
 
+    // The field count is known when videoParameters preceded this array;
+    // either way the list is left without growth slack, which is otherwise
+    // up to as much again for every field of a long capture
+    if (videoParameters.numberOfSequentialFields > 0) {
+        fields.reserve(videoParameters.numberOfSequentialFields);
+    }
+
     while (reader.readElement()) {
         Field field;
         field.read(reader);
         fields.push_back(field);
     }
+    fields.squeeze();
 
     reader.endArray();
 }

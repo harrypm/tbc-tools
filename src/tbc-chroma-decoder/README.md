@@ -47,6 +47,8 @@ The `secam` decoder FM-demodulates the restored studio SECAM chroma block (FM re
 - `--lfll, --last_active_field_line <number>`: The last visible line of a field. Range 1-259 for NTSC (default: 259), 2-308 for PAL (default: 308)
 - `--ffrl, --first_active_frame_line <number>`: The first visible line of a frame. Range 1-525 for NTSC (default: 40), 1-620 for PAL (default: 44)
 - `--lfrl, --last_active_frame_line <number>`: The last visible line of a frame. Range 1-525 for NTSC (default: 525), 1-620 for PAL (default: 620)
+- `--active_video_start <number>`: The first sample of a line to output (default: activeVideoStart from the metadata)
+- `--active_video_end <number>`: The sample after the last sample of a line to output (default: activeVideoEnd from the metadata)
 
 #### NTSC-Specific Options
 - `-o, --oftest`: NTSC: Overlay the adaptive filter map (only used for testing)

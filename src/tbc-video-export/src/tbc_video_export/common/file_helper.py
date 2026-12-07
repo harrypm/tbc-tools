@@ -92,6 +92,22 @@ class FileHelper:
         return self.get_output_file_from_ext("scc")
 
     @property
+    def timecode_track_file(self) -> Path | None:
+        """Returns absolute path to the timecode track file, if one is used.
+
+        tbc-export-metadata writes the per-frame timecode of the export to it
+        in the form the container takes: SubRip text for MKV (a subtitle
+        track, one cue per frame) and a QuickTime timecode track for MOV.
+        Other containers only get the start timecode.
+        """
+        match self.output_container.lower():
+            case "mkv":
+                return self.get_output_file_from_ext("timecode.srt")
+            case "mov":
+                return self.get_output_file_from_ext("timecode.mov")
+        return None
+
+    @property
     def tbc_types(self) -> TBCType:
         """Returns all TBC types found."""
         types = TBCType.NONE

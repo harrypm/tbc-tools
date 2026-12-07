@@ -43,6 +43,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 
 SKIP_EXIT_CODE = 77
@@ -66,6 +67,9 @@ FIXTURES = {
     "mesecam_yc": ("test-data/secam", "mesecam-tape275-testcard-10f", "MESECAM"),
     # pal_yc with MONO chosen in its metadata (as the chroma decoder dialog saves it)
     "pal_yc_mono": ("src/tbc-video-export/tests/files", "pal_svideo", "PAL"),
+    # given VITC at test time (FIXTURE_VITC)
+    "pal_yc5_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    "ntsc_yc_vitc": ("src/tbc-video-export/tests/files", "ntsc_svideo", "NTSC"),
 }
 
 
@@ -119,6 +123,12 @@ FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite}
 
 # videoParameters overrides written into a fixture's copied .tbc.json
 FIXTURE_JSON_OVERRIDES = {"pal_yc_mono": {"chromaDecoder": "mono"}}
+# VITC written into both fields of each frame: (timecode per frame, frames per second)
+FIXTURE_VITC = {
+    # two frames, then a cut to another timecode
+    "pal_yc5_vitc": (["10:00:00:00", "10:00:00:01", "01:00:00:00", "01:00:00:01", "01:00:00:02"], 25),
+    "ntsc_yc_vitc": (["01:00:00;00"], 30),  # drop-frame
+}
 FIXTURE_SUFFIXES = (".tbc", "_chroma.tbc", ".tbc.json", ".tbc.db", "_chroma.tbc.db", "_chroma.tbc.json")
 AUDIO_TRACK = "src/tbc-video-export/tests/files/audio_48_16.wav"
 # D1 frame height: 625-line 720x576, 525-line 720x486 (SMPTE 259M)
@@ -211,6 +221,7 @@ class Case:
     allow_log: list = field(default_factory=list)
     expect_log: list = field(default_factory=list)  # gui: text the export log must contain
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
+    expect_modals: dict = field(default_factory=dict)  # gui: {dialog title: must it appear}
 
 
 @dataclass
@@ -320,6 +331,16 @@ class Env:
                 json_path = dest / (base + ".tbc.json")
                 data = json.loads(json_path.read_text())
                 data.setdefault("videoParameters", {}).update(FIXTURE_JSON_OVERRIDES[key])
+                json_path.write_text(json.dumps(data))
+            if key in FIXTURE_VITC:
+                json_path = dest / (base + ".tbc.json")
+                data = json.loads(json_path.read_text())
+                for frame, timecode in enumerate(FIXTURE_VITC[key][0]):
+                    hour, minute, second, number = (int(part) for part in re.split("[:;]", timecode))
+                    groups = [number % 10, number // 10 | (4 if ";" in timecode else 0), second % 10, second // 10,
+                              minute % 10, minute // 10, hour % 10, hour // 10]
+                    for field_index in (2 * frame, 2 * frame + 1):
+                        data["fields"][field_index]["vitc"] = {"vitcData": groups}
                 json_path.write_text(json.dumps(data))
         return missing
 
@@ -460,6 +481,36 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
                 problems.append("colour-bar check passed on a chroma-less export: the check is not sensitive")
         else:
             problems += bars
+    if expect.get("timecode_runs"):
+        # MOV: a timecode track with one sample per unbroken run, in frames
+        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "d", "-show_entries",
+                                            "stream_tags=timecode:packet=pts_time,duration_time", "-of", "json",
+                                            str(main)], os.environ, None, 300)
+        track = json.loads(out or "{}")
+        rate = Fraction(*expect["timecode_rate"])
+        runs = [(round(Fraction(p["pts_time"]) * rate), round(Fraction(p["duration_time"]) * rate))
+                for p in track.get("packets", [])]
+        start = (track.get("streams") or [{}])[0].get("tags", {}).get("timecode")
+        if (start, runs) != (expect["timecode"], expect["timecode_runs"]):
+            problems.append(f"timecode track starts {start} with runs {runs}, expected {expect['timecode']} "
+                            f"with {expect['timecode_runs']}")
+        if (out_base.parent / (out_base.name + ".timecode.mov")).exists():
+            problems.append("the timecode track carrier file was left behind")
+    if expect.get("timecode_cues"):
+        # MKV: a subtitle track named Timecode, off by default, one cue per frame
+        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "s", "-count_packets", "-show_entries",
+                                            "stream=nb_read_packets:stream_tags=title:stream_disposition=default",
+                                            "-of", "json", str(main)], os.environ, None, 300)
+        tracks = [(int(t.get("nb_read_packets", 0)), t.get("disposition", {}).get("default"))
+                  for t in json.loads(out or "{}").get("streams", []) if t.get("tags", {}).get("title") == "Timecode"]
+        if tracks != [(len(expect["timecode_cues"]), 0)]:
+            problems.append(f"Timecode subtitle tracks (cues, default): {tracks}, expected "
+                            f"[({len(expect['timecode_cues'])}, 0)]")
+        cue_file = out_base.parent / (out_base.name + ".timecode.srt")
+        cues = cue_file.read_text().split("\n\n") if cue_file.is_file() else []
+        texts = [cue.splitlines()[2] for cue in cues if len(cue.splitlines()) == 3]
+        if texts != expect["timecode_cues"]:
+            problems.append(f"timecode cues {texts}, expected {expect['timecode_cues']}")
     for sidecar in expect.get("sidecars", []):
         if not (out_base.parent / (out_base.name + sidecar)).is_file():
             problems.append(f"missing sidecar {out_base.name}{sidecar}")
@@ -533,7 +584,9 @@ def cli_cases(env: Env, level: str):
     h = FRAME_HEIGHT
     option_cases = [
         ("d1-pal", "pal_yc", ["--d1"], {"width": 720, "height": h["PAL"]}),
-        ("d1-ntsc", "ntsc_yc", ["--d1"], {"width": 720, "height": h["NTSC"]}),
+        # 525-line D1 starts on a second-field line: bottom field first
+        ("d1-ntsc", "ntsc_yc", ["--d1"], {"width": 720, "height": h["NTSC"], "field_order": BFF_ORDERS}),
+        ("d1-palm", "palm_yc", ["--d1"], {"width": 720, "height": h["PAL-M"], "field_order": BFF_ORDERS}),
         ("d1-secam", "secam_yc", ["--d1", "--length", "2"], {"width": 720, "height": h["SECAM"]}),
         # --d1 must not resize D10's own raster away
         ("d10-d1-pal", "pal_cvbs", ["--profile", "d10", "--d1"],
@@ -565,6 +618,19 @@ def cli_cases(env: Env, level: str):
         # two-step merge adds the luma file as input 0: audio/CC map indexes shift
         ("two-step-metadata-audio", "pal_yc", ["--two-step", "--export-metadata",
                                                "--audio-track", str(env.source / AUDIO_TRACK)], {"_audio": 1}),
+        # The whole timecode track goes into the export, breaks included: a
+        # timecode track in MOV, a subtitle track of one cue per frame in MKV.
+        ("timecode-track-mov", "pal_yc5_vitc", ["--export-metadata", "--profile", "prores_hq", "--length", "5"],
+         {"ext": "mov", "timecode": "10:00:00:00", "timecode_rate": (25, 1), "timecode_runs": [(0, 2), (2, 3)]}),
+        ("timecode-track-mov-range", "pal_yc5_vitc",
+         ["--export-metadata", "--profile", "prores_hq", "--start", "2", "--length", "3"],
+         {"ext": "mov", "timecode": "10:00:00:01", "timecode_rate": (25, 1), "timecode_runs": [(0, 1), (1, 2)]}),
+        ("timecode-track-mov-dropframe", "ntsc_yc_vitc", ["--export-metadata", "--profile", "prores_hq"],
+         {"ext": "mov", "timecode": "01:00:00;00", "timecode_rate": (30000, 1001), "timecode_runs": [(0, 1)]}),
+        ("timecode-track-mkv", "pal_yc5_vitc", ["--export-metadata", "--length", "5"],
+         {"ext": "mkv", "timecode_cues": FIXTURE_VITC["pal_yc5_vitc"][0]}),
+        ("timecode-track-mkv-range", "pal_yc5_vitc", ["--export-metadata", "--start", "3", "--length", "2"],
+         {"ext": "mkv", "timecode_cues": FIXTURE_VITC["pal_yc5_vitc"][0][2:4]}),
         ("process-vbi", "pal_ld", ["--process-vbi"], {}),
         ("checksum", "pal_cvbs", ["--checksum"], {}),
         ("no-attach-json", "pal_cvbs", ["--no-attach-json"], {}),
@@ -636,7 +702,8 @@ def cli_cases(env: Env, level: str):
     if level != "full":
         keep = {"mxf-interlace-prores_hq-pal_cvbs", "mxf-interlace-ffv1-secam_yc", "mxf-interlace-j2k-ntsc_cvbs",
                 "mxf-interlace-d10-secam_yc", "mxf-web-stays-progressive", "d10-d1-pal", "d10-d1-ntsc", "mono-yc-luma-only-pal_yc", "mono-yc-luma-only-secam_yc", "secam-bars", "secam-bars-web", "secam-bars-cvbs", "mesecam-bars",
-                "secam-bars-check-rejects-luma-only", "d1-pal", "d1-secam", "vbi", "luma-only", "field-order-tff", "two-step", "process-vbi",
+                "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "vbi",
+                "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
                 "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
@@ -765,6 +832,26 @@ def gui_cases(env: Env, level: str):
                 expect = {"width": 720, "height": system_height["PAL"]}
             ffv1_case(f"framing-{framing}" + (f"-{mode}" if mode else ""), widgets, expect=expect)
 
+    # 525-line D1 is the Rec.601 raster (bottom field first); SD 720x480 is
+    # that raster cropped, not a vertical resample.
+    ntsc_d1 = [("resolutionModeComboBox", "active_area")]
+    ffv1_case("framing-ntsc-d1", ntsc_d1 + [("outputResolutionModeComboBox", "default_safe")], fixture="ntsc_yc",
+              expect={"width": 720, "height": system_height["NTSC"], "field_order": BFF_ORDERS},
+              expect_log=["--d1"])
+    for mode in ("ntsc_480_43", "ntsc_480_169"):
+        ffv1_case(f"framing-ntsc-{mode}", ntsc_d1 + [("outputResolutionModeComboBox", mode)], fixture="ntsc_yc",
+                  expect={"width": 720, "height": 480, "field_order": BFF_ORDERS},
+                  expect_log=["--d1", "crop=720:480:0:4"])
+
+    # The lossy-profile confirmation, and the advanced option that skips it.
+    lossy = [("profileComboBox", "prores"), ("proresVariantComboBox", "prores_lt")]
+    lossy_title = "Lossy ProRes profile selected"
+    cases.append(Case("gui", "lossy-warning-asked", "pal_yc", widgets=lossy,
+                      expect={"codec": "prores"}, expect_modals={lossy_title: True}))
+    cases.append(Case("gui", "lossy-warning-ignored", "pal_yc", widgets=lossy,
+                      advanced={"ignoreLossyCodecWarnings": True},
+                      expect={"codec": "prores"}, expect_modals={lossy_title: False}))
+
     # Dropout mode x field mode.
     for mode in items(base, "dropoutModeComboBox"):
         fields = items(base, "dropoutFieldModeComboBox") if mode != "disabled" else [None]
@@ -848,6 +935,7 @@ def gui_cases(env: Env, level: str):
 
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
+                "framing-ntsc-", "lossy-warning-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
                 "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
@@ -877,6 +965,10 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     for pattern in case.expect_log_regex:
         if not re.search(pattern, result.get("log", "")):
             problems.append(f"export log does not match {pattern!r}")
+    shown = {modal.get("title") for modal in result.get("modals", [])}
+    for title, wanted in case.expect_modals.items():
+        if (title in shown) != wanted:
+            problems.append(f"dialog {title!r} was {'not ' if wanted else ''}shown")
     return Outcome(case, not problems, time.monotonic() - started, "; ".join(problems))
 
 

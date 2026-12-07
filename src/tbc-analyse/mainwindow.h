@@ -79,7 +79,6 @@ class MainWindow : public QMainWindow
 
 public:
     explicit MainWindow(QString inputFilenameParam, bool metadataOnlyParam = false, QWidget *parent = nullptr);
-	TbcSource& getTbcSource();
     ~MainWindow();
 
 private slots:
@@ -284,6 +283,7 @@ private:
     QImage cursorReadoutImage;
     QTimer* playbackTimer = nullptr;
     QTimer* resizeTimer = nullptr;
+    QTimer* idleTrimTimer = nullptr;
     // Real-time playback clock: ticks are scheduled against deadlines on
     // this clock so render time does not stretch the frame period.
     QElapsedTimer playbackClock;
