@@ -222,11 +222,13 @@ class ProgramState:
         first_sample = round(
             (2 if is_525 else 0) + (122 if is_525 else 132) * samples_per_pixel
         )
+        # an export segment's framing moves the raster (see segments.py)
+        offset_x, offset_y = getattr(self.opts, "segment_d1_offset", (0, 0))
         return (
-            first_sample,
-            first_sample + round(720 * samples_per_pixel),
-            39 if is_525 else 44,
-            525 if is_525 else 620,
+            first_sample + offset_x,
+            first_sample + offset_x + round(720 * samples_per_pixel),
+            (39 if is_525 else 44) + offset_y,
+            (525 if is_525 else 620) + offset_y,
         )
 
     @cached_property

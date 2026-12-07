@@ -989,6 +989,51 @@ def test_chroma_decoder_d1_raster(  # noqa: D103
     assert state.source_field_order.name == expected_order
 
 
+def test_chroma_decoder_d1_raster_moves_with_a_segment(  # noqa: D103
+    program_state: Callable[[list[str], str, str | None], ProgramState],
+    ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],
+) -> None:
+    # An export segment's framing moves the D1 raster; it stays one window.
+    from tbc_video_export.process.segments import _segment_opts
+
+    state = program_state(["--d1"], f"{get_path('pal_composite')}.tbc", "out_file")
+    segment = {"start": 1, "end": 2, "offset_x": 8, "offset_y": -4}
+    opts = _segment_opts(state, segment, Path("part"))
+    assert opts.segment_d1_offset == (8, -4)
+    assert opts.segment_shift_filter is None
+    assert opts.active_video_start is None
+    assert not opts.contains_active_line_opts()
+
+    # the segment is exported with a state of its own
+    moved = program_state(["--d1"], f"{get_path('pal_composite')}.tbc", "out_file")
+    moved.opts.segment_d1_offset = opts.segment_d1_offset
+    cmds = ldtools_chroma_decoder_wrapper(moved, TBCType.COMBINED).command.data
+    assert cmds.count("--active_video_start") == 1
+    for name, value in (
+        ("--active_video_start", 181),
+        ("--active_video_end", 1127),
+        ("--ffrl", 40),
+        ("--lfrl", 616),
+    ):
+        assert cmds[cmds.index(name) + 1] == str(value)
+
+
+def test_segment_past_the_d1_raster_is_shifted_in_ffmpeg(  # noqa: D103
+    program_state: Callable[[list[str], str, str | None], ProgramState],
+) -> None:
+    # Past the line or the last picture line the raster stays and FFmpeg
+    # moves the picture, as it does without --d1.
+    from tbc_video_export.process.segments import _segment_opts
+
+    state = program_state(["--d1"], f"{get_path('pal_composite')}.tbc", "out_file")
+    segment = {"start": 1, "end": 2, "offset_x": -200, "offset_y": 4}
+    opts = _segment_opts(state, segment, Path("part"))
+    assert opts.segment_d1_offset == (0, 0)
+    assert opts.segment_shift_filter == (
+        "crop=iw-200:ih:0:0,pad=iw+200:ih:200:0,crop=iw:ih-4:0:4,pad=iw:ih+4:0:0"
+    )
+
+
 def test_chroma_decoder_d1_leaves_d10_raster_alone(  # noqa: D103
     program_state: Callable[[list[str], str, str | None], ProgramState],
     ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],

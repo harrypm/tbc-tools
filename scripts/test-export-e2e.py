@@ -725,6 +725,9 @@ def cli_cases(env: Env, level: str):
         ("segments-web", "pal_segments", ["--profile", "h264_web"],
          {"frames": 8, "codec": "h264", "field_order": "progressive"}),
         ("segments-past-edge", "pal_segments_edge", [], {**seg, "format_tag": "tbc_segments"}),
+        # --d1: a segment's framing moves the D1 raster, or the picture past its edge
+        ("segments-d1", "pal_segments", ["--d1"], {"frames": 4, "width": 720, "height": h["PAL"]}),
+        ("segments-d1-past-edge", "pal_segments_edge", ["--d1"], {"frames": 4, "width": 720, "height": h["PAL"]}),
         ("segments-ignored", "pal_segments", ["--ignore-segments", "--length", "5"], {**seg, "frames": 5}),
     ]
     decoders = [("PAL2D", "pal_yc"), ("TRANSFORM2D", "pal_cvbs"), ("TRANSFORM3D", "pal_cvbs"),
@@ -742,7 +745,7 @@ def cli_cases(env: Env, level: str):
                 "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "vbi",
                 "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
                 "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined",
-                "segments-mkv", "segments-mxf-prores", "segments-past-edge"}
+                "segments-mkv", "segments-mxf-prores", "segments-past-edge", "segments-d1"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
         audio = expect.pop("_audio", 0)

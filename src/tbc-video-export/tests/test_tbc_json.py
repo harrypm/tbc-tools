@@ -85,6 +85,7 @@ class TestTBCJson:
                 contains_active_line_opts=lambda: False,
             ),
             tbc_json=tbc_json,
+            d1_raster=None,
             video_system_data=system_data,
             decoder_line_preset=system_data.active_lines["default"],
         )

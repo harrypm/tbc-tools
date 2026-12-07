@@ -130,10 +130,15 @@ def _validate_line_opts(parser: argparse.ArgumentParser, opts: Opts) -> None:
             "[--vbi | --full-vertical | --letterbox | --full-frame | --luma-4fsc]"
         )
 
-    if opts.standard and opts.contains_active_line_opts():
+    if opts.standard and (
+        opts.contains_active_line_opts()
+        or opts.active_video_start is not None
+        or opts.active_video_end is not None
+    ):
         parser.error(
             "arguments --standard/--d1: not allowed with arguments "
-            "[--ffll | --lfll | --ffrl | --lfrl]"
+            "[--ffll | --lfll | --ffrl | --lfrl | --active-video-start | "
+            "--active-video-end]"
         )
 
     if opts.full_frame and opts.luma_4fsc:

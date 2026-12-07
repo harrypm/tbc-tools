@@ -64,7 +64,9 @@ def _shift_filter(offset: int, axis: str) -> str:
     return f"crop=iw:ih-{amount}:0:{crop_y},pad=iw:ih+{amount}:0:{pad_y}"
 
 
-def _segment_opts(state: ProgramState, segment: dict[str, int], output: Path) -> Opts:
+def _segment_opts(  # noqa: C901, PLR0912, PLR0915
+    state: ProgramState, segment: dict[str, int], output: Path
+) -> Opts:
     """Return a copy of the opts that exports one segment with its framing.
 
     An offset moves the global active area: inside the picture the decoder
@@ -81,9 +83,16 @@ def _segment_opts(state: ProgramState, segment: dict[str, int], output: Path) ->
     opts.no_attach_json = True
     shift_filters: list[str] = []
 
+    # With --d1 the window is the D1 raster, and it is the raster that moves
+    raster = state.d1_raster
+    raster_offset = [0, 0]
+
     if (offset_x := segment["offset_x"]) != 0:
-        start = state.opts.active_video_start or state.tbc_json.active_video_start
-        end = state.opts.active_video_end or state.tbc_json.active_video_end
+        if raster is not None:
+            start, end = raster[0], raster[1]
+        else:
+            start = state.opts.active_video_start or state.tbc_json.active_video_start
+            end = state.opts.active_video_end or state.tbc_json.active_video_end
         width = state.tbc_json.field_width
         if start is not None and end is not None and abs(offset_x) >= end - start:
             raise exceptions.InvalidOptsError(
@@ -93,8 +102,11 @@ def _segment_opts(state: ProgramState, segment: dict[str, int], output: Path) ->
         if start is not None and end is not None and width is not None and (
             0 <= start + offset_x and end + offset_x <= width
         ):
-            opts.active_video_start = start + offset_x
-            opts.active_video_end = end + offset_x
+            if raster is not None:
+                raster_offset[0] = offset_x
+            else:
+                opts.active_video_start = start + offset_x
+                opts.active_video_end = end + offset_x
         else:
             shift_filters.append(_shift_filter(offset_x, "x"))
 
@@ -104,28 +116,37 @@ def _segment_opts(state: ProgramState, segment: dict[str, int], output: Path) ->
                 f"Segment {segment['start']}-{segment['end']} vertical offset {offset_y} must "
                 "be even: an odd line shift swaps the field order."
             )
-        ffll, lfll, ffrl, lfrl = _base_active_lines(state)
+        default = state.video_system_data.active_lines["default"]
+        field_offset = offset_y // 2
+        if raster is not None:
+            # D1 is given in frame lines only
+            ffrl, lfrl = raster[2], raster[3]
+            fits = ffrl + offset_y >= 1 and lfrl + offset_y <= default.last_frame
+        else:
+            ffll, lfll, ffrl, lfrl = _base_active_lines(state)
+            fits = (
+                ffll + field_offset >= 1
+                and lfll + field_offset <= default.last_field
+                and ffrl + offset_y >= 1
+                and lfrl + offset_y <= default.last_frame
+            )
         if abs(offset_y) > lfrl - ffrl:
             raise exceptions.InvalidOptsError(
                 f"Segment {segment['start']}-{segment['end']} vertical offset {offset_y} moves "
                 f"the active area ({lfrl - ffrl + 1} lines) off the picture."
             )
-        default = state.video_system_data.active_lines["default"]
-        field_offset = offset_y // 2
-        if (
-            ffll + field_offset >= 1
-            and lfll + field_offset <= default.last_field
-            and ffrl + offset_y >= 1
-            and lfrl + offset_y <= default.last_frame
-        ):
+        if not fits:
+            shift_filters.append(_shift_filter(offset_y, "y"))
+        elif raster is not None:
+            raster_offset[1] = offset_y
+        else:
             # frame lines move by the offset, field lines by half of it
             opts.first_active_field_line = ffll + field_offset
             opts.last_active_field_line = lfll + field_offset
             opts.first_active_frame_line = ffrl + offset_y
             opts.last_active_frame_line = lfrl + offset_y
-        else:
-            shift_filters.append(_shift_filter(offset_y, "y"))
 
+    opts.segment_d1_offset = tuple(raster_offset)
     opts.segment_shift_filter = ",".join(shift_filters) if shift_filters else None
     return opts
 
@@ -163,7 +184,8 @@ async def run_segmented_export(
             handler = ProcessHandler(segment_state)
             with interrupts.InterruptHandler(handler):
                 await handler.run()
-            if not handler.completed_successfully:
+            # a dry run only prints the commands
+            if not state.opts.dry_run and not handler.completed_successfully:
                 console.error(f"Segment {index} failed.")
                 return False
             parts.append(files.output_video_file)
