@@ -13,12 +13,19 @@
 # --api-notes-file so the "New Contributors" section can be preserved (that
 # part is genuinely useful and not reproducible from git alone).
 #
+# Above the changelog the notes carry a downloads table (one row per package
+# found in --assets-dir, linked to where the release will serve it) and the
+# release's highlights, when docs/releases/<tag>/highlights.md exists: a
+# hand-written summary with pictures, see docs/releases/README.md.
+#
 # Usage:
 #   scripts/release/generate_release_notes.py \
 #       --repo harrypm/tbc-tools \
 #       --tag v3.2.4 \
 #       --previous-tag v3.2.3 \
 #       --api-notes-file /tmp/api-notes.md \
+#       --assets-dir artifacts/release \
+#       --highlights-dir docs/releases \
 #       --output /tmp/release-notes.md
 #
 # Exit codes: 0 on success, non-zero on error.
@@ -301,12 +308,81 @@ def render_full_changelog_link(repo: str, previous_tag: Optional[str], release_t
     return f"**Full Changelog**: https://github.com/{repo}/commits/{release_tag}"
 
 
+# Package file name endings, in the order of the downloads table.
+DOWNLOADS: list[tuple[str, str, str]] = [
+    ("windows_x86_64.zip", "Windows", "x86_64 (Intel / AMD)"),
+    ("windows_arm64.zip", "Windows", "ARM64"),
+    ("macos_universal.dmg", "macOS", "Universal (Apple Silicon and Intel)"),
+    ("macos_arm64.dmg", "macOS", "Apple Silicon"),
+    ("macos_x86_64.dmg", "macOS", "Intel"),
+    ("linux_x86_64.tar.xz", "Linux", "x86_64"),
+    ("linux_arm64.tar.xz", "Linux", "ARM64"),
+]
+
+
+def render_downloads(repo: str, release_tag: str, assets_dir: Optional[str]) -> Optional[str]:
+    """Table of the packages in assets_dir, each linked to its release download.
+
+    Only files that are there are listed, so a platform whose build did not
+    produce a package has no dead link.
+    """
+    if not assets_dir or not os.path.isdir(assets_dir):
+        return None
+    names = sorted(os.listdir(assets_dir))
+    rows: list[str] = []
+    for ending, platform, architecture in DOWNLOADS:
+        name = f"tbc-tools_{release_tag}_{ending}"
+        if name not in names:
+            continue
+        names.remove(name)
+        size = os.path.getsize(os.path.join(assets_dir, name)) / (1024 * 1024)
+        rows.append(
+            f"| {platform} | {architecture} | "
+            f"[{name}](https://github.com/{repo}/releases/download/{release_tag}/{name}) | "
+            f"{size:.0f} MB |"
+        )
+    # anything the table does not know by name is still a download
+    for name in names:
+        size = os.path.getsize(os.path.join(assets_dir, name)) / (1024 * 1024)
+        rows.append(
+            f"| | | [{name}](https://github.com/{repo}/releases/download/{release_tag}/{name}) | "
+            f"{size:.0f} MB |"
+        )
+    if not rows:
+        return None
+    return "\n".join(
+        ["## Downloads", "", "| Platform | Architecture | File | Size |", "| --- | --- | --- | --- |"] + rows
+    )
+
+
+def render_highlights(repo: str, release_tag: str, highlights_dir: Optional[str]) -> Optional[str]:
+    """The release's hand-written highlights, with its pictures made to load.
+
+    Read from <highlights_dir>/<tag>/highlights.md. A release body cannot
+    reach files in the repository by relative path, so relative links and
+    pictures are pointed at the same files in the tagged tree.
+    """
+    if not highlights_dir:
+        return None
+    folder = f"{highlights_dir.strip('/')}/{release_tag}"
+    path = os.path.join(folder, "highlights.md")
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8") as handle:
+        text = handle.read().strip()
+    base = f"https://raw.githubusercontent.com/{repo}/{release_tag}/{folder}/"
+    text = re.sub(r"\]\((?![a-z]+:|#|/)([^)\s]+)\)", lambda m: f"]({base}{m.group(1)})", text)
+    return text or None
+
+
 def build_notes(
     repo: str,
     release_tag: str,
     previous_tag: Optional[str],
     api_notes: str,
     cwd: Optional[str] = None,
+    assets_dir: Optional[str] = None,
+    highlights_dir: Optional[str] = None,
 ) -> str:
     commits, truncated = collect_commits(release_tag, previous_tag, cwd=cwd)
     by_component: dict[str, list[Commit]] = {}
@@ -321,7 +397,14 @@ def build_notes(
         truncated=truncated,
     )
 
-    parts: list[str] = [render_changelog(changelog).rstrip()]
+    parts: list[str] = []
+    for section in (
+        render_downloads(repo, release_tag, assets_dir),
+        render_highlights(repo, release_tag, highlights_dir),
+    ):
+        if section:
+            parts += [section, ""]
+    parts.append(render_changelog(changelog).rstrip())
 
     new_contributors = extract_new_contributors(api_notes)
     if new_contributors:
@@ -351,6 +434,16 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Path to GitHub releases/generate-notes API output, used to extract New Contributors.",
     )
+    parser.add_argument(
+        "--assets-dir",
+        default=None,
+        help="Directory holding the release packages, for the downloads table.",
+    )
+    parser.add_argument(
+        "--highlights-dir",
+        default=None,
+        help="Repository-relative directory with <tag>/highlights.md (e.g. docs/releases).",
+    )
     parser.add_argument("--output", required=True, help="Path to write the generated notes markdown.")
     parser.add_argument(
         "--cwd",
@@ -375,6 +468,8 @@ def main() -> int:
             previous_tag=args.previous_tag,
             api_notes=api_notes,
             cwd=args.cwd,
+            assets_dir=args.assets_dir,
+            highlights_dir=args.highlights_dir,
         )
     except subprocess.CalledProcessError:
         return 1

@@ -543,6 +543,8 @@ jobs:
             --tag "$RELEASE_TAG" \
             --previous-tag "$PREVIOUS_TAG" \
             --api-notes-file "$API_NOTES_FILE" \
+            --assets-dir ./artifacts/release \
+            --highlights-dir docs/releases \
             --output "$NOTES_FILE"
           echo "Final release notes:"
           cat "$NOTES_FILE"
