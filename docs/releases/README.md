@@ -2,7 +2,7 @@
 
 The notes of a GitHub release are built by `scripts/release/generate_release_notes.py` when the Release workflow publishes. They are, in order:
 
-1. **Downloads**: a table with one row per package the release has, each linked to its download.
+1. **Downloads**: a box to pick a package from, one column per platform (Windows, macOS, Linux) and one link per build, with its size. Only the packages the release has are offered.
 2. **Highlights**: the contents of `docs/releases/<tag>/highlights.md`, when that file exists.
 3. **What's Changed**: every commit since the previous release, grouped by tool.
 

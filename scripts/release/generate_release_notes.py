@@ -13,8 +13,8 @@
 # --api-notes-file so the "New Contributors" section can be preserved (that
 # part is genuinely useful and not reproducible from git alone).
 #
-# Above the changelog the notes carry a downloads table (one row per package
-# found in --assets-dir, linked to where the release will serve it) and the
+# Above the changelog the notes carry a downloads box (a column per platform,
+# a link per package found in --assets-dir, to where the release serves it) and the
 # release's highlights, when docs/releases/<tag>/highlights.md exists: a
 # hand-written summary with pictures, see docs/releases/README.md.
 #
@@ -308,7 +308,7 @@ def render_full_changelog_link(repo: str, previous_tag: Optional[str], release_t
     return f"**Full Changelog**: https://github.com/{repo}/commits/{release_tag}"
 
 
-# Package file name endings, in the order of the downloads table.
+# Package file name endings, in the order of the downloads box.
 DOWNLOADS: list[tuple[str, str, str]] = [
     ("windows_x86_64.zip", "Windows", "x86_64 (Intel / AMD)"),
     ("windows_arm64.zip", "Windows", "ARM64"),
@@ -321,38 +321,41 @@ DOWNLOADS: list[tuple[str, str, str]] = [
 
 
 def render_downloads(repo: str, release_tag: str, assets_dir: Optional[str]) -> Optional[str]:
-    """Table of the packages in assets_dir, each linked to its release download.
+    """A box to pick a package from: one column per platform, one link per build.
 
-    Only files that are there are listed, so a platform whose build did not
-    produce a package has no dead link.
+    Only files that are in assets_dir are offered, so a platform whose build
+    did not produce a package has no dead link.
     """
     if not assets_dir or not os.path.isdir(assets_dir):
         return None
     names = sorted(os.listdir(assets_dir))
-    rows: list[str] = []
+    columns: dict[str, list[str]] = {}
     for ending, platform, architecture in DOWNLOADS:
         name = f"tbc-tools_{release_tag}_{ending}"
         if name not in names:
             continue
         names.remove(name)
         size = os.path.getsize(os.path.join(assets_dir, name)) / (1024 * 1024)
-        rows.append(
-            f"| {platform} | {architecture} | "
-            f"[{name}](https://github.com/{repo}/releases/download/{release_tag}/{name}) | "
-            f"{size:.0f} MB |"
+        columns.setdefault(platform, []).append(
+            f"[**{architecture}**](https://github.com/{repo}/releases/download/{release_tag}/{name})"
+            f" · {size:.0f} MB"
         )
-    # anything the table does not know by name is still a download
+    lines = ["## Downloads", ""]
+    if columns:
+        lines += [
+            "| " + " | ".join(columns) + " |",
+            "| " + " | ".join(":---:" for _ in columns) + " |",
+        ]
+        for row in range(max(len(cells) for cells in columns.values())):
+            lines.append("| " + " | ".join(cells[row] if row < len(cells) else "" for cells in columns.values()) + " |")
+    # anything the box does not know by name is still a download
     for name in names:
         size = os.path.getsize(os.path.join(assets_dir, name)) / (1024 * 1024)
-        rows.append(
-            f"| | | [{name}](https://github.com/{repo}/releases/download/{release_tag}/{name}) | "
-            f"{size:.0f} MB |"
-        )
-    if not rows:
+        lines += ["", f"[{name}](https://github.com/{repo}/releases/download/{release_tag}/{name}) · {size:.0f} MB"]
+    if len(lines) == 2:
         return None
-    return "\n".join(
-        ["## Downloads", "", "| Platform | Architecture | File | Size |", "| --- | --- | --- | --- |"] + rows
-    )
+    lines += ["", "Every file is also listed under **Assets** at the end of this page."]
+    return "\n".join(lines)
 
 
 def render_highlights(repo: str, release_tag: str, highlights_dir: Optional[str]) -> Optional[str]:
