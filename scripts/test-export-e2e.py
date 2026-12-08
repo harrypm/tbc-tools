@@ -966,6 +966,10 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     for pattern in case.expect_log_regex:
         if not re.search(pattern, result.get("log", "")):
             problems.append(f"export log does not match {pattern!r}")
+    # the status readout comes from the exporter's progress display, drawn for
+    # a pseudo-terminal without a size: its fields must stay apart
+    if re.search(r"GB(Duration|Bitrate):|\S(Remaining|Finishes):", result.get("log", "")):
+        problems.append("export log: the fields of the progress line run together")
     shown = [modal.get("text", "") for modal in result.get("modals", [])]
     for text, wanted in case.expect_modals.items():
         if any(text in dialog for dialog in shown) != wanted:

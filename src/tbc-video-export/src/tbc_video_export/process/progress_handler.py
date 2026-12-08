@@ -33,14 +33,13 @@ def _expand_line(line: str, columns: int) -> tuple[str, int, bool]:
             parts.append(char)
             continue
         if char == "\t":
-            target = min((column // 8 + 1) * 8, columns - 1)
-            if column == columns:
-                # A tab at the right margin cancels pending autowrap.
-                # There are no skipped cells to overwrite in this case.
-                parts.append(char)
-            else:
+            # At the right margin there are no cells left to skip, and a real
+            # tab there would leave the cursor on the last character, where
+            # the erase that follows the line would remove it.
+            if column < columns:
+                target = min((column // 8 + 1) * 8, columns - 1)
                 parts.append(" " * (target - column))
-            column = target
+                column = target
             continue
         parts.append(char)
         if unicodedata.category(char) in ("Mn", "Me", "Cf"):
@@ -68,9 +67,9 @@ def _render_progress_frame(
     occupied_rows = 0
     lines = content.split("\n")
     for index, line in enumerate(lines):
-        line, rows, full_width = _expand_line(line, columns)
+        expanded, rows, full_width = _expand_line(line, columns)
         occupied_rows += rows
-        parts.append(line)
+        parts.append(expanded)
         if index < len(lines) - 1:
             # At the right margin EL would erase the last printed character.
             if not full_width:
@@ -144,14 +143,20 @@ class ProgressHandler:
         is set.
         """
         # number of procs that are running
+        minimum_size = os.terminal_size(
+            (consts.MINIMUM_TERMINAL_WIDTH, consts.MINIMUM_TERMINAL_HEIGHT)
+        )
         try:
             terminal_size = os.get_terminal_size()
         except OSError:
             # stdout is not a terminal (piped/redirected); use the minimum
             # terminal width rather than crashing with ENOTTY.
-            terminal_size = os.terminal_size(
-                (consts.MINIMUM_TERMINAL_WIDTH, consts.MINIMUM_TERMINAL_HEIGHT)
-            )
+            terminal_size = minimum_size
+        if terminal_size.columns < 1 or terminal_size.lines < 1:
+            # A pseudo-terminal nobody gave a size reports 0x0: tbc-analyse
+            # runs the export in one and reads the lines from it. Laid out
+            # for no width at all, the tabs between fields would vanish.
+            terminal_size = minimum_size
         max_line_length = terminal_size.columns
         output_line = ""
 
