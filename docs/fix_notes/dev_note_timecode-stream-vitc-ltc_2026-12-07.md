@@ -75,6 +75,8 @@ Still open:
 - **MP4 and MXF** still get the start timecode only. FFmpeg can write a `tmcd` track into MP4 (`-write_tmcd`); MXF timecode components with breaks have not been looked at.
 - The track is only muxed with `--export-metadata`. Without it the export has the start timecode (`-timecode`).
 
+Export segments (the `tbc-seg-edit` branch): each part is exported with its own track, but a `tmcd` track does not survive FFmpeg's concat demuxer (the joined file got one sample, the first part's start). The join therefore asks `tbc-export-metadata --timecode-mov --timecode-ranges <first-last,...>` for one track covering the frames kept and copies that in. An MKV needs nothing extra: the parts' `Timecode` subtitle tracks concatenate correctly.
+
 ## Loose ends from the VITC work
 
 - `--timecode-csv` is CLI only; the `tbc-export-metadata` dialog has no checkbox for it.

@@ -70,6 +70,9 @@ FIXTURES = {
     # given VITC at test time (FIXTURE_VITC)
     "pal_yc5_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     "ntsc_yc_vitc": ("src/tbc-video-export/tests/files", "ntsc_svideo", "NTSC"),
+    # pal_yc5_vitc with the export segments of pal_segments: frame 3, where
+    # the timecode jumps, is cut
+    "pal_segments_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     # pal_yc5 with export segments set (as tbc-analyse's Edit tab saves them):
     # exported part by part with their framing, then joined
     "pal_segments": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
@@ -136,12 +139,14 @@ FIXTURE_JSON_OVERRIDES = {
         {"start": 1, "end": 2, "offsetX": 0, "offsetY": 0},
         {"start": 3, "end": 4, "offsetX": -200, "offsetY": 40}])},
 }
+FIXTURE_JSON_OVERRIDES["pal_segments_vitc"] = FIXTURE_JSON_OVERRIDES["pal_segments"]
 # VITC written into both fields of each frame: (timecode per frame, frames per second)
 FIXTURE_VITC = {
     # two frames, then a cut to another timecode
     "pal_yc5_vitc": (["10:00:00:00", "10:00:00:01", "01:00:00:00", "01:00:00:01", "01:00:00:02"], 25),
     "ntsc_yc_vitc": (["01:00:00;00"], 30),  # drop-frame
 }
+FIXTURE_VITC["pal_segments_vitc"] = FIXTURE_VITC["pal_yc5_vitc"]
 FIXTURE_SUFFIXES = (".tbc", "_chroma.tbc", ".tbc.json", ".tbc.db", "_chroma.tbc.db", "_chroma.tbc.json")
 AUDIO_TRACK = "src/tbc-video-export/tests/files/audio_48_16.wav"
 # D1 frame height: 625-line 720x576, 525-line 720x486 (SMPTE 259M)
@@ -180,6 +185,13 @@ BAR_LAYOUTS = {
 }
 BAR_PATTERNS = (("white", (1, 1, 1)), ("yellow", (1, 1, 0)), ("cyan", (0, 1, 1)), ("green", (0, 1, 0)),
                 ("magenta", (1, 0, 1)), ("red", (1, 0, 0)), ("blue", (0, 0, 1)))
+
+
+def packet_data(packet: dict) -> bytes:
+    """Return the bytes of a packet from ffprobe -show_data (a hex dump:
+    offset, sixteen bytes in pairs, then the same as text)."""
+    return b"".join(bytes.fromhex(line[10:50].replace(" ", ""))
+                    for line in packet.get("data", "").splitlines() if line[8:10] == ": ")
 
 
 def bar_problems(env, path: Path, layout: str):
@@ -496,8 +508,8 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
             problems += bars
     if expect.get("timecode_runs"):
         # MOV: a timecode track with one sample per unbroken run, in frames
-        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "d", "-show_entries",
-                                            "stream_tags=timecode:packet=pts_time,duration_time", "-of", "json",
+        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "d", "-show_data", "-show_entries",
+                                            "stream_tags=timecode:packet=pts_time,duration_time,data", "-of", "json",
                                             str(main)], os.environ, None, 300)
         track = json.loads(out or "{}")
         rate = Fraction(*expect["timecode_rate"])
@@ -507,23 +519,28 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
         if (start, runs) != (expect["timecode"], expect["timecode_runs"]):
             problems.append(f"timecode track starts {start} with runs {runs}, expected {expect['timecode']} "
                             f"with {expect['timecode_runs']}")
+        # a sample is the frame count of its run's first frame
+        samples = [int.from_bytes(packet_data(p), "big") for p in track.get("packets", [])]
+        if samples != expect.get("timecode_samples", samples):
+            problems.append(f"timecode samples {samples}, expected {expect['timecode_samples']}")
         if (out_base.parent / (out_base.name + ".timecode.mov")).exists():
             problems.append("the timecode track carrier file was left behind")
     if expect.get("timecode_cues"):
         # MKV: a subtitle track named Timecode, off by default, one cue per frame
-        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "s", "-count_packets", "-show_entries",
-                                            "stream=nb_read_packets:stream_tags=title:stream_disposition=default",
-                                            "-of", "json", str(main)], os.environ, None, 300)
-        tracks = [(int(t.get("nb_read_packets", 0)), t.get("disposition", {}).get("default"))
-                  for t in json.loads(out or "{}").get("streams", []) if t.get("tags", {}).get("title") == "Timecode"]
-        if tracks != [(len(expect["timecode_cues"]), 0)]:
-            problems.append(f"Timecode subtitle tracks (cues, default): {tracks}, expected "
-                            f"[({len(expect['timecode_cues'])}, 0)]")
-        cue_file = out_base.parent / (out_base.name + ".timecode.srt")
-        cues = cue_file.read_text().split("\n\n") if cue_file.is_file() else []
-        texts = [cue.splitlines()[2] for cue in cues if len(cue.splitlines()) == 3]
-        if texts != expect["timecode_cues"]:
-            problems.append(f"timecode cues {texts}, expected {expect['timecode_cues']}")
+        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "s", "-show_data", "-show_entries",
+                                            "stream=index:stream_tags=title:stream_disposition=default"
+                                            ":packet=stream_index,data", "-of", "json", str(main)],
+                             os.environ, None, 300)
+        probed = json.loads(out or "{}")
+        tracks = [(t.get("index"), t.get("disposition", {}).get("default"))
+                  for t in probed.get("streams", []) if t.get("tags", {}).get("title") == "Timecode"]
+        if len(tracks) != 1 or tracks[0][1] != 0:
+            problems.append(f"Timecode subtitle tracks (index, default): {tracks}, expected one, not default")
+        else:
+            texts = [packet_data(p).decode("ascii", "replace") for p in probed.get("packets", [])
+                     if p.get("stream_index") == tracks[0][0]]
+            if texts != expect["timecode_cues"]:
+                problems.append(f"timecode cues {texts}, expected {expect['timecode_cues']}")
     if expect.get("format_tag"):
         tags = {k.lower() for k in data.get("format", {}).get("tags", {})}
         if expect["format_tag"] not in tags:
@@ -638,7 +655,8 @@ def cli_cases(env: Env, level: str):
         # The whole timecode track goes into the export, breaks included: a
         # timecode track in MOV, a subtitle track of one cue per frame in MKV.
         ("timecode-track-mov", "pal_yc5_vitc", ["--export-metadata", "--profile", "prores_hq", "--length", "5"],
-         {"ext": "mov", "timecode": "10:00:00:00", "timecode_rate": (25, 1), "timecode_runs": [(0, 2), (2, 3)]}),
+         {"ext": "mov", "timecode": "10:00:00:00", "timecode_rate": (25, 1), "timecode_runs": [(0, 2), (2, 3)],
+          "timecode_samples": [900000, 90000]}),
         ("timecode-track-mov-range", "pal_yc5_vitc",
          ["--export-metadata", "--profile", "prores_hq", "--start", "2", "--length", "3"],
          {"ext": "mov", "timecode": "10:00:00:01", "timecode_rate": (25, 1), "timecode_runs": [(0, 1), (1, 2)]}),
@@ -729,6 +747,14 @@ def cli_cases(env: Env, level: str):
         ("segments-d1", "pal_segments", ["--d1"], {"frames": 4, "width": 720, "height": h["PAL"]}),
         ("segments-d1-past-edge", "pal_segments_edge", ["--d1"], {"frames": 4, "width": 720, "height": h["PAL"]}),
         ("segments-ignored", "pal_segments", ["--ignore-segments", "--length", "5"], {**seg, "frames": 5}),
+        # The joined file carries the timecode of the frames kept: frames 1-2
+        # (10:00:00:00 on) and 4-5 (01:00:00:01 on, frame count 90001)
+        ("segments-timecode-mov", "pal_segments_vitc", ["--export-metadata", "--profile", "prores_hq"],
+         {"frames": 4, "ext": "mov", "timecode": "10:00:00:00", "timecode_rate": (25, 1),
+          "timecode_runs": [(0, 2), (2, 2)], "timecode_samples": [900000, 90001]}),
+        ("segments-timecode-mkv", "pal_segments_vitc", ["--export-metadata"],
+         {"frames": 4, "ext": "mkv",
+          "timecode_cues": FIXTURE_VITC["pal_segments_vitc"][0][:2] + FIXTURE_VITC["pal_segments_vitc"][0][3:]}),
     ]
     decoders = [("PAL2D", "pal_yc"), ("TRANSFORM2D", "pal_cvbs"), ("TRANSFORM3D", "pal_cvbs"),
                 ("NTSC1D", "ntsc_cvbs"), ("NTSC2D", "ntsc_cvbs"), ("NTSC3D", "ntsc_ld"),
@@ -745,7 +771,8 @@ def cli_cases(env: Env, level: str):
                 "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "vbi",
                 "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
                 "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined",
-                "segments-mkv", "segments-mxf-prores", "segments-past-edge", "segments-d1"}
+                "segments-mkv", "segments-mxf-prores", "segments-past-edge", "segments-d1",
+                "segments-timecode-mov", "segments-timecode-mkv"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
         audio = expect.pop("_audio", 0)

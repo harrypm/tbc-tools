@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from tbc_video_export.common import FileHelper, exceptions
 from tbc_video_export.common.enums import ProcessName
+from tbc_video_export.common.mov_timecode import copy_timecode_flags
 from tbc_video_export.common.utils import interrupts
 from tbc_video_export.process.process_handler import ProcessHandler
 from tbc_video_export.program_state import ProgramState
@@ -151,7 +152,7 @@ def _segment_opts(  # noqa: C901, PLR0912, PLR0915
     return opts
 
 
-async def run_segmented_export(
+async def run_segmented_export(  # noqa: C901, PLR0912, PLR0915
     state: ProgramState, parser: ArgumentParser, config: Config
 ) -> bool:
     """Export each segment with its framing and join them into one file.
@@ -209,29 +210,59 @@ async def run_segmented_export(
             ],
             separators=(",", ":"),
         )
+        # The parts' timecode data tracks do not survive the concat demuxer,
+        # so a MOV gets one track written for the frames kept. Other
+        # containers keep the first part's start timecode.
+        timecode_file = work_dir / "timecode.mov"
+        timecode_track = False
+        if state.opts.export_metadata and final_output.suffix.lower() == ".mov":
+            process = await asyncio.create_subprocess_exec(
+                str(state.file_helper.tools[ProcessName.TBC_EXPORT_METADATA]),
+                "--timecode-mov", str(timecode_file),
+                "--timecode-ranges",
+                ",".join(f"{s['start']}-{s['end']}" for s in segments),
+                str(state.file_helper.tbc_json.file_name),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            if await process.wait() != 0:
+                console.error("Writing the joined timecode track failed.")
+                return False
+            # no file: the frames have no timecode
+            timecode_track = timecode_file.is_file()
+
         command = [
             str(state.file_helper.tools[ProcessName.FFMPEG]),
             "-hide_banner", "-loglevel", "error", "-y",
             "-f", "concat", "-safe", "0", "-i", str(list_file),
-            # the concat demuxer drops the parts' global tags (tbc_tools_*,
-            # timecode): take them from the first part
-            "-i", str(parts[0]), "-map_metadata", "1",
+            "-i", str(parts[0]),
         ]
+        if timecode_track:
+            command += ["-i", str(timecode_file)]
+        # the concat demuxer drops the parts' global tags (tbc_tools_*,
+        # timecode): take them from the first part
+        command += ["-map_metadata", "1"]
         if state.file_helper.output_container.lower() == "mkv" and not state.opts.no_attach_json:
             command += [
                 "-attach", str(state.file_helper.tbc_json.file_name),
                 "-metadata:s:t:0", "mimetype=application/json",
             ]
-        # Picture, sound and captions only: the parts' timecode data track
-        # cannot be stream-copied into every container (mp4 refuses it).
-        command += ["-map", "0:v", "-map", "0:a?", "-map", "0:s?", "-c", "copy",
-                    "-metadata", f"tbc_segments={recorded}", str(final_output)]
+        # Picture, sound and captions (in an MKV the timecode of every frame
+        # is one of the caption tracks), and the MOV timecode track
+        command += ["-map", "0:v", "-map", "0:a?", "-map", "0:s?"]
+        if timecode_track:
+            command += ["-map", "2:d"]
+        command += ["-c", "copy", "-metadata", f"tbc_segments={recorded}"]
+        command.append(str(final_output))
 
         console.info(f"Joining {len(parts)} segments into {final_output}")
         process = await asyncio.create_subprocess_exec(*command)
         if await process.wait() != 0:
             console.error("Joining the segments failed.")
             return False
+        if timecode_track:
+            # FFmpeg resets the flags (drop-frame) of a timecode track it copies
+            copy_timecode_flags(timecode_file, final_output)
         # export state is shared with the segments: report only the join's
         known = len(state.export.messages)
         ProcessHandler(state).normalize_output()
