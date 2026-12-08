@@ -221,7 +221,7 @@ class Case:
     allow_log: list = field(default_factory=list)
     expect_log: list = field(default_factory=list)  # gui: text the export log must contain
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
-    expect_modals: dict = field(default_factory=dict)  # gui: {dialog title: must it appear}
+    expect_modals: dict = field(default_factory=dict)  # gui: {text in a dialog: must it appear}
 
 
 @dataclass
@@ -845,12 +845,13 @@ def gui_cases(env: Env, level: str):
 
     # The lossy-profile confirmation, and the advanced option that skips it.
     lossy = [("profileComboBox", "prores"), ("proresVariantComboBox", "prores_lt")]
-    lossy_title = "Lossy ProRes profile selected"
+    # matched by its text: a macOS message box has no title
+    lossy_prompt = "Continue with export?"
     cases.append(Case("gui", "lossy-warning-asked", "pal_yc", widgets=lossy,
-                      expect={"codec": "prores"}, expect_modals={lossy_title: True}))
+                      expect={"codec": "prores"}, expect_modals={lossy_prompt: True}))
     cases.append(Case("gui", "lossy-warning-ignored", "pal_yc", widgets=lossy,
                       advanced={"ignoreLossyCodecWarnings": True},
-                      expect={"codec": "prores"}, expect_modals={lossy_title: False}))
+                      expect={"codec": "prores"}, expect_modals={lossy_prompt: False}))
 
     # Dropout mode x field mode.
     for mode in items(base, "dropoutModeComboBox"):
@@ -965,10 +966,10 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     for pattern in case.expect_log_regex:
         if not re.search(pattern, result.get("log", "")):
             problems.append(f"export log does not match {pattern!r}")
-    shown = {modal.get("title") for modal in result.get("modals", [])}
-    for title, wanted in case.expect_modals.items():
-        if (title in shown) != wanted:
-            problems.append(f"dialog {title!r} was {'not ' if wanted else ''}shown")
+    shown = [modal.get("text", "") for modal in result.get("modals", [])]
+    for text, wanted in case.expect_modals.items():
+        if any(text in dialog for dialog in shown) != wanted:
+            problems.append(f"a dialog saying {text!r} was {'not ' if wanted else ''}shown")
     return Outcome(case, not problems, time.monotonic() - started, "; ".join(problems))
 
 
