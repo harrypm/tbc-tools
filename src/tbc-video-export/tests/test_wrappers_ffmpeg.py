@@ -81,7 +81,9 @@ class TestWrappersFFmpeg:
             expected_str=["scale=720:576:flags=lanczos:interl=1,setsar=128/117"],
         ),
         WrapperTestCase(
-            id="standard with active frame lines (exception)",
+            # a reframe stays D1: the decoder adds the black lines, FFmpeg
+            # only resamples the line
+            id="standard with active frame lines",
             input_tbc=f"{get_path('pal_svideo')}.tbc",
             input_opts=[
                 "--standard",
@@ -90,7 +92,8 @@ class TestWrappersFFmpeg:
                 "--last-active-frame-line",
                 "610",
             ],
-            expected_exc=pytest.raises(SystemExit),
+            expected_str=["setfield=tff,scale=720:576:flags=lanczos:interl=1"],
+            unexpected_str=["pad=iw:"],
         ),
         WrapperTestCase(
             id="standard output (ntsc)",
@@ -115,7 +118,7 @@ class TestWrappersFFmpeg:
             expected_str=["scale=720:486:flags=lanczos:interl=1,setsar=10/11"],
         ),
         WrapperTestCase(
-            id="d1 with active field lines (exception)",
+            id="d1 with active field lines",
             input_tbc=f"{get_path('ntsc_svideo')}.tbc",
             input_opts=[
                 "--d1",
@@ -124,7 +127,7 @@ class TestWrappersFFmpeg:
                 "--last-active-field-line",
                 "259",
             ],
-            expected_exc=pytest.raises(SystemExit),
+            expected_str=["scale=720:486:flags=lanczos:interl=1,setsar=10/11"],
         ),
         WrapperTestCase(
             id="standard output (pal, force anamorphic)",

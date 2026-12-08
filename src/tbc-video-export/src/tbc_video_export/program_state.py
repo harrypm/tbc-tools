@@ -173,11 +173,14 @@ class ProgramState:
         return video_system.active_lines["default"]
 
     @cached_property
-    def d1_raster(self) -> tuple[int, int, int, int] | None:
+    def d1_raster(self) -> tuple[int, int, int, int, int, int] | None:
         """Return the Rec.601 raster for --standard/--d1, or None when it is off.
 
         The result is (first sample, end sample, first frame line, end frame
-        line) in TBC terms, both ends exclusive, ready for tbc-chroma-decoder.
+        line, first picture line, end picture line) in TBC terms, ends
+        exclusive. The frame lines are the D1 output; the picture lines are
+        the part of it that tbc-chroma-decoder decodes. It outputs the rest
+        as black lines (--pad_top/--pad_bottom).
 
         Rec.601 samples a line at 13.5 MHz and keeps 720 samples (53.33 us).
         The first of them is 132 sample periods after the leading edge of
@@ -196,6 +199,14 @@ class ProgramState:
         stops one line short of that, so it starts one frame line earlier
         here; that line belongs to the second field, which makes the frame
         bottom field first as D1 525 is.
+
+        A reframed active range (--ffrl/--lfrl, or the TBC JSON's own when it
+        is not the system default, as tbc-analyse saves it) is the picture.
+        Its lines keep their place in the raster and the lines it leaves out
+        are black, so the output is still D1 and nothing is resampled
+        vertically. A range that starts above the raster moves the raster up
+        to start with it (the field order follows); lines past the end of the
+        raster cannot be held and are left out.
         """
         if (
             not self.opts.standard
@@ -222,11 +233,36 @@ class ProgramState:
         first_sample = round(
             (2 if is_525 else 0) + (122 if is_525 else 132) * samples_per_pixel
         )
+        raster_first, raster_end = (39, 525) if is_525 else (44, 620)
+        height = raster_end - raster_first
+
+        # The reframed range, where there is one. The system default range is
+        # not a reframe: it is one line short of the 525-line raster.
+        default_lines = video_system.active_lines["default"]
+        first = self.opts.first_active_frame_line or self.tbc_json.first_active_frame_line
+        end = self.opts.last_active_frame_line or self.tbc_json.last_active_frame_line
+        first = raster_first if first in (None, default_lines.first_frame) else max(first, 1 if is_525 else 2)
+        end = raster_end if end in (None, default_lines.last_frame) else min(end, raster_end)
+        if first >= end:
+            first, end = raster_first, raster_end
+
+        frame_first = min(first, raster_first)
+        if end > frame_first + height:
+            logging.getLogger("console").warning(
+                "D1 holds %d lines: frame lines %d-%d of the active range are left out.",
+                height,
+                frame_first + height,
+                end - 1,
+            )
+            end = frame_first + height
+
         return (
             first_sample,
             first_sample + round(720 * samples_per_pixel),
-            39 if is_525 else 44,
-            525 if is_525 else 620,
+            frame_first,
+            frame_first + height,
+            first,
+            end,
         )
 
     @cached_property

@@ -989,6 +989,67 @@ def test_chroma_decoder_d1_raster(  # noqa: D103
     assert state.source_field_order.name == expected_order
 
 
+@pytest.mark.parametrize(
+    ("tbc", "args", "picture", "pads", "expected_order"),
+    [
+        # lines left out of the reframe are black, the rest keep their place
+        ("pal_composite", ["--ffrl", "50", "--lfrl", "600"], (50, 600), (6, 20), "TFF"),
+        ("ntsc_composite", ["--lfrl", "500"], (39, 500), (0, 25), "BFF"),
+        # a reframe starting above the raster moves it up; what does not fit
+        # in 576 lines is left out
+        ("pal_composite", ["--ffrl", "41"], (41, 617), (0, 0), "BFF"),
+        # the system default range is not a reframe
+        ("ntsc_composite", ["--ffrl", "40", "--lfrl", "525"], (39, 525), (0, 0), "BFF"),
+    ],
+)
+def test_chroma_decoder_d1_reframed(  # noqa: D103, PLR0913
+    program_state: Callable[[list[str], str, str | None], ProgramState],
+    ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],
+    tbc: str,
+    args: list[str],
+    picture: tuple[int, int],
+    pads: tuple[int, int],
+    expected_order: str,
+) -> None:
+    state = program_state(["--d1", "--ffll", "23", *args], f"{get_path(tbc)}.tbc", "out_file")
+    cmds = ldtools_chroma_decoder_wrapper(state, TBCType.COMBINED).command.data
+
+    assert cmds[cmds.index("--ffrl") + 1] == str(picture[0])
+    assert cmds[cmds.index("--lfrl") + 1] == str(picture[1])
+    assert cmds[cmds.index("--ffll") + 1] == "23"
+    for option, lines in zip(("--pad_top", "--pad_bottom"), pads, strict=True):
+        if lines:
+            assert cmds[cmds.index(option) + 1] == str(lines)
+        else:
+            assert option not in cmds
+    assert state.source_field_order.name == expected_order
+
+
+def test_chroma_decoder_d1_reframed_in_json(  # noqa: D103
+    program_state: Callable[[list[str], str, str | None], ProgramState],
+    ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],
+    tmp_path: Path,
+) -> None:
+    # as tbc-analyse saves a reframe
+    import json
+
+    data = json.loads(Path(f"{get_path('pal_composite')}.tbc.json").read_text())
+    data["videoParameters"].update(firstActiveFrameLine=46, lastActiveFrameLine=620)
+    tbc_json = tmp_path / "reframed.tbc.json"
+    tbc_json.write_text(json.dumps(data))
+
+    state = program_state(
+        ["--d1", "--input-tbc-json", str(tbc_json)],
+        f"{get_path('pal_composite')}.tbc",
+        "out_file",
+    )
+    cmds = ldtools_chroma_decoder_wrapper(state, TBCType.COMBINED).command.data
+
+    assert {"--ffrl", "46", "--lfrl", "620", "--pad_top", "2"}.issubset(cmds)
+    assert "--pad_bottom" not in cmds
+    assert state.source_field_order.name == "TFF"
+
+
 def test_chroma_decoder_d1_leaves_d10_raster_alone(  # noqa: D103
     program_state: Callable[[list[str], str, str | None], ProgramState],
     ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],

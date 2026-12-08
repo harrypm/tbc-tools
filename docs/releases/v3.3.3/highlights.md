@@ -12,7 +12,7 @@ Before, the narrower padded active area was stretched to 720, which made a PAL p
 
 * 525-line D1 is now bottom field first with a pixel aspect ratio of 10/11 (it was 12/13), as the standard has it.
 * `SD 720x480` is the D1 raster with four lines cropped from the top and two from the bottom.
-* `--d1` no longer accepts `--ffll`, `--lfll`, `--ffrl` or `--lfrl`: D1 has fixed lines.
+* Reframing still works with D1, in tbc-analyse and with `--ffll`/`--lfll`/`--ffrl`/`--lfrl`. The reframed lines keep their place in the 576 or 486 lines, and the lines a reframe leaves out are black. The picture is never resampled vertically.
 
 ### The timecode of every frame in MOV and MKV
 

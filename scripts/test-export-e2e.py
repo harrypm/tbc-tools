@@ -67,6 +67,7 @@ FIXTURES = {
     "mesecam_yc": ("test-data/secam", "mesecam-tape275-testcard-10f", "MESECAM"),
     # pal_yc with MONO chosen in its metadata (as the chroma decoder dialog saves it)
     "pal_yc_mono": ("src/tbc-video-export/tests/files", "pal_svideo", "PAL"),
+    "pal_yc_reframed": ("src/tbc-video-export/tests/files", "pal_svideo", "PAL"),
     # given VITC at test time (FIXTURE_VITC)
     "pal_yc5_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     "ntsc_yc_vitc": ("src/tbc-video-export/tests/files", "ntsc_svideo", "NTSC"),
@@ -122,7 +123,11 @@ def build_secam_composite(rel_dir: Path, base: str, dest: Path):
 FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite}
 
 # videoParameters overrides written into a fixture's copied .tbc.json
-FIXTURE_JSON_OVERRIDES = {"pal_yc_mono": {"chromaDecoder": "mono"}}
+FIXTURE_JSON_OVERRIDES = {
+    "pal_yc_mono": {"chromaDecoder": "mono"},
+    # reframed in tbc-analyse: frame lines 50-599 of the D1 raster's 44-619
+    "pal_yc_reframed": {"firstActiveFrameLine": 50, "lastActiveFrameLine": 600},
+}
 # VITC written into both fields of each frame: (timecode per frame, frames per second)
 FIXTURE_VITC = {
     # two frames, then a cut to another timecode
@@ -158,12 +163,17 @@ VIDEO_EXTS = (".mkv", ".mov", ".mxf", ".mp4")
 # magenta, red, blue) and the y span to average over.
 #   etienne: full-field EBU bars (Etienne Quadruplex, SECAM)
 #   tfb:     bar band of the 1987 TFB test card (tape 275, ME-SECAM)
+#   tfb_d1:  the same card in a D1 export, whose 720 pixels are the Rec.601
+#            line (TBC samples 173-1119) rather than the capture's active
+#            area (203-1123): x_d1 = (203 + x * 920/720 - 173) * 720/946.
+#            The Etienne bars are wide enough to need no D1 variant.
 # The last value is the minimum saturation (max-min RGB spread) a coloured
 # bar must keep: the Quadruplex bars are clean, the VHS card has reduced
 # chroma bandwidth (its cyan measures ~75).
 BAR_LAYOUTS = {
     "etienne": ((45, 135, 222, 311, 400, 488, 578), 100, 400, 80),
     "tfb": ((162, 217, 272, 327, 382, 437, 492), 115, 195, 45),
+    "tfb_d1": ((180, 234, 287, 341, 394, 448, 501), 115, 195, 45),
 }
 BAR_PATTERNS = (("white", (1, 1, 1)), ("yellow", (1, 1, 0)), ("cyan", (0, 1, 1)), ("green", (0, 1, 0)),
                 ("magenta", (1, 0, 1)), ("red", (1, 0, 0)), ("blue", (0, 0, 1)))
@@ -474,6 +484,21 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
             if not proxy_video or proxy_video[0].get("codec_name") != expect["proxy_codec"]:
                 problems.append(f"proxy codec {proxy_video[0].get('codec_name') if proxy_video else None},"
                                 f" expected {expect['proxy_codec']}")
+    if expect.get("black_lines"):
+        # D1 of a reframed picture: (top, bottom) lines of exact black, and
+        # picture on the lines next to them
+        top, bottom = expect["black_lines"]
+        code, raw = run_bytes(env.ffmpeg + ["-v", "error", "-i", str(main), "-frames:v", "1",
+                                            "-vf", "format=gray", "-f", "rawvideo", "-"])
+        rows = [raw[y * width:(y + 1) * width] for y in range(height)] if len(raw) == width * height else []
+        black = [y for y, row in enumerate(rows) if max(row) - min(row) <= 1 and max(row) <= 1]
+        wanted = list(range(top)) + list(range(height - bottom, height))
+        if not rows:
+            problems.append(f"could not extract a frame for the black-line check (ffmpeg exit {code})")
+        elif [y for y in black if y < top or y >= height - bottom] != wanted or (
+                set(black) & {top, height - bottom - 1}):
+            problems.append(f"black lines {black[:12]}{'...' if len(black) > 12 else ''} ({len(black)}), "
+                            f"expected the first {top} and the last {bottom} only")
     if expect.get("bars"):
         bars = bar_problems(env, main, expect["bars"])
         if expect.get("bars_must_fail"):
@@ -588,6 +613,14 @@ def cli_cases(env: Env, level: str):
         ("d1-ntsc", "ntsc_yc", ["--d1"], {"width": 720, "height": h["NTSC"], "field_order": BFF_ORDERS}),
         ("d1-palm", "palm_yc", ["--d1"], {"width": 720, "height": h["PAL-M"], "field_order": BFF_ORDERS}),
         ("d1-secam", "secam_yc", ["--d1", "--length", "2"], {"width": 720, "height": h["SECAM"]}),
+        # a reframed picture keeps its lines in place in the D1 raster, black around it
+        ("d1-pal-reframed", "pal_yc", ["--d1", "--ffrl", "50", "--lfrl", "600"],
+         {"width": 720, "height": h["PAL"], "field_order": TFF_ORDERS, "black_lines": (6, 20)}),
+        ("d1-ntsc-reframed", "ntsc_yc", ["--d1", "--lfrl", "500"],
+         {"width": 720, "height": h["NTSC"], "field_order": BFF_ORDERS, "black_lines": (0, 25)}),
+        # starting above the raster moves it up: from frame line 41, bottom field first
+        ("d1-pal-raised", "pal_yc", ["--d1", "--ffrl", "41"],
+         {"width": 720, "height": h["PAL"], "field_order": BFF_ORDERS}),
         # --d1 must not resize D10's own raster away
         ("d10-d1-pal", "pal_cvbs", ["--profile", "d10", "--d1"],
          {"codec": "mpeg2video", "ext": "mxf", "width": 720, "height": 608, "dar": "4:3"}),
@@ -660,6 +693,8 @@ def cli_cases(env: Env, level: str):
         ("secam-bars-two-step", "secam_yc", ["--length", "2", "--two-step"], {"bars": "etienne"}),
         ("secam-bars-cvbs", "secam_cvbs", ["--length", "2"], {"bars": "etienne"}),
         ("mesecam-bars", "mesecam_yc", ["--length", "2"], {"bars": "tfb"}),
+        ("mesecam-bars-d1", "mesecam_yc", ["--length", "2", "--d1"],
+         {"bars": "tfb_d1", "width": 720, "height": h["MESECAM"]}),
         ("mesecam-bars-web", "mesecam_yc", ["--length", "2", "--profile", "h264_web"],
          {"bars": "tfb", "codec": "h264", "field_order": "progressive"}),
         # negative control: grey output must fail the bar check
@@ -702,7 +737,7 @@ def cli_cases(env: Env, level: str):
     if level != "full":
         keep = {"mxf-interlace-prores_hq-pal_cvbs", "mxf-interlace-ffv1-secam_yc", "mxf-interlace-j2k-ntsc_cvbs",
                 "mxf-interlace-d10-secam_yc", "mxf-web-stays-progressive", "d10-d1-pal", "d10-d1-ntsc", "mono-yc-luma-only-pal_yc", "mono-yc-luma-only-secam_yc", "secam-bars", "secam-bars-web", "secam-bars-cvbs", "mesecam-bars",
-                "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "vbi",
+                "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "d1-pal-reframed", "vbi",
                 "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
                 "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined"}
         option_cases = [c for c in option_cases if c[0] in keep]
@@ -842,6 +877,13 @@ def gui_cases(env: Env, level: str):
         ffv1_case(f"framing-ntsc-{mode}", ntsc_d1 + [("outputResolutionModeComboBox", mode)], fixture="ntsc_yc",
                   expect={"width": 720, "height": 480, "field_order": BFF_ORDERS},
                   expect_log=["--d1", "crop=720:480:0:4"])
+    # D1 of a picture reframed in tbc-analyse: the true raster with the
+    # reframed lines in place, not the framed picture scaled to 576 lines
+    ffv1_case("framing-reframed-d1", [("resolutionModeComboBox", "active_area"),
+                                      ("outputResolutionModeComboBox", "default_safe")],
+              fixture="pal_yc_reframed",
+              expect={"width": 720, "height": system_height["PAL"], "black_lines": (6, 20)},
+              expect_log=["--d1"], expect_log_regex=[r"--ffrl\W+50\W", r"--lfrl\W+600\W"])
 
     # The lossy-profile confirmation, and the advanced option that skips it.
     lossy = [("profileComboBox", "prores"), ("proresVariantComboBox", "prores_lt")]
@@ -899,8 +941,9 @@ def gui_cases(env: Env, level: str):
         system = FIXTURES[fixture][2]
         long_fixture = fixture.startswith(("secam", "mesecam"))
         range_widgets = [("inPointSpinBox", 1), ("outPointSpinBox", 2)] if long_fixture else []
-        # SECAM fixtures are colour bars: check decoded colours, not just the file
-        bars = {"secam_yc": {"bars": "etienne"}, "mesecam_yc": {"bars": "tfb"}}.get(fixture, {})
+        # SECAM fixtures are colour bars: check decoded colours, not just the
+        # file. The default output size is D1 (their reframe is kept).
+        bars = {"secam_yc": {"bars": "etienne"}, "mesecam_yc": {"bars": "tfb_d1"}}.get(fixture, {})
         ffv1_case(f"system-{fixture}-ffv1", range_widgets, fixture=fixture,
                   expect={"width": 720, "height": system_height[system], **bars})
         cases.append(Case("gui", f"system-{fixture}-web-h264", fixture,
@@ -932,7 +975,7 @@ def gui_cases(env: Env, level: str):
     ffv1_case("gui-secam-bars-8bit", [("mainBitDepthComboBox", "8")] + secam_range,
               fixture="secam_yc", expect={"bars": "etienne", "pix_fmt_not": "10"})
     ffv1_case("gui-mesecam-bars-dropout-heavy", [("dropoutModeComboBox", "heavy")] + secam_range,
-              fixture="mesecam_yc", expect={"bars": "tfb"})
+              fixture="mesecam_yc", expect={"bars": "tfb_d1"})
 
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",

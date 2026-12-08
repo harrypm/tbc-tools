@@ -215,7 +215,11 @@ With `Active Area` framing the output size list offers:
 * `Native`: the decoder's own active area, unscaled.
 * `BT.601 702` and `Square 768`: the decoder's active area scaled to that width.
 
-If the active lines have been adjusted in the metadata, the D1 and SD choices scale the adjusted picture to the output size instead, because D1 has fixed lines.
+If the active lines have been adjusted (reframed), the D1 and SD choices keep the reframed picture and its lines stay where they are in the raster:
+
+* Lines left out by the reframe are black.
+* A reframe that starts above the D1 raster moves the raster up to start with it; the field order follows the first line.
+* The picture is never resampled vertically. D1 holds 576 or 486 lines: a taller reframe loses its bottom lines, and the export log says which.
 
 ### Ignore lossy codec warnings
 

@@ -153,16 +153,22 @@ class WrapperTBCChromaDecoder(Wrapper):
             return FlatList("--full-frame")
 
         if (raster := self._state.d1_raster) is not None:
+            # the picture lines, and black lines for the rest of the raster
+            top, bottom = raster[4] - raster[2], raster[3] - raster[5]
             return FlatList(
                 (
                     "--active_video_start",
                     raster[0],
                     "--active_video_end",
                     raster[1],
+                    opts.convert_opt("first_active_field_line", "--ffll"),
+                    opts.convert_opt("last_active_field_line", "--lfll"),
                     "--ffrl",
-                    raster[2],
+                    raster[4],
                     "--lfrl",
-                    raster[3],
+                    raster[5],
+                    ("--pad_top", top) if top else None,
+                    ("--pad_bottom", bottom) if bottom else None,
                 )
             )
 

@@ -1222,13 +1222,12 @@ bool executableSupportsD1OutputSizing(const QString &program)
            || executableSupportsOption(program, QStringLiteral("--standard"));
 }
 
-bool shouldUseD1OutputSizing(const QString &resolutionMode,
-                             const QString &outputResolutionMode,
-                             bool hasAnyVerticalLineAdjustment)
+bool shouldUseD1OutputSizing(const QString &resolutionMode, const QString &outputResolutionMode)
 {
-    // --d1 is the fixed Rec.601 raster: tbc-video-export decodes its own
-    // lines for it and refuses it together with line options.
-    if (!ExportArguments::isDefaultActiveAreaFraming(resolutionMode, hasAnyVerticalLineAdjustment)) {
+    // --d1 is the Rec.601 raster of the active area. A reframed active area
+    // (the line options passed with it) keeps its lines in place there, with
+    // black where it leaves lines out.
+    if (resolutionMode != QStringLiteral("active_area")) {
         return false;
     }
 
@@ -3383,11 +3382,7 @@ void ExportDialog::on_exportButton_clicked()
                                                                                   resolutionMode,
                                                                                   outputResolutionMode);
         const bool useD1OutputSizing = outputResamplePlan.enabled
-                                       && shouldUseD1OutputSizing(
-                                           resolutionMode,
-                                           outputResolutionMode,
-                                           tbcSource
-                                               && hasAnyNonDefaultVerticalFraming(tbcSource->getVideoParameters()))
+                                       && shouldUseD1OutputSizing(resolutionMode, outputResolutionMode)
                                        && supportsD1OutputSizing
                                        && (outputResamplePlan.height != 480 || supportsAppendVideoFilter);
         if (outputResamplePlan.enabled) {
@@ -5278,9 +5273,7 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
         const bool sd480 = outputResamplePlan.height == 480;
         const bool useD1OutputSizing = outputResamplePlan.enabled
                                        && !letterboxCropRequested
-                                       && shouldUseD1OutputSizing(resolutionMode,
-                                                                  outputResolutionMode,
-                                                                  hasAnyVerticalLineAdjustment)
+                                       && shouldUseD1OutputSizing(resolutionMode, outputResolutionMode)
                                        && supportsD1OutputSizing
                                        && (!sd480 || supportsAppendVideoFilter);
         if (useD1OutputSizing) {

@@ -116,8 +116,10 @@ def add_ldtool_opts(parent: argparse.ArgumentParser) -> None:
             "to 720, so every column holds picture.\\n"
             "  - PAL/SECAM/MESECAM: 720x576 with SAR 128/117\\n"
             "  - NTSC/PAL-M: 720x486 with SAR 10/11, bottom field first\\n"
-            "  - The lines are the standard ones: not allowed with the active "
-            "line options, and --output-padding is ignored."
+            "  - A reframed active range (--ffrl/--lfrl, or the TBC JSON's) "
+            "keeps its lines in place in the raster; the lines it leaves out "
+            "are black. Nothing is resampled vertically. --output-padding is "
+            "ignored."
             "\\n\\n"
         ),
     )
