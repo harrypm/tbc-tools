@@ -129,6 +129,16 @@ With `--pad` greater than 1 the range is still widened until its width is a mult
 `tbc-video-export --d1` uses these to decode the 53.33 µs line that Rec.601 samples as 720 pixels.
 
 
+### Black Lines Above and Below
+
+
+`--pad_top int`, `--pad_bottom int`
+
+Black lines (video black, no chroma) to output above and below the active lines. `--pad` padding, if any, is added after them.
+
+`tbc-video-export --d1` uses these to keep a reframed picture in its place in the D1 raster: the lines the active range leaves out come out black.
+
+
 # Chroma Decoding Control
 
 

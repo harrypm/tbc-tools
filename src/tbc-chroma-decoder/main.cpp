@@ -242,6 +242,17 @@ int main(int argc, char *argv[])
                                        QCoreApplication::translate("main", "number"));
     parser.addOption(outputPaddingOption);
 
+    // Options to put black lines above and below the active lines (D1 framing)
+    QCommandLineOption padTopOption(QStringList() << "pad_top",
+                                    QCoreApplication::translate("main", "Black lines to output above the active lines (before any --pad padding)"),
+                                    QCoreApplication::translate("main", "number"));
+    parser.addOption(padTopOption);
+
+    QCommandLineOption padBottomOption(QStringList() << "pad_bottom",
+                                       QCoreApplication::translate("main", "Black lines to output below the active lines (before any --pad padding)"),
+                                       QCoreApplication::translate("main", "number"));
+    parser.addOption(padBottomOption);
+
     // Option to output full-frame 4fSC without trimming to active video
     QCommandLineOption fullFrameOption(QStringList() << "4fsc" << "full-frame",
                                        QCoreApplication::translate("main", "Output full-frame 4fSC dimensions without active-area trimming"));
@@ -1014,6 +1025,13 @@ int main(int argc, char *argv[])
             qInfo() << "Invalid value" << outputConfig.paddingAmount << "specified for padding amount, defaulting to 8.";
             outputConfig.paddingAmount = 8;
         }
+    }
+
+    outputConfig.padTopLines = parser.value(padTopOption).toInt();
+    outputConfig.padBottomLines = parser.value(padBottomOption).toInt();
+    if (outputConfig.padTopLines < 0 || outputConfig.padBottomLines < 0) {
+        qCritical("--pad_top and --pad_bottom must not be negative");
+        return -1;
     }
 
     if (parser.isSet(fullFrameOption)) {

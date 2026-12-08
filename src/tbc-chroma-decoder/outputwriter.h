@@ -51,6 +51,8 @@ public:
     // Output settings
     struct Configuration {
         qint32 paddingAmount = 8;
+        qint32 padTopLines = 0;     // black lines above the active region
+        qint32 padBottomLines = 0;  // and below it, before paddingAmount
         PixelFormat pixelFormat = RGB48;
         bool outputY4m = false;
         bool trimToActiveRegion = true;

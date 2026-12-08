@@ -71,7 +71,11 @@ void OutputWriter::updateConfiguration(TbcMetaData::VideoParameters &_videoParam
         activeWidth = videoParameters.fieldWidth;
         activeHeight = (videoParameters.fieldHeight * 2) - 1;
     }
-    outputHeight = activeHeight;
+    if (config.trimToActiveRegion) {
+        topPadLines = config.padTopLines;
+        bottomPadLines = config.padBottomLines;
+    }
+    outputHeight = topPadLines + activeHeight + bottomPadLines;
 
     if (config.trimToActiveRegion && config.paddingAmount > 1) {
         // Some video codecs require the width and height of a video to be divisible by
