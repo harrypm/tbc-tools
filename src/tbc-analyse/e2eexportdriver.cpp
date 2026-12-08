@@ -28,6 +28,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QTabWidget>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextStream>
@@ -131,13 +132,23 @@ void E2EExportDriver::handleModal()
     record.insert(QStringLiteral("state"), state == State::WaitingForSource ? QStringLiteral("startup")
                                                                             : QStringLiteral("export"));
 
+    // Pictures for release notes and documentation: each dialog as shown
+    const QString screenshotDir = spec.value(QStringLiteral("screenshots")).toString();
+    if (!screenshotDir.isEmpty()) {
+        modal->grab().save(QStringLiteral("%1/dialog-%2-%3.png")
+                               .arg(screenshotDir)
+                               .arg(modals.size() + 1, 2, 10, QLatin1Char('0'))
+                               .arg(QString::fromLatin1(modal->metaObject()->className())));
+    }
+
     auto *box = qobject_cast<QMessageBox *>(modal);
     if (!box) {
         // A file picker or custom dialog would block a real user too: the
-        // spec must set paths via widgets, so anything else is a failure.
+        // spec must set paths via widgets, so anything else is a failure,
+        // unless the spec opened the dialog itself to picture it.
         record.insert(QStringLiteral("action"), QStringLiteral("rejected"));
         modals.append(record);
-        ++modalErrors;
+        modalErrors += showingDialog ? 0 : 1;
         if (auto *dlg = qobject_cast<QDialog *>(modal)) {
             dlg->reject();
         } else {
@@ -276,6 +287,33 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
             return false;
         }
         QCoreApplication::processEvents();
+    }
+
+    // "show_dialogs": buttons whose dialog is opened for its picture (the
+    // tick that pictures it also closes it, unchanged), and a picture of
+    // the window with everything above applied.
+    for (const QJsonValue &entry : spec.value(QStringLiteral("show_dialogs")).toArray()) {
+        auto *button = dialog->findChild<QAbstractButton *>(entry.toString());
+        if (!button || !button->isEnabled()) {
+            *errorMessage = QStringLiteral("no enabled Export-tab button named '%1'").arg(entry.toString());
+            return false;
+        }
+        showingDialog = true;
+        button->click();
+        showingDialog = false;
+    }
+    const QString screenshotDir = spec.value(QStringLiteral("screenshots")).toString();
+    if (!screenshotDir.isEmpty()) {
+        // with the Export tab in front
+        for (QTabWidget *tabs : mainWindow->findChildren<QTabWidget *>()) {
+            for (int index = 0; index < tabs->count(); ++index) {
+                if (tabs->widget(index) == dialog || tabs->widget(index)->isAncestorOf(dialog)) {
+                    tabs->setCurrentIndex(index);
+                }
+            }
+        }
+        QCoreApplication::processEvents();
+        mainWindow->grab().save(screenshotDir + QStringLiteral("/window.png"));
     }
     return true;
 }

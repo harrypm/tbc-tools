@@ -10,7 +10,8 @@
     clicks Export, auto-answers modal message boxes while recording them,
     waits for the run to finish and writes a JSON result. Used by
     scripts/test-export-e2e.py (run with QT_QPA_PLATFORM=offscreen) against
-    build trees and unpacked release packages alike.
+    build trees and unpacked release packages alike. A spec can also ask
+    for pictures of the window and its dialogs (docs/releases/README.md).
 
     This file is part of tbc-tools.
 
@@ -70,6 +71,7 @@ private:
     QElapsedTimer clock;
     State state = State::WaitingForSource;
     bool clickInProgress = false;
+    bool showingDialog = false;  // a dialog the spec opened for its picture
     qint64 timeoutMs = 900000;
     QJsonArray modals;
     // The dialog clears its log panes when a run ends, so lines are
