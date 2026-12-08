@@ -194,7 +194,7 @@ The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit ta
 * Y offsets are even: an odd line shift would swap the field order. Every segment exports at the same size; where a moved area goes past the picture edge, the gap is black. An offset that moves the whole area off the picture is refused.
 * When segments exist, the export renders them in timeline order and joins them into one file, keeping the parts' field order (MXF is re-flagged after the join), display aspect and metadata tags. With no segments the export uses the in/out range as before.
 * With a D1 output size the offsets move the D1 raster itself, in the same samples and lines, so the size and the pixel aspect stay those of D1.
-* A joined file carries a timecode per frame only in MKV (the `Timecode` subtitle track). A joined MOV has the start timecode of its first segment only, so it is wrong after the first cut.
+* With `Include FFmpeg metadata + CC`, a joined MOV or MKV carries the timecode of the frames kept: a cut is a break in the timecode track at that frame. Other containers have the start timecode of the first segment only, which is wrong after the first cut.
 * Segments are saved in the metadata (`UserSegmentsJson`) and recorded in MKV exports (`tbc_segments` tag and the attached metadata JSON). `tbc-video-export --ignore-segments` exports the plain range instead.
 
 ## Export tab and unsaved metadata changes
