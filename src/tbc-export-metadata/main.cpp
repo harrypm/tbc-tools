@@ -23,6 +23,7 @@
 
 ************************************************************************/
 
+#include <limits>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QCommandLineParser>
@@ -69,6 +70,7 @@ struct ExportCommandLineOptions {
     QCommandLineOption writeTimecodeCsvOption;
     QCommandLineOption writeTimecodeMovOption;
     QCommandLineOption writeTimecodeSrtOption;
+    QCommandLineOption timecodeRangesOption;
     QCommandLineOption ffmetadataNoVitcTimecodeOption;
     QCommandLineOption ffmetadataStartOption;
     QCommandLineOption ffmetadataLengthOption;
@@ -122,6 +124,9 @@ struct ExportCommandLineOptions {
         writeTimecodeSrtOption("timecode-srt",
                                QCoreApplication::translate("main", "Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)"),
                                QCoreApplication::translate("main", "file")),
+        timecodeRangesOption("timecode-ranges",
+                             QCoreApplication::translate("main", "The frames --timecode-mov and --timecode-srt cover, in place of --start/--length: 1-based first-last ranges joined in the order given, e.g. 1-250,400-600"),
+                             QCoreApplication::translate("main", "ranges")),
         ffmetadataNoVitcTimecodeOption("ffmetadata-no-vitc-timecode",
                                        QCoreApplication::translate("main", "Disable FFmpeg-style VITC timecode output in FFMETADATA")),
         ffmetadataStartOption("start",
@@ -155,6 +160,7 @@ struct ExportCommandLineOptions {
         parser.addOption(writeTimecodeCsvOption);
         parser.addOption(writeTimecodeMovOption);
         parser.addOption(writeTimecodeSrtOption);
+        parser.addOption(timecodeRangesOption);
         parser.addOption(ffmetadataNoVitcTimecodeOption);
         parser.addOption(ffmetadataStartOption);
         parser.addOption(ffmetadataLengthOption);
@@ -414,6 +420,25 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    // The frames of the timecode track files: the ranges given, else the
+    // --start/--length range, else everything
+    QVector<QPair<qint32, qint32>> timecodeRanges;
+    if (parser.isSet(options.timecodeRangesOption)) {
+        for (const QString &range : parser.value(options.timecodeRangesOption).split(QLatin1Char(','))) {
+            const QStringList ends = range.split(QLatin1Char('-'));
+            const qint32 first = ends.value(0).toInt();
+            const qint32 last = ends.value(1).toInt();
+            if (ends.size() != 2 || first < 1 || last < first) {
+                qCritical().noquote() << QStringLiteral("Invalid --timecode-ranges value: %1").arg(range);
+                return 1;
+            }
+            timecodeRanges.append({first, last});
+        }
+    } else if (startFrame > 0 || lengthFrames > 0) {
+        const qint32 first = qMax(1, startFrame);
+        timecodeRanges.append({first, lengthFrames > 0 ? first + lengthFrames - 1 : std::numeric_limits<qint32>::max()});
+    }
+
     // Write the selected output files
     if (parser.isSet(options.writeVitsCsvOption)) {
         const QString &fileName = parser.value(options.writeVitsCsvOption);
@@ -474,14 +499,14 @@ int main(int argc, char *argv[])
     }
     if (parser.isSet(options.writeTimecodeMovOption)) {
         const QString &fileName = parser.value(options.writeTimecodeMovOption);
-        if (!writeTimecodeMov(metaData, fileName, startFrame, lengthFrames)) {
+        if (!writeTimecodeMov(metaData, fileName, timecodeRanges)) {
             qCritical() << "Failed to write output file:" << fileName;
             return 1;
         }
     }
     if (parser.isSet(options.writeTimecodeSrtOption)) {
         const QString &fileName = parser.value(options.writeTimecodeSrtOption);
-        if (!writeTimecodeSrt(metaData, fileName, startFrame, lengthFrames)) {
+        if (!writeTimecodeSrt(metaData, fileName, timecodeRanges)) {
             qCritical() << "Failed to write output file:" << fileName;
             return 1;
         }

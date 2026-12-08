@@ -10,7 +10,9 @@
 #ifndef TIMECODETRACK_H
 #define TIMECODETRACK_H
 
+#include <QPair>
 #include <QString>
+#include <QVector>
 
 #include "tbcmetadata.h"
 
@@ -24,18 +26,19 @@
     (-map N:d -c:d copy), except for the drop-frame flag of its sample
     description, which tbc-video-export puts back.
 
-    No file is written, and an existing one is removed, when the range has no
+    No file is written, and an existing one is removed, when the frames have no
     timecode.
 
-    @param startFrameOneBased Optional 1-based first frame; < 1 for the start.
-    @param lengthFrames Optional number of frames; < 1 for the rest of the TBC.
+    @param ranges The frames the track covers: first and last frame (1-based,
+    inclusive) of each stretch, joined in the order given, as an export that
+    cuts frames out joins what it keeps. The track breaks where two stretches
+    meet unless the timecode runs on across the join. Empty for the whole TBC.
 
     Returns true on success, false on failure.
 */
 bool writeTimecodeMov(const TbcMetaData &metaData,
                       const QString &fileName,
-                      qint32 startFrameOneBased = -1,
-                      qint32 lengthFrames = -1);
+                      const QVector<QPair<qint32, qint32>> &ranges = {});
 
 /*!
     Write the same track as SubRip text: one cue per frame, shown for exactly
@@ -43,12 +46,11 @@ bool writeTimecodeMov(const TbcMetaData &metaData,
     drop-frame). Matroska has no timecode track type, so this is what carries
     the per-frame timecode in an MKV export.
 
-    No file is written, and an existing one is removed, when the range has no
+    No file is written, and an existing one is removed, when the frames have no
     timecode. The parameters are those of writeTimecodeMov.
 */
 bool writeTimecodeSrt(const TbcMetaData &metaData,
                       const QString &fileName,
-                      qint32 startFrameOneBased = -1,
-                      qint32 lengthFrames = -1);
+                      const QVector<QPair<qint32, qint32>> &ranges = {});
 
 #endif // TIMECODETRACK_H
