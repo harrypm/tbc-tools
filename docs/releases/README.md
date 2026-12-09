@@ -1,5 +1,7 @@
 # Release highlights
 
+Every GitHub release is titled `TBC-Tools vX.Y.Z`. The Release workflow sets the title when it creates the release, and again when it publishes a draft or rebuilds an existing tag (`ci/check_ci_contracts.py` checks this).
+
 The notes of a GitHub release are built by `scripts/release/generate_release_notes.py` when the Release workflow publishes. They are, in order:
 
 1. **Downloads**: a box to pick a package from, one column per platform (Windows, macOS, Linux) and one link per build, with its size. Only the packages the release has are offered.

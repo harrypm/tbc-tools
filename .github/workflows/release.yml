@@ -554,19 +554,22 @@ jobs:
         env:
           NOTES_FILE: ${{ steps.generate-notes.outputs.notes_file }}
         run: |
+          # Every release is titled "TBC-Tools vX.Y.Z"; a rebuild or a draft
+          # being published gets the title too.
+          RELEASE_TITLE="TBC-Tools $RELEASE_TAG"
           if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             IS_DRAFT="$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft --jq '.isDraft')"
             if [ "$IS_DRAFT" = "true" ]; then
               echo "Release $RELEASE_TAG exists as draft; publishing it."
-              gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --draft=false --notes-file "$NOTES_FILE"
+              gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --draft=false --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
             else
-              echo "Release $RELEASE_TAG already exists; refreshing release notes."
-              gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --notes-file "$NOTES_FILE"
+              echo "Release $RELEASE_TAG already exists; refreshing its title and release notes."
+              gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
             fi
           else
             gh release create "$RELEASE_TAG" \
               --repo "${{ github.repository }}" \
-              --title "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
               --notes-file "$NOTES_FILE"
           fi
 

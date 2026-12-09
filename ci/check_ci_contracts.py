@@ -147,6 +147,11 @@ RELEASE_REQUIRED_SNIPPETS = (
     "Refusing to rebuild by default to prevent stale releases.",
     "Release integrity check failed:",
     'gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --latest',
+    # Releases are titled "TBC-Tools vX.Y.Z", also when a rebuild refreshes one
+    'RELEASE_TITLE="TBC-Tools $RELEASE_TAG"',
+    '--draft=false --title "$RELEASE_TITLE"',
+    '--title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"',
+    '--title "$RELEASE_TITLE" \\',
 )
 
 BUNDLE_VERIFY_REQUIRED_SNIPPETS = (
