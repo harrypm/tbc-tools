@@ -308,53 +308,72 @@ def render_full_changelog_link(repo: str, previous_tag: Optional[str], release_t
     return f"**Full Changelog**: https://github.com/{repo}/commits/{release_tag}"
 
 
-# Package file name endings, in the order of the downloads box.
-DOWNLOADS: list[tuple[str, str, str]] = [
-    ("windows_x86_64.zip", "Windows", "x86_64 (Intel / AMD)"),
-    ("windows_arm64.zip", "Windows", "ARM64"),
-    ("macos_universal.dmg", "macOS", "Universal (Apple Silicon and Intel)"),
-    ("macos_arm64.dmg", "macOS", "Apple Silicon"),
-    ("macos_x86_64.dmg", "macOS", "Intel"),
-    ("linux_x86_64.tar.xz", "Linux", "x86_64"),
-    ("linux_arm64.tar.xz", "Linux", "ARM64"),
+# The downloads table: one row per platform, one column per architecture.
+# The minimum system each row names was read from the v3.3.3 packages:
+# - macOS: every binary in both DMGs is built for macOS 14 or later.
+# - Linux x86_64: the AppImage brings its own glibc, except the
+#   tbc-video-export launcher, whose bundled Python needs glibc 2.28.
+# - Linux arm64: that launcher's Python 3.12 and OpenSSL 3 come from
+#   Ubuntu 24.04 and need glibc 2.38.
+# - Windows: Qt 6 runs on Windows 10 and 11.
+DOWNLOAD_PLATFORMS: list[tuple[str, str]] = [
+    ("Windows", "Windows 10/11"),
+    ("macOS", "macOS 14+"),
+    ("Linux", "Linux (Ubuntu 20.04+, arm64: 24.04+)"),
 ]
+DOWNLOAD_ARCHITECTURES: list[str] = [
+    "x86_64 (Intel / AMD)",
+    "arm64 (Apple Silicon / aarch64)",
+    "Universal (Intel + Apple Silicon)",
+]
+# Package file name ending -> (platform, architecture column)
+DOWNLOADS: dict[str, tuple[str, int]] = {
+    "windows_x86_64.zip": ("Windows", 0),
+    "windows_arm64.zip": ("Windows", 1),
+    "macos_x86_64.dmg": ("macOS", 0),
+    "macos_arm64.dmg": ("macOS", 1),
+    "macos_universal.dmg": ("macOS", 2),
+    "linux_x86_64.tar.xz": ("Linux", 0),
+    "linux_arm64.tar.xz": ("Linux", 1),
+}
 
 
 def render_downloads(repo: str, release_tag: str, assets_dir: Optional[str]) -> Optional[str]:
-    """A box to pick a package from: one column per platform, one link per build.
+    """The downloads table: a row per platform, a column per architecture.
 
-    Only files that are in assets_dir are offered, so a platform whose build
-    did not produce a package has no dead link.
+    Each cell links the package by its file name; "-" marks a build the
+    release does not have, so there are no dead links. A column no platform
+    fills is left out.
     """
     if not assets_dir or not os.path.isdir(assets_dir):
         return None
     names = sorted(os.listdir(assets_dir))
-    columns: dict[str, list[str]] = {}
-    for ending, platform, architecture in DOWNLOADS:
+
+    def link(name: str) -> str:
+        return f"[{name}](https://github.com/{repo}/releases/download/{release_tag}/{name})"
+
+    cells: dict[str, list[str]] = {
+        platform: ["-"] * len(DOWNLOAD_ARCHITECTURES) for platform, _ in DOWNLOAD_PLATFORMS
+    }
+    for ending, (platform, column) in DOWNLOADS.items():
         name = f"tbc-tools_{release_tag}_{ending}"
-        if name not in names:
-            continue
-        names.remove(name)
-        size = os.path.getsize(os.path.join(assets_dir, name)) / (1024 * 1024)
-        columns.setdefault(platform, []).append(
-            f"[**{architecture}**](https://github.com/{repo}/releases/download/{release_tag}/{name})"
-            f" · {size:.0f} MB"
-        )
+        if name in names:
+            names.remove(name)
+            cells[platform][column] = link(name)
+    rows = [(label, cells[platform]) for platform, label in DOWNLOAD_PLATFORMS if set(cells[platform]) != {"-"}]
     lines = ["## Downloads", ""]
-    if columns:
+    if rows:
+        used = [c for c in range(len(DOWNLOAD_ARCHITECTURES)) if any(row[c] != "-" for _, row in rows)]
         lines += [
-            "| " + " | ".join(columns) + " |",
-            "| " + " | ".join(":---:" for _ in columns) + " |",
+            "| Platform | " + " | ".join(DOWNLOAD_ARCHITECTURES[c] for c in used) + " |",
+            "|---|" + "---|" * len(used),
         ]
-        for row in range(max(len(cells) for cells in columns.values())):
-            lines.append("| " + " | ".join(cells[row] if row < len(cells) else "" for cells in columns.values()) + " |")
-    # anything the box does not know by name is still a download
-    for name in names:
-        size = os.path.getsize(os.path.join(assets_dir, name)) / (1024 * 1024)
-        lines += ["", f"[{name}](https://github.com/{repo}/releases/download/{release_tag}/{name}) · {size:.0f} MB"]
+        lines += [f"| {label} | " + " | ".join(row[c] for c in used) + " |" for label, row in rows]
+    # anything the table does not know by name is still a download
+    if names:
+        lines += [""] + [f"* {link(name)}" for name in names]
     if len(lines) == 2:
         return None
-    lines += ["", "Every file is also listed under **Assets** at the end of this page."]
     return "\n".join(lines)
 
 

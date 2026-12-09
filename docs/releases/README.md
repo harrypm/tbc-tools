@@ -4,7 +4,7 @@ Every GitHub release is titled `TBC-Tools vX.Y.Z`. The Release workflow sets the
 
 The notes of a GitHub release are built by `scripts/release/generate_release_notes.py` when the Release workflow publishes. They are, in order:
 
-1. **Downloads**: a box to pick a package from, one column per platform (Windows, macOS, Linux) and one link per build, with its size. Only the packages the release has are offered.
+1. **Downloads**: a table with a row per platform (with the oldest system it runs on) and a column per architecture (x86_64, arm64, Universal), as in MISRC GUI's releases. Each cell links the package by its file name; `-` marks a build the release does not have. The oldest supported systems were read from the v3.3.3 packages and are kept in `DOWNLOAD_PLATFORMS` in the generator: update them when a build's base system changes.
 2. **Highlights**: the contents of `docs/releases/<tag>/highlights.md`, when that file exists.
 3. **What's Changed**: every commit since the previous release, grouped by tool.
 
