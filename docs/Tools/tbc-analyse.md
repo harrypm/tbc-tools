@@ -208,14 +208,14 @@ These controls are independent. Disabling decode JSON attachment does not disabl
 
 With `Active Area` framing the output size list offers:
 
-* `D1 720x576` (625-line) / `D1 720x486` (525-line): the Rec.601 raster, exported with `--d1`.
-  * The 53.33 µs of each line that Rec.601 samples as 720 pixels is decoded (946 samples of a PAL capture, 764 of an NTSC one) and resampled to 720. Every column comes from the capture; nothing is padded, and the picture is not stretched.
-  * All 576 or 486 lines are decoded. Nothing is resampled vertically. 525-line output is bottom field first, as D1 is.
+* `D1 720x576` (625-line) / `D1 720x486` (525-line): the D1 raster, exported with `--d1`.
+  * Across: the active area as selected (the export boundary's sides), resampled to 720. Nothing is added at the sides. The active area is about 52 µs of the line where D1's 720 pixels are 53.33 µs, so a PAL picture comes out about 2.6 % wider than strict Rec.601 geometry.
+  * Down: all 576 or 486 lines. Nothing is resampled vertically. 525-line output is bottom field first, as D1 is.
 * `SD 720x480` (525-line): the D1 raster with four lines cropped from the top and two from the bottom.
 * `Native`: the decoder's own active area, unscaled.
 * `BT.601 702` and `Square 768`: the decoder's active area scaled to that width.
 
-If the active lines have been adjusted (reframed), the D1 and SD choices keep the reframed picture and its lines stay where they are in the raster:
+If the active lines have been adjusted (reframed), the D1 and SD choices keep your top and bottom framing: the framed lines stay where they are in the raster:
 
 * Lines left out by the reframe are black.
 * A reframe that starts above the D1 raster moves the raster up to start with it; the field order follows the first line.

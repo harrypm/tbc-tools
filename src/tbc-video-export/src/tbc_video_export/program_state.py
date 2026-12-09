@@ -174,7 +174,7 @@ class ProgramState:
 
     @cached_property
     def d1_raster(self) -> tuple[int, int, int, int, int, int] | None:
-        """Return the Rec.601 raster for --standard/--d1, or None when it is off.
+        """Return the D1 raster for --standard/--d1, or None when it is off.
 
         The result is (first sample, end sample, first frame line, end frame
         line, first picture line, end picture line) in TBC terms, ends
@@ -182,17 +182,16 @@ class ProgramState:
         the part of it that tbc-chroma-decoder decodes. It outputs the rest
         as black lines (--pad_top/--pad_bottom).
 
-        Rec.601 samples a line at 13.5 MHz and keeps 720 samples (53.33 us).
-        The first of them is 132 sample periods after the leading edge of
-        sync in 625-line systems and 122 in 525-line systems. Decoding exactly
-        that stretch of the line and resampling it to 720 gives a D1 line with
-        picture in every column, where resizing the narrower active area
-        (52 us) to 720 would stretch it.
-
-        Where the sync edge sits in a TBC line was measured on ld-decode and
-        vhs-decode captures: sample 0 (+/-1.5) for 625-line systems and
-        sample 2 (+/-2) for 525-line systems. With these a LaserDisc test
-        pattern lands within about a pixel of the nominal D1 position.
+        Across, the raster is the active area as selected (the TBC JSON's
+        activeVideoStart/activeVideoEnd, where tbc-analyse saves a reframe),
+        resized to 720, so nothing is added at the sides. The active area is
+        narrower than the 53.33 us Rec.601 puts in 720 pixels (about 52 us in
+        625-line systems), so the picture is that much wider than D1's
+        geometry (about 2.6 % in PAL). Without an active area in the JSON the
+        Rec.601 stretch of the line is used: 132 sample periods after the
+        sync edge in 625-line systems and 122 in 525-line ones, the sync edge
+        being at TBC sample 0 (625) or 2 (525) as measured on ld-decode and
+        vhs-decode captures.
 
         Vertically D1 is lines 23-310 and 336-623 (576 lines, the TBC default)
         or lines 21-263 and 283-525 (486 lines). The 525-line TBC default
@@ -229,10 +228,14 @@ class ProgramState:
             * (525 if is_525 else 625)
             * video_system.fps_fraction
         )
-        samples_per_pixel = sample_rate / 13_500_000
-        first_sample = round(
-            (2 if is_525 else 0) + (122 if is_525 else 132) * samples_per_pixel
-        )
+        # Across: the selected active area. Without one, the Rec.601 stretch of
+        # the line (from 122/132 sample periods after the sync edge, which sits
+        # at TBC sample 2 in 525-line systems and 0 in 625-line ones).
+        first_sample, end_sample = self.tbc_json.active_video_start, self.tbc_json.active_video_end
+        if first_sample is None or end_sample is None or end_sample <= first_sample:
+            samples_per_pixel = sample_rate / 13_500_000
+            first_sample = round((2 if is_525 else 0) + (122 if is_525 else 132) * samples_per_pixel)
+            end_sample = first_sample + round(720 * samples_per_pixel)
         raster_first, raster_end = (39, 525) if is_525 else (44, 620)
         height = raster_end - raster_first
 
@@ -258,7 +261,7 @@ class ProgramState:
 
         return (
             first_sample,
-            first_sample + round(720 * samples_per_pixel),
+            end_sample,
             frame_first,
             frame_first + height,
             first,

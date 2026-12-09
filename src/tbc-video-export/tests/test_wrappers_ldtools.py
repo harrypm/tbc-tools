@@ -955,9 +955,10 @@ def test_chroma_decoder_omits_range_without_json_values(  # noqa: D103
 @pytest.mark.parametrize(
     ("tbc", "tbc_type", "samples", "lines", "expected_order"),
     [
-        ("pal_composite", TBCType.COMBINED, (173, 1119), (44, 620), "TFF"),
-        ("ntsc_composite", TBCType.COMBINED, (131, 895), (39, 525), "BFF"),
-        ("palm_svideo", TBCType.CHROMA, (131, 894), (39, 525), "BFF"),
+        # across, the active area of the TBC JSON
+        ("pal_composite", TBCType.COMBINED, (185, 1107), (44, 620), "TFF"),
+        ("ntsc_composite", TBCType.COMBINED, (134, 894), (39, 525), "BFF"),
+        ("palm_svideo", TBCType.CHROMA, (134, 893), (39, 525), "BFF"),
     ],
 )
 def test_chroma_decoder_d1_raster(  # noqa: D103
@@ -969,9 +970,9 @@ def test_chroma_decoder_d1_raster(  # noqa: D103
     lines: tuple[int, int],
     expected_order: str,
 ) -> None:
-    # --d1 decodes the 53.33 us line Rec.601 samples as 720 pixels (946 PAL
-    # samples, 764 NTSC) and the D1 lines, with nothing padded around them.
-    # 525-line D1 starts on a second-field line, so it is bottom field first.
+    # --d1 decodes the selected active area across and the D1 lines, with
+    # nothing padded around them. 525-line D1 starts on a second-field line,
+    # so it is bottom field first.
     state = program_state(["--d1", "--output-padding", "8"], f"{get_path(tbc)}.tbc", "out_file")
     cmds = ldtools_chroma_decoder_wrapper(state, tbc_type).command.data
 
@@ -1025,6 +1026,31 @@ def test_chroma_decoder_d1_reframed(  # noqa: D103, PLR0913
     assert state.source_field_order.name == expected_order
 
 
+def test_chroma_decoder_d1_without_json_active_area(  # noqa: D103
+    program_state: Callable[[list[str], str, str | None], ProgramState],
+    ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],
+    tmp_path: Path,
+) -> None:
+    # Without an active area in the JSON, D1 takes the 53.33 us Rec.601
+    # samples as 720 pixels (946 PAL samples).
+    import json
+
+    data = json.loads(Path(f"{get_path('pal_composite')}.tbc.json").read_text())
+    del data["videoParameters"]["activeVideoStart"], data["videoParameters"]["activeVideoEnd"]
+    tbc_json = tmp_path / "no-area.tbc.json"
+    tbc_json.write_text(json.dumps(data))
+
+    state = program_state(
+        ["--d1", "--input-tbc-json", str(tbc_json)],
+        f"{get_path('pal_composite')}.tbc",
+        "out_file",
+    )
+    cmds = ldtools_chroma_decoder_wrapper(state, TBCType.COMBINED).command.data
+
+    assert cmds[cmds.index("--active_video_start") + 1] == "173"
+    assert cmds[cmds.index("--active_video_end") + 1] == "1119"
+
+
 def test_chroma_decoder_d1_reframed_in_json(  # noqa: D103
     program_state: Callable[[list[str], str, str | None], ProgramState],
     ldtools_chroma_decoder_wrapper: Callable[[ProgramState, TBCType], WrapperTBCChromaDecoder],
@@ -1034,7 +1060,9 @@ def test_chroma_decoder_d1_reframed_in_json(  # noqa: D103
     import json
 
     data = json.loads(Path(f"{get_path('pal_composite')}.tbc.json").read_text())
-    data["videoParameters"].update(firstActiveFrameLine=46, lastActiveFrameLine=620)
+    data["videoParameters"].update(
+        firstActiveFrameLine=46, lastActiveFrameLine=620, activeVideoStart=200, activeVideoEnd=1100
+    )
     tbc_json = tmp_path / "reframed.tbc.json"
     tbc_json.write_text(json.dumps(data))
 
@@ -1046,6 +1074,8 @@ def test_chroma_decoder_d1_reframed_in_json(  # noqa: D103
     cmds = ldtools_chroma_decoder_wrapper(state, TBCType.COMBINED).command.data
 
     assert {"--ffrl", "46", "--lfrl", "620", "--pad_top", "2"}.issubset(cmds)
+    assert cmds[cmds.index("--active_video_start") + 1] == "200"
+    assert cmds[cmds.index("--active_video_end") + 1] == "1100"
     assert "--pad_bottom" not in cmds
     assert state.source_field_order.name == "TFF"
 

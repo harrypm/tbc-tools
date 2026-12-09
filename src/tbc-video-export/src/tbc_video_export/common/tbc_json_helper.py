@@ -151,6 +151,16 @@ class TBCJsonHelper:
         return self._get_video_parameter_int("lastActiveFrameLine")
 
     @cached_property
+    def active_video_start(self) -> int | None:
+        """Return activeVideoStart from videoParameters when available."""
+        return self._get_video_parameter_int("activeVideoStart")
+
+    @cached_property
+    def active_video_end(self) -> int | None:
+        """Return activeVideoEnd from videoParameters when available."""
+        return self._get_video_parameter_int("activeVideoEnd")
+
+    @cached_property
     def sample_rate(self) -> float | None:
         """Return the TBC sample rate in Hz from videoParameters when available."""
         try:

@@ -111,9 +111,8 @@ def add_ldtool_opts(parent: argparse.ArgumentParser) -> None:
         default=False,
         help=(
             "Output the Rec.601 (D1) raster.\\n"
-            "  - Decodes the 53.33 us line that Rec.601 samples as 720 pixels "
-            "(946 samples of a PAL TBC, 764 of an NTSC one) and resamples it "
-            "to 720, so every column holds picture.\\n"
+            "  - Across: the active area of the TBC JSON, resampled to 720. "
+            "Nothing is added at the sides.\\n"
             "  - PAL/SECAM/MESECAM: 720x576 with SAR 128/117\\n"
             "  - NTSC/PAL-M: 720x486 with SAR 10/11, bottom field first\\n"
             "  - A reframed active range (--ffrl/--lfrl, or the TBC JSON's) "

@@ -304,6 +304,12 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
     }
     const QString screenshotDir = spec.value(QStringLiteral("screenshots")).toString();
     if (!screenshotDir.isEmpty()) {
+        // "window_size": [width, height] for the pictures (a headless
+        // screen gives a small window)
+        const QJsonArray windowSize = spec.value(QStringLiteral("window_size")).toArray();
+        if (windowSize.size() == 2) {
+            mainWindow->resize(windowSize.at(0).toInt(), windowSize.at(1).toInt());
+        }
         // with the Export tab in front
         for (QTabWidget *tabs : mainWindow->findChildren<QTabWidget *>()) {
             for (int index = 0; index < tabs->count(); ++index) {
@@ -314,6 +320,20 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         }
         QCoreApplication::processEvents();
         mainWindow->grab().save(screenshotDir + QStringLiteral("/window.png"));
+
+        // and the picture, with the export boundary of the chosen output (the
+        // D1 window when a D1 size is chosen)
+        if (auto *viewer = mainWindow->findChild<QWidget *>(QStringLiteral("imageViewerLabel"))) {
+            for (QTabWidget *tabs : mainWindow->findChildren<QTabWidget *>()) {
+                for (int index = 0; index < tabs->count(); ++index) {
+                    if (tabs->widget(index)->isAncestorOf(viewer)) {
+                        tabs->setCurrentIndex(index);
+                    }
+                }
+            }
+            QCoreApplication::processEvents();
+            viewer->grab().save(screenshotDir + QStringLiteral("/viewer.png"));
+        }
     }
     return true;
 }
