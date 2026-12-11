@@ -11,6 +11,7 @@
 #include "picturescan.h"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QMap>
 #include <QThread>
 
@@ -20,22 +21,7 @@ using PictureAnalysis::FrameMeasure;
 using PictureAnalysis::Options;
 using PictureAnalysis::Result;
 using PictureAnalysis::Sample;
-
-namespace {
-
-// Passes of "measure what the analysis asked for": each settles the
-// boundaries of the one before, so few are needed
-constexpr int kMaximumPasses = 8;
-
-QVector<Sample> toSamples(const QMap<qint32, FrameMeasure> &measures)
-{
-    QVector<Sample> samples;
-    samples.reserve(measures.size());
-    for (auto it = measures.constBegin(); it != measures.constEnd(); ++it) samples.append({it.key(), it.value()});
-    return samples;
-}
-
-} // namespace
+using PictureAnalysis::Scope;
 
 PictureScan::PictureScan(QObject *parent) : QObject(parent)
 {
@@ -63,7 +49,8 @@ void PictureScan::setSource(const Source &newSource)
     source = newSource;
     measuredSamples.clear();
     lastResult = Result();
-    resultValid = false;
+    lastWholeResult = Result();
+    wholeResultValid = false;
 }
 
 bool PictureScan::hasSource() const
@@ -81,11 +68,11 @@ qint32 PictureScan::stride() const
     return qBound(1, static_cast<qint32>(source.firstFields.size() / 400), 25);
 }
 
-bool PictureScan::hasResultFor(const Options &options) const
+bool PictureScan::hasWholeResultFor(const Options &options) const
 {
-    return resultValid && lastOptions.minimumShift == options.minimumShift
-           && lastOptions.blackIsContent == options.blackIsContent
-           && lastOptions.minimumRunFrames == options.minimumRunFrames;
+    return wholeResultValid && lastWholeOptions.minimumShift == options.minimumShift
+           && lastWholeOptions.blackIsContent == options.blackIsContent
+           && lastWholeOptions.minimumRunFrames == options.minimumRunFrames;
 }
 
 void PictureScan::cancel()
@@ -93,7 +80,7 @@ void PictureScan::cancel()
     if (thread != nullptr) shared->cancel = true;
 }
 
-void PictureScan::start(const Options &options)
+void PictureScan::start(const Options &options, Scope scope)
 {
     if (thread != nullptr || !hasSource()) return;
 
@@ -104,7 +91,7 @@ void PictureScan::start(const Options &options)
     const QVector<Sample> known = measuredSamples;
     const qint32 scanStride = stride();
 
-    thread = QThread::create([this, state, scanGeneration, scanSource, known, scanStride, options]() {
+    thread = QThread::create([this, state, scanGeneration, scanSource, known, scanStride, options, scope]() {
         const PictureAnalysis::FieldGeometry &geometry = scanSource.geometry;
         const qint32 frames = static_cast<qint32>(scanSource.firstFields.size());
         const qint32 fieldLength = geometry.fieldWidth * geometry.fieldHeight;
@@ -114,56 +101,53 @@ void PictureScan::start(const Options &options)
         Result result;
         bool completed = false;
 
+        // Its own file handle: playback in the window is not disturbed
         SourceVideo video;
         if (video.open(scanSource.filename, fieldLength)) {
-            QVector<qint32> pending;
-            for (qint32 frame = 1; frame <= frames; frame += scanStride) {
-                if (!measures.contains(frame)) pending.append(frame);
-            }
-            if (!measures.contains(frames) && (pending.isEmpty() || pending.last() != frames)) pending.append(frames);
-
-            int done = 0;
-            int total = pending.size();
             QElapsedTimer sinceProgress;
             sinceProgress.start();
-            for (int pass = 0; pass < kMaximumPasses && !state->cancel; ++pass) {
-                for (const qint32 frame : pending) {
-                    if (state->cancel) break;
-                    FrameMeasure measure;
+            completed = PictureAnalysis::scanSource(
+                frames, scanStride, options, scope, &measures, &result,
+                [&](qint32 frame, FrameMeasure *measure) {
+                    // one field of the frame
                     const qint32 fieldNumber = scanSource.firstFields.at(frame - 1);
-                    if (fieldNumber >= 1 && fieldNumber <= video.getNumberOfAvailableFields()) {
-                        const SourceVideo::Data field = video.getVideoField(fieldNumber);
-                        if (field.size() == fieldLength) measure = PictureAnalysis::measureField(field.constData(), geometry);
-                    }
-                    measures.insert(frame, measure);
-                    ++done;
-                    if (sinceProgress.elapsed() >= 100) {
-                        sinceProgress.restart();
-                        QMetaObject::invokeMethod(this, [this, scanGeneration, done, total]() {
-                            if (scanGeneration == generation) emit progress(done, total);
-                        }, Qt::QueuedConnection);
-                    }
-                }
-                if (state->cancel) break;
-
-                result = PictureAnalysis::analyse(toSamples(measures), options);
-                pending.clear();
-                for (const auto &range : result.unresolved) {
-                    for (qint32 frame = range.first; frame <= range.second; ++frame) {
-                        if (frame >= 1 && frame <= frames && !measures.contains(frame)) pending.append(frame);
-                    }
-                }
-                if (pending.isEmpty()) {
-                    completed = true;
-                    break;
-                }
-                total += pending.size();
-            }
+                    if (fieldNumber < 1 || fieldNumber > video.getNumberOfAvailableFields()) return false;
+                    const SourceVideo::Data field = video.getVideoField(fieldNumber);
+                    if (field.size() != fieldLength) return false;
+                    *measure = PictureAnalysis::measureField(field.constData(), geometry);
+                    return true;
+                },
+                [&]() { return state->cancel.load(); },
+                [&](int done, int total) {
+                    // the first and last frame are found without knowing how much is read
+                    if (scope != Scope::Whole || sinceProgress.elapsed() < 100) return;
+                    sinceProgress.restart();
+                    QMetaObject::invokeMethod(this, [this, scanGeneration, done, total]() {
+                        if (scanGeneration == generation) emit progress(done, total);
+                    }, Qt::QueuedConnection);
+                });
             video.close();
         }
 
-        const QVector<Sample> samples = toSamples(measures);
-        QMetaObject::invokeMethod(this, [this, scanGeneration, completed, samples, result, options]() {
+        QVector<Sample> samples;
+        samples.reserve(measures.size());
+        for (auto it = measures.constBegin(); it != measures.constEnd(); ++it) samples.append({it.key(), it.value()});
+        // For looking at what was measured (and tuning): one line per frame
+        const QByteArray dumpPath = qgetenv("TBC_ANALYSE_DETECT_DUMP");
+        if (!dumpPath.isEmpty()) {
+            QFile dump(QString::fromLocal8Bit(dumpPath));
+            if (dump.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                dump.write("frame,class,left,right\n");
+                for (const Sample &sample : samples) {
+                    dump.write(QByteArray::number(sample.frame) + ','
+                               + QByteArray::number(static_cast<int>(sample.measure.frameClass)) + ','
+                               + (sample.measure.hasLeft ? QByteArray::number(sample.measure.left, 'f', 2) : QByteArray()) + ','
+                               + (sample.measure.hasRight ? QByteArray::number(sample.measure.right, 'f', 2) : QByteArray())
+                               + '\n');
+                }
+            }
+        }
+        QMetaObject::invokeMethod(this, [this, scanGeneration, completed, samples, result, options, scope]() {
             if (scanGeneration != generation) return;  // stopped, or another source since
             thread->wait();
             thread->deleteLater();
@@ -172,8 +156,11 @@ void PictureScan::start(const Options &options)
             measuredSamples = samples;
             if (completed) {
                 lastResult = result;
-                lastOptions = options;
-                resultValid = true;
+                if (scope == Scope::Whole) {
+                    lastWholeResult = result;
+                    lastWholeOptions = options;
+                    wholeResultValid = true;
+                }
             }
             emit finished(completed);
         }, Qt::QueuedConnection);

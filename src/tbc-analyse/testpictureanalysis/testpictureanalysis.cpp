@@ -15,6 +15,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <QMap>
 #include <QVector>
 
 #include "pictureanalysis.h"
@@ -124,16 +125,59 @@ FrameMeasure measured(const FieldGeometry &geometry, const Picture &picture)
     return measureField(pictureField(geometry, picture).constData(), geometry);
 }
 
-Sample sample(qint32 frame, FrameClass frameClass, double left = -1, double right = -1)
+// A tape as measureField would see it, frame by frame, and how often it is read
+struct Span {
+    qint32 start;
+    qint32 end;
+    FrameClass frameClass;
+    double left = -1;   // -1: no edge
+    double right = -1;
+};
+
+struct Tape {
+    qint32 frames;
+    QVector<Span> spans;
+    QMap<qint32, FrameMeasure> odd;  // frames that read differently (dropouts)
+    int reads = 0;
+
+    bool measure(qint32 frame, FrameMeasure *out)
+    {
+        ++reads;
+        if (odd.contains(frame)) {
+            *out = odd.value(frame);
+            return true;
+        }
+        for (const Span &span : spans) {
+            if (frame < span.start || frame > span.end) continue;
+            *out = FrameMeasure();
+            out->frameClass = span.frameClass;
+            // the measure wanders by a fraction of a sample, as a real one does
+            const double wander = ((frame * 2654435761u) % 1000) / 1000.0 - 0.5;
+            out->hasLeft = span.left >= 0;
+            out->hasRight = span.right >= 0;
+            out->left = static_cast<float>(span.left + wander * 0.8);
+            out->right = static_cast<float>(span.right - wander * 0.8);
+            return true;
+        }
+        return false;
+    }
+
+    // What the app does: read the frames the answer asks for
+    Result scan(Scope scope, const Options &options, qint32 stride, QMap<qint32, FrameMeasure> *measures = nullptr)
+    {
+        QMap<qint32, FrameMeasure> own;
+        Result result;
+        reads = 0;
+        const bool completed = scanSource(frames, stride, options, scope, measures ? measures : &own, &result,
+                                          [this](qint32 frame, FrameMeasure *out) { return measure(frame, out); });
+        assert(completed);
+        return result;
+    }
+};
+
+Span picture(qint32 start, qint32 end, double left = 185, double right = 1107)
 {
-    Sample entry;
-    entry.frame = frame;
-    entry.measure.frameClass = frameClass;
-    entry.measure.hasLeft = left >= 0;
-    entry.measure.hasRight = right >= 0;
-    entry.measure.left = static_cast<float>(left);
-    entry.measure.right = static_cast<float>(right);
-    return entry;
+    return {start, end, FrameClass::Picture, left, right};
 }
 
 } // namespace
@@ -221,168 +265,196 @@ void testMeasureClasses()
     assert(!FieldGeometry().isValid());
 }
 
-void testAnalyseContentRange()
+void testScanContentRange()
 {
-    cerr << "Testing analyse: first and last frame of picture\n";
-    // One measure a second: static, black, picture, black, static
-    QVector<Sample> samples = {
-        sample(1, FrameClass::Noise),          sample(26, FrameClass::Noise),
-        sample(51, FrameClass::Black),         sample(76, FrameClass::Picture, 185, 1107),
-        sample(101, FrameClass::Picture, 185, 1107), sample(126, FrameClass::Picture, 185, 1107),
-        sample(151, FrameClass::Black),        sample(176, FrameClass::Noise),
-    };
+    cerr << "Testing scanSource: first and last frame of the content\n";
+    // static, black, picture, black, static
+    Tape tape;
+    tape.frames = 100000;
+    tape.spans = {{1, 4000, FrameClass::Noise}, {4001, 4100, FrameClass::Black}, picture(4101, 90000),
+                  {90001, 90050, FrameClass::Black}, {90051, 100000, FrameClass::Noise}};
     Options options;
-    Result result = analyse(samples, options);
-    assert(result.firstFrame == 76 && result.lastFrame == 126);
-    assert(result.runs.size() == 1 && result.runs.at(0).start == 76 && result.runs.at(0).end == 126);
-    // The frames between the measures on each side decide the exact frame
-    assert(result.unresolved.size() == 2);
-    assert(result.unresolved.at(0) == qMakePair(52, 75));
-    assert(result.unresolved.at(1) == qMakePair(127, 150));
 
-    // Black counted as content: from the first frame that is not static
+    // Whole: the exact frames
+    Result result = tape.scan(Scope::Whole, options, 25);
+    assert(result.firstFrame == 4101 && result.lastFrame == 90000);
+    assert(result.isFinal() && result.runs.size() == 1);
+    assert(result.runs.at(0).start == 4101 && result.runs.at(0).end == 90000);
+
+    // From the ends: the same frames, from a few hundred reads
+    result = tape.scan(Scope::FirstFrame, options, 25);
+    assert(result.firstFrame == 4101);
+    assert(tape.reads < 220);
+    result = tape.scan(Scope::LastFrame, options, 25);
+    assert(result.lastFrame == 90000);
+    assert(tape.reads < 420);
+
+    // A tape that starts and ends with picture: a handful of reads
+    Tape plain;
+    plain.frames = 100000;
+    plain.spans = {picture(1, 100000)};
+    result = plain.scan(Scope::FirstFrame, options, 25);
+    assert(result.firstFrame == 1 && plain.reads <= 3);
+    result = plain.scan(Scope::LastFrame, options, 25);
+    assert(result.lastFrame == 100000 && plain.reads <= 3);
+
+    // The measures of a scan are kept: the other end then reads only its own
+    QMap<qint32, FrameMeasure> kept;
+    tape.scan(Scope::FirstFrame, options, 25, &kept);
+    tape.scan(Scope::Whole, options, 25, &kept);
+    const int wholeReads = tape.reads;
+    assert(wholeReads < 100000 / 25 + 40);
+    tape.scan(Scope::LastFrame, options, 25, &kept);
+    assert(tape.reads == 0);
+
+    // Black as content moves the ends out to it
     options.blackIsContent = true;
-    result = analyse(samples, options);
-    assert(result.firstFrame == 51 && result.lastFrame == 151);
-    assert(result.unresolved.at(0) == qMakePair(27, 50));
-
-    // With those frames measured the picture starts at 60 and ends at 140;
-    // a single frame of picture in the static before it is not the start
+    result = tape.scan(Scope::Whole, options, 25);
+    assert(result.firstFrame == 4001 && result.lastFrame == 90050);
     options.blackIsContent = false;
-    QVector<Sample> dense;
-    for (const Sample &entry : samples) {
-        dense.append(entry);
-        if (entry.frame == 51) {
-            for (qint32 frame = 52; frame <= 75; ++frame) {
-                dense.append(frame >= 60 || frame == 55 ? sample(frame, FrameClass::Picture, 185, 1107)
-                                                        : sample(frame, FrameClass::Black));
-            }
-        }
-        if (entry.frame == 126) {
-            for (qint32 frame = 127; frame <= 150; ++frame) {
-                dense.append(frame <= 140 ? sample(frame, FrameClass::Picture, 185, 1107)
-                                          : sample(frame, FrameClass::Black));
-            }
-        }
-    }
-    result = analyse(dense, options);
-    assert(result.firstFrame == 60 && result.lastFrame == 140);
-    assert(result.unresolved.isEmpty());
 
-    // Nothing but static: no content
-    result = analyse({sample(1, FrameClass::Noise), sample(26, FrameClass::Noise)}, options);
-    assert(result.firstFrame == 0 && result.runs.isEmpty());
-    assert(analyse({}, options).firstFrame == 0);
+    // A single frame of picture in the static is not the start
+    Tape lone;
+    lone.frames = 200;
+    lone.spans = {{1, 59, FrameClass::Noise}, picture(60, 60), {61, 99, FrameClass::Noise}, picture(100, 200)};
+    assert(lone.scan(Scope::Whole, options, 1).firstFrame == 100);
+    assert(lone.scan(Scope::FirstFrame, options, 1).firstFrame == 100);
+
+    // Nothing but static: no content, and no crash
+    Tape empty;
+    empty.frames = 300;
+    empty.spans = {{1, 300, FrameClass::Noise}};
+    assert(empty.scan(Scope::Whole, options, 25).firstFrame == 0);
+    assert(empty.scan(Scope::FirstFrame, options, 25).firstFrame == 0);
+    assert(empty.scan(Scope::LastFrame, options, 25).lastFrame == 0);
 }
 
-void testAnalyseShifts()
+void testScanShifts()
 {
-    cerr << "Testing analyse: a segment for each picture position\n";
+    cerr << "Testing scanSource: a run for each position of the picture\n";
     Options options;
 
-    // Three recordings: the second sits 10 samples right, the third back
-    QVector<Sample> samples;
-    for (qint32 frame = 1; frame <= 251; frame += 25) samples.append(sample(frame, FrameClass::Picture, 185, 1107));
-    for (qint32 frame = 276; frame <= 501; frame += 25) samples.append(sample(frame, FrameClass::Picture, 195, 1117));
-    for (qint32 frame = 526; frame <= 751; frame += 25) samples.append(sample(frame, FrameClass::Picture, 185.4, 1106.8));
-    Result result = analyse(samples, options);
-    assert(result.runs.size() == 3);
-    assert(result.runs.at(0).start == 1 && result.runs.at(0).end == 275);
-    assert(result.runs.at(1).start == 276 && result.runs.at(1).end == 525);
-    assert(result.runs.at(2).start == 526 && result.runs.at(2).end == 751);
-    assert(std::abs(result.runs.at(1).position - 10.0) < 0.01);
-    assert(std::abs(result.runs.at(2).position) < 0.5);
-    // Each run reports the edges it was found by
-    assert(result.runs.at(1).hasEdges);
-    assert(std::abs(result.runs.at(1).left - 195.0) < 0.01 && std::abs(result.runs.at(1).right - 1117.0) < 0.01);
-    // The frames between the measures either side of each change
-    assert(result.unresolved.size() == 2);
-    assert(result.unresolved.at(0) == qMakePair(252, 275));
-    assert(result.unresolved.at(1) == qMakePair(502, 525));
+    // Three recordings: the second sits 10 samples to the right, the third
+    // back where the first was, with black between them
+    Tape tape;
+    tape.frames = 3000;
+    tape.spans = {{1, 100, FrameClass::Noise}, picture(101, 1000), {1001, 1008, FrameClass::Black},
+                  picture(1009, 2000, 195, 1117), picture(2001, 2900, 185.4, 1106.8), {2901, 3000, FrameClass::Noise}};
+    Result result = tape.scan(Scope::Whole, options, 25);
+    assert(result.isFinal() && result.runs.size() == 3);
+    assert(result.firstFrame == 101 && result.lastFrame == 2900);
+    // each run ends on the last frame of its picture, and the next starts after it
+    assert(result.runs.at(0).start == 101 && result.runs.at(0).end == 1000);
+    assert(result.runs.at(1).start == 1001 && result.runs.at(1).end == 2000);
+    assert(result.runs.at(2).start == 2001 && result.runs.at(2).end == 2900);
+    assert(std::abs(result.runs.at(1).position - 10.0) < 0.6);
+    assert(std::abs(result.runs.at(2).position) < 0.01);  // the same position is the same number
+    assert(tape.reads < 3000 / 25 + 80);
 
-    // With them measured, the change is on its frame (260); black frames
-    // before the new picture go with it
-    QVector<Sample> dense;
-    for (const Sample &entry : samples) {
-        dense.append(entry);
-        if (entry.frame == 251) {
-            for (qint32 frame = 252; frame <= 275; ++frame) {
-                if (frame < 258) dense.append(sample(frame, FrameClass::Picture, 185, 1107));
-                else if (frame < 260) dense.append(sample(frame, FrameClass::Black));
-                else dense.append(sample(frame, FrameClass::Picture, 195, 1117));
-            }
-        }
-        if (entry.frame == 501) {
-            for (qint32 frame = 502; frame <= 525; ++frame) {
-                dense.append(frame < 510 ? sample(frame, FrameClass::Picture, 195, 1117)
-                                         : sample(frame, FrameClass::Picture, 185.4, 1106.8));
-            }
-        }
-    }
-    result = analyse(dense, options);
-    assert(result.unresolved.isEmpty());
-    assert(result.runs.size() == 3);
-    assert(result.runs.at(0).end == 257 && result.runs.at(1).start == 258);
-    assert(result.runs.at(1).end == 509 && result.runs.at(2).start == 510);
-}
-
-void testAnalyseNotShifts()
-{
-    cerr << "Testing analyse: what is not a move of the picture\n";
-    Options options;
-
-    // Dark content at one edge or both, a narrower picture in the same
-    // place, colour bars ending in black: one run
-    QVector<Sample> samples;
+    // The picture flips between two positions 4 samples apart for stretches
+    // of 30 to 500 frames, as a capture with a time base that toggles does:
+    // every flip is a run. Between them there are dropouts.
+    Tape flips;
+    flips.frames = 6000;
     qint32 frame = 1;
-    for (int index = 0; index < 6; ++index, frame += 25) samples.append(sample(frame, FrameClass::Picture, 185, 989));
-    for (int index = 0; index < 6; ++index, frame += 25) samples.append(sample(frame, FrameClass::Picture, 185, 1107));
-    for (int index = 0; index < 6; ++index, frame += 25) samples.append(sample(frame, FrameClass::Picture, 420, 1107));
-    for (int index = 0; index < 6; ++index, frame += 25) samples.append(sample(frame, FrameClass::Picture, 300, 900));
-    for (int index = 0; index < 6; ++index, frame += 25) samples.append(sample(frame, FrameClass::Picture, 195, 1097));
-    for (int index = 0; index < 6; ++index, frame += 25) samples.append(sample(frame, FrameClass::Black));
-    for (int index = 0; index < 6; ++index, frame += 25) samples.append(sample(frame, FrameClass::Picture, 185, 1107));
-    Result result = analyse(samples, options);
-    assert(result.runs.size() == 1);
-    assert(result.runs.at(0).start == 1 && result.runs.at(0).end == frame - 25);
-    assert(result.unresolved.isEmpty());
-
-    // One wild frame is left out
-    samples.clear();
-    for (frame = 1; frame <= 501; frame += 25) {
-        samples.append(frame == 251 ? sample(frame, FrameClass::Picture, 150, 1107)
-                                    : sample(frame, FrameClass::Picture, 185, 1107));
+    const qint32 lengths[] = {200, 30, 500, 45, 80, 300, 31, 120, 60, 700, 90, 33};
+    int index = 0;
+    QVector<qint32> starts;
+    while (frame <= flips.frames) {
+        const qint32 length = lengths[index % 12];
+        const bool shifted = index % 2 == 1;
+        flips.spans.append(picture(frame, std::min(frame + length - 1, flips.frames), shifted ? 191.2 : 187.1,
+                                   shifted ? 1106.4 : 1102.0));
+        starts.append(frame);
+        frame += length;
+        ++index;
     }
-    result = analyse(samples, options);
-    assert(result.runs.size() == 1);
+    for (const qint32 odd : {777, 2222, 2223, 4001, 5555}) {
+        FrameMeasure wild;
+        wild.frameClass = FrameClass::Picture;
+        wild.hasLeft = wild.hasRight = true;
+        wild.left = 140;
+        wild.right = 1190;
+        flips.odd.insert(odd, wild);
+    }
+    result = flips.scan(Scope::Whole, options, 25);
+    assert(result.isFinal());
+    assert(result.runs.size() == starts.size());
+    for (int run = 0; run < result.runs.size(); ++run) {
+        assert(result.runs.at(run).start == (run == 0 ? 1 : starts.at(run)));
+        assert(std::abs(result.runs.at(run).position - (run % 2 == 1 ? 4.2 : 0.0)) < 0.6);
+    }
+    assert(flips.reads < flips.frames / 25 + 40 * starts.size());
+}
 
-    // A move smaller than the minimum is not followed
-    samples.clear();
-    for (frame = 1; frame <= 251; frame += 25) samples.append(sample(frame, FrameClass::Picture, 185, 1107));
-    for (; frame <= 501; frame += 25) samples.append(sample(frame, FrameClass::Picture, 188, 1110));
-    assert(analyse(samples, options).runs.size() == 1);
+void testScanNotShifts()
+{
+    cerr << "Testing scanSource: what is not a move of the picture\n";
+    Options options;
+
+    // Dark content at one edge or both, a narrower picture in the same place:
+    // one run
+    Tape tape;
+    tape.frames = 2000;
+    tape.spans = {picture(1, 300, 185, 989), picture(301, 600), picture(601, 900, 420, 1107),
+                  picture(901, 1200, 300, 900), picture(1201, 1500, 195, 1097), {1501, 1700, FrameClass::Black},
+                  picture(1701, 2000)};
+    Result result = tape.scan(Scope::Whole, options, 25);
+    assert(result.isFinal() && result.runs.size() == 1);
+    assert(result.runs.at(0).start == 1 && result.runs.at(0).end == 2000);
+
+    // Dropouts and static in the middle of the picture: not positions
+    Tape glitches;
+    glitches.frames = 3000;
+    glitches.spans = {picture(1, 3000)};
+    for (qint32 frame = 400; frame < 405; ++frame) {  // a short burst: its edges are 30 samples off
+        FrameMeasure burst;
+        burst.frameClass = FrameClass::Picture;
+        burst.hasLeft = burst.hasRight = true;
+        burst.left = 215;
+        burst.right = 1137;
+        glitches.odd.insert(frame, burst);
+    }
+    for (qint32 frame = 900; frame < 960; ++frame) {  // a stretch of static: no edges
+        FrameMeasure noise;
+        noise.frameClass = FrameClass::Noise;
+        glitches.odd.insert(frame, noise);
+    }
+    for (qint32 frame : {1500, 1525, 2000, 2501}) {  // lone frames with only one edge moved
+        FrameMeasure odd;
+        odd.frameClass = FrameClass::Picture;
+        odd.hasLeft = odd.hasRight = true;
+        odd.left = 185;
+        odd.right = 1010;
+        glitches.odd.insert(frame, odd);
+    }
+    result = glitches.scan(Scope::Whole, options, 25);
+    assert(result.isFinal() && result.runs.size() == 1);
+    assert(result.runs.at(0).start == 1 && result.runs.at(0).end == 3000);
+
+    // A move smaller than the minimum is not followed; with a lower minimum it is
+    Tape small;
+    small.frames = 1000;
+    small.spans = {picture(1, 500), picture(501, 1000, 186.5, 1108.5)};
+    assert(small.scan(Scope::Whole, options, 25).runs.size() == 1);
+    options.minimumShift = 1.0;
+    result = small.scan(Scope::Whole, options, 25);
+    assert(result.runs.size() == 2 && result.runs.at(1).start == 501);
+    assert(std::abs(result.runs.at(1).position - 1.5) < 0.6);
     options.minimumShift = 2.0;
-    result = analyse(samples, options);
-    assert(result.runs.size() == 2 && std::abs(result.runs.at(1).position - 3.0) < 0.01);
-    options.minimumShift = 4.0;
-
-    // A position held for a few frames only is not a segment
-    samples.clear();
-    for (frame = 1; frame <= 60; ++frame) {
-        samples.append(frame >= 30 && frame < 36 ? sample(frame, FrameClass::Picture, 200, 1122)
-                                                 : sample(frame, FrameClass::Picture, 185, 1107));
-    }
-    result = analyse(samples, options);
-    assert(result.runs.size() == 1 && result.runs.at(0).start == 1 && result.runs.at(0).end == 60);
 
     // The new recording starts dark at the edge that moved out: the move is
-    // found, and it is the smaller of the two edge changes
-    samples.clear();
-    for (frame = 1; frame <= 251; frame += 25) samples.append(sample(frame, FrameClass::Picture, 185, 1107));
-    for (; frame <= 501; frame += 25) samples.append(sample(frame, FrameClass::Picture, 240, 1117));
-    result = analyse(samples, options);
-    assert(result.runs.size() == 2);
-    assert(std::abs(result.runs.at(1).position - 10.0) < 0.01);
+    // found from the other edge only if both agree, so it is not a shift
+    Tape dark;
+    dark.frames = 1000;
+    dark.spans = {picture(1, 500), picture(501, 1000, 240, 1117)};
+    assert(dark.scan(Scope::Whole, options, 25).runs.size() == 1);
+
+    // A slow drift is followed, not cut
+    Tape drift;
+    drift.frames = 4000;
+    for (qint32 frame = 1; frame <= 4000; frame += 100) drift.spans.append(picture(frame, frame + 99, 185 + frame / 700.0, 1107 + frame / 700.0));
+    assert(drift.scan(Scope::Whole, options, 25).runs.size() == 1);
 }
 
 int main()
@@ -390,9 +462,9 @@ int main()
     testMeasureEdges();
     testMeasureDarkEdgeAndDropout();
     testMeasureClasses();
-    testAnalyseContentRange();
-    testAnalyseShifts();
-    testAnalyseNotShifts();
+    testScanContentRange();
+    testScanShifts();
+    testScanNotShifts();
     cerr << "All picture analysis tests passed\n";
     return 0;
 }

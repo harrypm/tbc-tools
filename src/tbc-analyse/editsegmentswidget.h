@@ -126,6 +126,8 @@ private:
     enum class ScanAction { None, AutoSegment, FirstFrame, LastFrame };
     PictureScan *scan = nullptr;
     ScanAction pendingAction = ScanAction::None;
+    // What the detections found so far, as marked on the timeline
+    PictureAnalysis::Result detectedMarks;
     QPushButton *autoSegmentButton = nullptr;
     QPushButton *firstFrameButton = nullptr;
     QPushButton *lastFrameButton = nullptr;
@@ -146,8 +148,8 @@ private:
     void goToBoundary(bool forward);
     PictureAnalysis::Options scanOptions() const;
     void runScanAction(ScanAction action);
-    void applyScanAction(ScanAction action);
-    void applyAutoSegment();
+    void applyScanAction(ScanAction action, const PictureAnalysis::Result &result);
+    void applyAutoSegment(const PictureAnalysis::Result &result);
 };
 
 #endif // EDITSEGMENTSWIDGET_H
