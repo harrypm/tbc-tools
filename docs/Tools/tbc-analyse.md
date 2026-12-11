@@ -197,6 +197,38 @@ The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit ta
 * With `Include FFmpeg metadata + CC`, a joined MOV or MKV carries the timecode of the frames kept: a cut is a break in the timecode track at that frame. Other containers have the start timecode of the first segment only, which is wrong after the first cut.
 * Segments are saved in the metadata (`UserSegmentsJson`) and recorded in MKV exports (`tbc_segments` tag and the attached metadata JSON). `tbc-video-export --ignore-segments` exports the plain range instead.
 
+### Detection: Auto segment, Find first frame, Find last frame
+
+The second row of buttons works from the picture itself. The first use reads the source (a progress bar shows, **Cancel** stops it); what it measured is kept until another source is loaded, so the next button answers at once.
+
+* **Find first frame** and **Find last frame** move to the first and last frame of the content. **Content** says what counts: `Picture` leaves out the black and the static at the ends, `Picture and black` leaves out only the static.
+* **Auto segment** makes the segments: from the first frame of the content to the last, with a new segment each time the picture moves left or right on the line (a recording from another machine or source), offset in X to follow it. The frame you are on keeps the active area it shows, and the other segments are moved to match; if that frame is outside the content, the longest segment keeps the global area. Existing segments are replaced after a question. A source whose picture fills it and never moves gets no segments.
+* **Minimum shift** is how far both edges of the picture must move, the same way, for a new segment (4 samples by default).
+
+What it looks at, and what it cannot see:
+
+* A frame is static when its lines do not resemble their neighbours, black when nothing in it rises above black, and picture otherwise. A single frame of picture inside static is not taken as the start.
+* The edges are where the picture rises out of the blanking on each side. Dark content at an edge hides it, so a move is only taken when both edges go the same way: a dark scene, a pillarboxed film or colour bars ending in black do not make a segment. For the same reason a recording that starts dark at its edges gets its segment from the first frame that shows the move, which can be later than the cut.
+* PAL black is at blanking level, so black frames have no edges; NTSC black stands on its setup and does.
+* A picture that is narrower on one side only, in the same place, is not moved.
+* A position held for less than 12 frames is ignored. On a long source one frame a second is read first and every frame around each change after it, so a recording shorter than about two seconds can be missed.
+* Only the left and right position is followed, not a vertical one.
+
+### Checking and adjusting the segments
+
+The timeline carries what is needed to check the result by eye:
+
+* Each block shows its number and, where it has room, its offsets (`2  X+12`).
+* The lane above the blocks holds the detection marks: a bracket at the first and at the last frame of the content, and a yellow triangle at each frame where the picture was found to move. They stay where the detection put them when a segment is changed afterwards, so the two can be compared.
+* The strip along the bottom shows what the measured frames hold: grey is picture, black is black, orange is static.
+* Hovering gives the frame, its segment (range, length, offsets), what the frame holds and, on a mark, what was detected there (how far the picture moved, and its edges before and after).
+
+To adjust:
+
+* **< Boundary** and **Boundary >** jump to the segment start or end before and after the current frame: the last frame of one segment, then the first of the next.
+* **Start** and **End** change the segment under the current frame. A segment that touches its neighbour keeps touching it (the boundary between them moves, no frame is dropped or doubled), and a segment cannot run into the next one.
+* **X offset** and **Y offset** set how far the active area is moved for that segment, the same values as dragging the area sets. Y is even.
+
 ## Export tab and unsaved metadata changes
 
 When exporting from inside tbc-analyse, the current in-memory settings are used even if you have not run Save Metadata.

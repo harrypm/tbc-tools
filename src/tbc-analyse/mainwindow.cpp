@@ -8892,6 +8892,30 @@ void MainWindow::on_finishedLoading(bool success)
         if (editSegmentsWidget) {
             editSegmentsWidget->setSource(tbcSource.getNumberOfFrames(),
                                           tbcSource.getVideoParameters().userSegmentsJson);
+            // What the Edit tab's detection reads: the luma (or composite)
+            // file, one field of a frame. A chroma-only source has no picture
+            // to find the edges of.
+            if (tbcSource.getSourceMode() != TbcSource::CHROMA_SOURCE) {
+                const TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
+                PictureScan::Source scanSource;
+                scanSource.filename = tbcSource.getCurrentSourceFilename();
+                scanSource.geometry.fieldWidth = videoParameters.fieldWidth;
+                scanSource.geometry.fieldHeight = videoParameters.fieldHeight;
+                scanSource.geometry.colourBurstEnd = videoParameters.colourBurstEnd;
+                scanSource.geometry.activeVideoStart = videoParameters.activeVideoStart;
+                scanSource.geometry.activeVideoEnd = videoParameters.activeVideoEnd;
+                scanSource.geometry.firstActiveFieldLine = videoParameters.firstActiveFieldLine;
+                scanSource.geometry.lastActiveFieldLine = videoParameters.lastActiveFieldLine;
+                scanSource.geometry.black16bIre = videoParameters.black16bIre;
+                scanSource.geometry.white16bIre = videoParameters.white16bIre;
+                scanSource.geometry.blanking16bIre = videoParameters.blanking16bIre;
+                const qint32 frames = tbcSource.getNumberOfFrames();
+                scanSource.firstFields.reserve(frames);
+                for (qint32 frame = 1; frame <= frames; ++frame) {
+                    scanSource.firstFields.append(tbcSource.getFrameFirstFieldNumber(frame));
+                }
+                editSegmentsWidget->setScanSource(scanSource);
+            }
         }
 
         // Set the main window title
