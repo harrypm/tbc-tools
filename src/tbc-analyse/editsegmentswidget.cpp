@@ -225,7 +225,7 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
 
     // Detection marks, in the lane above the bar: they stay where the
     // detection put them, so an adjusted segment can be compared with it
-    if (detected.firstFrame > 0) {
+    if (detected.firstFrame > 0 || detected.lastFrame > 0) {
         painter.setRenderHint(QPainter::Antialiasing, true);
         const int top = rect().top() + 1;
         const int bottom = bar.top() - 1;
@@ -240,12 +240,16 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
         // The content: a bracket at its first and at its last frame
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(QColor(240, 240, 240), 2));
-        const int first = xAtFrame(detected.firstFrame);
-        const int last = xAtFrame(detected.lastFrame);
-        painter.drawLine(first, top, first, bottom);
-        painter.drawLine(first, top, first + 5, top);
-        painter.drawLine(last, top, last, bottom);
-        painter.drawLine(last, top, last - 5, top);
+        if (detected.firstFrame > 0) {
+            const int first = xAtFrame(detected.firstFrame);
+            painter.drawLine(first, top, first, bottom);
+            painter.drawLine(first, top, first + 5, top);
+        }
+        if (detected.lastFrame > 0) {
+            const int last = xAtFrame(detected.lastFrame);
+            painter.drawLine(last, top, last, bottom);
+            painter.drawLine(last, top, last - 5, top);
+        }
         painter.setRenderHint(QPainter::Antialiasing, false);
     }
 
@@ -375,9 +379,10 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     minimumShiftSpin->setObjectName(QStringLiteral("detectMinimumShiftSpinBox"));
     minimumShiftSpin->setRange(1.0, 100.0);
     minimumShiftSpin->setDecimals(0);
-    minimumShiftSpin->setValue(4.0);
+    minimumShiftSpin->setValue(2.0);
     minimumShiftSpin->setSuffix(tr(" samples"));
-    minimumShiftSpin->setToolTip(tr("How far both edges of the picture must move, the same way, for a new segment"));
+    minimumShiftSpin->setToolTip(tr("How far both edges of the picture must move, the same way, for a new segment.\n"
+                                    "A move that lasts under 12 frames is taken for a dropout and ignored."));
     detection->addWidget(minimumShiftSpin);
     detection->addSpacing(16);
 
@@ -407,12 +412,21 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
         scanProgress->hide();
         cancelScanButton->hide();
         timeline->setMeasures(scan->samples());
-        if (completed) timeline->setDetected(scan->result());
         const ScanAction action = pendingAction;
         pendingAction = ScanAction::None;
         refresh();
         if (completed) {
-            applyScanAction(action);
+            // each detection marks what it found, and leaves the other marks as they were
+            const PictureAnalysis::Result &found = scan->result();
+            if (action == ScanAction::AutoSegment) {
+                detectedMarks = found;
+            } else if (action == ScanAction::FirstFrame) {
+                detectedMarks.firstFrame = found.firstFrame;
+            } else if (action == ScanAction::LastFrame) {
+                detectedMarks.lastFrame = found.lastFrame;
+            }
+            timeline->setDetected(detectedMarks);
+            applyScanAction(action, found);
         } else {
             scanLabel->setText(tr("Detection stopped"));
         }
@@ -495,7 +509,8 @@ void EditSegmentsWidget::setSource(qint32 _frameCount, const QString &segmentsJs
     scan->setSource(PictureScan::Source());
     pendingAction = ScanAction::None;
     timeline->setMeasures({});
-    timeline->setDetected(PictureAnalysis::Result());
+    detectedMarks = PictureAnalysis::Result();
+    timeline->setDetected(detectedMarks);
     scanProgress->hide();
     cancelScanButton->hide();
     scanLabel->clear();
@@ -532,30 +547,40 @@ void EditSegmentsWidget::runScanAction(ScanAction action)
 {
     if (!scan->hasSource() || scan->isRunning()) return;
     const PictureAnalysis::Options options = scanOptions();
-    if (scan->hasResultFor(options)) {
-        applyScanAction(action);
+    // A whole-source scan already answers all three; the first and last
+    // frame are otherwise found from the ends of the source, without it
+    if (scan->hasWholeResultFor(options)) {
+        if (action == ScanAction::FirstFrame) detectedMarks.firstFrame = scan->wholeResult().firstFrame;
+        if (action == ScanAction::LastFrame) detectedMarks.lastFrame = scan->wholeResult().lastFrame;
+        if (action == ScanAction::AutoSegment) detectedMarks = scan->wholeResult();
+        timeline->setDetected(detectedMarks);
+        applyScanAction(action, scan->wholeResult());
         return;
     }
     pendingAction = action;
     scanProgress->setRange(0, 0);
     scanProgress->show();
     cancelScanButton->show();
-    scanLabel->setText(tr("Reading the picture..."));
-    scan->start(options);
+    scanLabel->setText(action == ScanAction::AutoSegment ? tr("Reading the picture...")
+                       : action == ScanAction::FirstFrame ? tr("Looking from the start...")
+                                                          : tr("Looking from the end..."));
+    scan->start(options, action == ScanAction::AutoSegment ? PictureAnalysis::Scope::Whole
+                         : action == ScanAction::FirstFrame ? PictureAnalysis::Scope::FirstFrame
+                                                            : PictureAnalysis::Scope::LastFrame);
     refresh();
 }
 
-void EditSegmentsWidget::applyScanAction(ScanAction action)
+void EditSegmentsWidget::applyScanAction(ScanAction action, const PictureAnalysis::Result &result)
 {
-    const PictureAnalysis::Result &result = scan->result();
     const QString content = contentCombo->currentIndex() == 1 ? tr("picture or black") : tr("picture");
-    if (result.firstFrame <= 0) {
+    // the end the action looks for is 0 when there is none
+    if ((action == ScanAction::LastFrame ? result.lastFrame : result.firstFrame) <= 0) {
         scanLabel->setText(tr("No %1 found").arg(content));
         return;
     }
     switch (action) {
     case ScanAction::AutoSegment:
-        applyAutoSegment();
+        applyAutoSegment(result);
         break;
     case ScanAction::FirstFrame:
         scanLabel->setText(tr("First frame of %1: %2").arg(content).arg(result.firstFrame));
@@ -570,10 +595,8 @@ void EditSegmentsWidget::applyScanAction(ScanAction action)
     }
 }
 
-void EditSegmentsWidget::applyAutoSegment()
+void EditSegmentsWidget::applyAutoSegment(const PictureAnalysis::Result &result)
 {
-    const PictureAnalysis::Result &result = scan->result();
-
     // The frame under the playhead keeps the active area it shows, and the
     // other runs are offset against its run. Outside the content, the longest
     // run keeps the global area.

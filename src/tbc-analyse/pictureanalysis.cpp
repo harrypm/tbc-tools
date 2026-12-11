@@ -50,106 +50,38 @@ constexpr double kBlackMeanIre = 5.0;
 constexpr double kBlackBrightIre = 15.0;
 constexpr double kBlackBrightFraction = 0.005;
 
-// Another sample among this many following must show the same move
-constexpr int kConfirmSamples = 8;
+// How a frame's edges stand to those of a run
+enum class Relation { Same, Shifted, Other };
 
-// The outermost edges seen in a run. One wild measure must not set them, so
-// each is the second most extreme value once there are two.
-struct Envelope {
-    double lefts[2] = {0, 0};   // the two smallest, ascending
-    double rights[2] = {0, 0};  // the two largest, descending
-    int leftCount = 0;
-    int rightCount = 0;
-
-    void addLeft(double value)
-    {
-        if (leftCount == 0) {
-            lefts[0] = value;
-        } else if (leftCount == 1) {
-            lefts[1] = std::max(lefts[0], value);
-            lefts[0] = std::min(lefts[0], value);
-        } else if (value < lefts[0]) {
-            lefts[1] = lefts[0];
-            lefts[0] = value;
-        } else if (value < lefts[1]) {
-            lefts[1] = value;
-        }
-        leftCount = std::min(leftCount + 1, 2);
-    }
-
-    void addRight(double value)
-    {
-        if (rightCount == 0) {
-            rights[0] = value;
-        } else if (rightCount == 1) {
-            rights[1] = std::min(rights[0], value);
-            rights[0] = std::max(rights[0], value);
-        } else if (value > rights[0]) {
-            rights[1] = rights[0];
-            rights[0] = value;
-        } else if (value > rights[1]) {
-            rights[1] = value;
-        }
-        rightCount = std::min(rightCount + 1, 2);
-    }
-
-    void add(const FrameMeasure &measure)
-    {
-        if (measure.frameClass == FrameClass::Noise) return;
-        if (measure.hasLeft) addLeft(measure.left);
-        if (measure.hasRight) addRight(measure.right);
-    }
-
-    void add(const Envelope &other)
-    {
-        for (int index = 0; index < other.leftCount; ++index) addLeft(other.lefts[index]);
-        for (int index = 0; index < other.rightCount; ++index) addRight(other.rights[index]);
-    }
-
-    bool hasLeft() const { return leftCount > 0; }
-    bool hasRight() const { return rightCount > 0; }
-    double left() const { return lefts[leftCount - 1]; }
-    double right() const { return rights[rightCount - 1]; }
+struct Edges {
+    double left = 0;
+    double right = 0;
 };
 
-// Samples [firstSample, lastSample] of the list, with the edges seen in them
-struct Stretch {
-    int firstSample = 0;
-    int lastSample = 0;
-    Envelope envelope;
-};
-
-bool movesLeft(const FrameMeasure &measure, const Envelope &envelope, double minimumShift)
+// Dark content at an edge puts that edge inside the picture, so a move is only
+// a move of the picture when both edges went the same way by the same amount
+Relation compareEdges(const Edges &reference, const Edges &edges, double minimumShift)
 {
-    return measure.frameClass != FrameClass::Noise && measure.hasLeft && envelope.hasLeft()
-           && measure.left < envelope.left() - minimumShift;
-}
-
-bool movesRight(const FrameMeasure &measure, const Envelope &envelope, double minimumShift)
-{
-    return measure.frameClass != FrameClass::Noise && measure.hasRight && envelope.hasRight()
-           && measure.right > envelope.right() + minimumShift;
-}
-
-// A picture that moved sideways: both edges went the same way
-bool isShifted(const Envelope &a, const Envelope &b, double minimumShift)
-{
-    if (!a.hasLeft() || !a.hasRight() || !b.hasLeft() || !b.hasRight()) return false;
-    const double left = b.left() - a.left();
-    const double right = b.right() - a.right();
-    return (left > minimumShift && right > minimumShift) || (left < -minimumShift && right < -minimumShift);
-}
-
-// How alike two stretches that are not shifted are: the closer of their edges
-double edgeDistance(const Envelope &a, const Envelope &b)
-{
-    double distance = -1;
-    if (a.hasLeft() && b.hasLeft()) distance = std::abs(b.left() - a.left());
-    if (a.hasRight() && b.hasRight()) {
-        const double right = std::abs(b.right() - a.right());
-        distance = distance < 0 ? right : std::min(distance, right);
+    const double left = edges.left - reference.left;
+    const double right = edges.right - reference.right;
+    const double mean = (left + right) / 2;
+    if (std::abs(left - right) <= std::max(minimumShift, 0.25 * std::abs(mean))) {
+        return std::abs(mean) >= minimumShift ? Relation::Shifted : Relation::Same;
     }
-    return distance < 0 ? 0 : distance;
+    return std::abs(left) < minimumShift && std::abs(right) < minimumShift ? Relation::Same : Relation::Other;
+}
+
+Edges medianEdges(const std::vector<Edges> &list)
+{
+    std::vector<double> lefts, rights;
+    for (const Edges &edges : list) {
+        lefts.push_back(edges.left);
+        rights.push_back(edges.right);
+    }
+    const size_t middle = list.size() / 2;
+    std::nth_element(lefts.begin(), lefts.begin() + middle, lefts.end());
+    std::nth_element(rights.begin(), rights.begin() + middle, rights.end());
+    return {lefts[middle], rights[middle]};
 }
 
 } // namespace
@@ -317,9 +249,17 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
     Result result;
     const int count = samples.size();
     const double minimumShift = options.minimumShift;
+    const qint32 minimumRun = std::max<qint32>(1, options.minimumRunFrames);
     const auto isContent = [&samples, &options](int index) {
         const FrameClass frameClass = samples.at(index).measure.frameClass;
         return frameClass == FrameClass::Picture || (options.blackIsContent && frameClass == FrameClass::Black);
+    };
+    const auto frameOf = [&samples](int index) { return samples.at(index).frame; };
+    const auto edgesOf = [&samples](int index) { return Edges{samples.at(index).measure.left, samples.at(index).measure.right}; };
+    const auto measured = [&samples](qint32 frame) {
+        const auto it = std::lower_bound(samples.cbegin(), samples.cend(), frame,
+                                         [](const Sample &sample, qint32 value) { return sample.frame < value; });
+        return it != samples.cend() && it->frame == frame;
     };
 
     // --- The content: from the first frame of it that lasts to the last ---
@@ -338,132 +278,258 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
             break;
         }
     }
-    result.firstFrame = samples.at(firstIndex).frame;
-    result.lastFrame = samples.at(lastIndex).frame;
-    if (firstIndex > 0 && samples.at(firstIndex - 1).frame < result.firstFrame - 1) {
-        result.unresolved.append({samples.at(firstIndex - 1).frame + 1, result.firstFrame - 1});
+    result.firstFrame = frameOf(firstIndex);
+    result.lastFrame = frameOf(lastIndex);
+    // the frame between two measured ones, near the middle: each measure halves the gap
+    if (firstIndex > 0 && frameOf(firstIndex) - frameOf(firstIndex - 1) > 1) {
+        result.wantedFirst.append(frameOf(firstIndex - 1) + (frameOf(firstIndex) - frameOf(firstIndex - 1)) / 2);
     }
-    if (lastIndex < count - 1 && samples.at(lastIndex + 1).frame > result.lastFrame + 1) {
-        result.unresolved.append({result.lastFrame + 1, samples.at(lastIndex + 1).frame - 1});
+    if (lastIndex < count - 1 && frameOf(lastIndex + 1) - frameOf(lastIndex) > 1) {
+        result.wantedLast.append(frameOf(lastIndex) + (frameOf(lastIndex + 1) - frameOf(lastIndex)) / 2);
     }
 
-    // --- Stretches: a new one each time an edge appears outside those seen ---
-    QVector<Stretch> stretches;
-    stretches.append({firstIndex, lastIndex, Envelope()});
+    // --- Runs: the picture in one position, from the samples that show both its edges ---
+    struct RunBuild {
+        int firstSample = 0;
+        int lastSample = 0;         // the last sample that belongs to it
+        std::vector<Edges> recent;  // the latest that agree: the reference follows a slow drift
+        std::vector<Edges> all;
+        Edges reference;
+    };
+    std::vector<RunBuild> builds;
+    std::vector<int> pending;  // samples in another position that agree with each other: not a run yet
+    const qint32 half = minimumRun / 2 + 1;
+
+    // A position seen too briefly to be one: measure frames either side of it
+    // to see whether it is held, unless the samples around it leave too
+    // little room for it to last
+    const auto verify = [&](qint32 before, qint32 after) {
+        const qint32 first = frameOf(pending.front());
+        const qint32 last = frameOf(pending.back());
+        if (after - before - 1 < minimumRun) return;
+        const qint32 low = std::max(before + 1, first - half);
+        const qint32 high = std::min(after - 1, last + half);
+        if (low < first && !measured(low)) result.wantedRuns.append(low);
+        if (high > last && !measured(high)) result.wantedRuns.append(high);
+    };
+
     for (int index = firstIndex; index <= lastIndex; ++index) {
         const FrameMeasure &measure = samples.at(index).measure;
-        const Envelope &envelope = stretches.last().envelope;
-        const bool left = movesLeft(measure, envelope, minimumShift);
-        const bool right = movesRight(measure, envelope, minimumShift);
-        if (left || right) {
-            // One frame is not a move: another must follow soon
-            bool confirmed = false;
-            for (int next = index + 1, seen = 0; next <= lastIndex && seen < kConfirmSamples; ++next) {
-                const FrameMeasure &following = samples.at(next).measure;
-                if (following.frameClass == FrameClass::Noise) continue;
-                ++seen;
-                if ((left && movesLeft(following, envelope, minimumShift))
-                    || (right && movesRight(following, envelope, minimumShift))) {
-                    confirmed = true;
-                    break;
-                }
-            }
-            if (!confirmed) continue;  // left out of the envelope too
-
-            // The frames without picture just before belong to what follows
-            int start = index;
-            while (start - 1 > stretches.last().firstSample
-                   && samples.at(start - 1).measure.frameClass != FrameClass::Picture) {
-                --start;
-            }
-            stretches.last().lastSample = start - 1;
-            stretches.append({start, lastIndex, Envelope()});
+        if (measure.frameClass == FrameClass::Noise || !measure.hasLeft || !measure.hasRight) continue;
+        const Edges edges = edgesOf(index);
+        if (builds.empty()) {
+            builds.push_back({index, index, {edges}, {edges}, edges});
+            continue;
         }
-        stretches.last().envelope.add(measure);
+        RunBuild &current = builds.back();
+        const Relation relation = compareEdges(current.reference, edges, minimumShift);
+        if (relation == Relation::Shifted) {
+            if (!pending.empty() && compareEdges(edgesOf(pending.front()), edges, minimumShift) != Relation::Same) {
+                verify(frameOf(current.lastSample), frameOf(index));  // the earlier ones were another position
+                pending.clear();
+            }
+            pending.push_back(index);
+            if (pending.size() >= 2 && frameOf(pending.back()) - frameOf(pending.front()) + 1 >= minimumRun) {
+                RunBuild next;
+                next.firstSample = pending.front();
+                next.lastSample = pending.back();
+                for (const int member : pending) next.all.push_back(edgesOf(member));
+                next.recent = next.all;
+                next.reference = medianEdges(next.recent);
+                builds.push_back(next);
+                pending.clear();
+            }
+            continue;
+        }
+        // The same position, or dark content at an edge: still this run
+        if (!pending.empty()) {
+            verify(frameOf(current.lastSample), frameOf(index));
+            pending.clear();
+        }
+        current.lastSample = index;
+        if (relation == Relation::Same) {
+            current.all.push_back(edges);
+            current.recent.push_back(edges);
+            if (current.recent.size() > 7) current.recent.erase(current.recent.begin());
+            current.reference = medianEdges(current.recent);
+        }
+    }
+    if (!pending.empty()) verify(frameOf(builds.back().lastSample), result.lastFrame + 1);
+
+    // Each boundary between runs: the first sample after a run's last one is
+    // where it may end, so measure between them
+    for (size_t index = 0; index + 1 < builds.size(); ++index) {
+        const int last = builds[index].lastSample;
+        if (frameOf(last + 1) - frameOf(last) > 1) {
+            result.wantedRuns.append(frameOf(last) + (frameOf(last + 1) - frameOf(last)) / 2);
+        }
+    }
+    for (QVector<qint32> *list : {&result.wantedFirst, &result.wantedLast, &result.wantedRuns}) {
+        std::sort(list->begin(), list->end());
+        list->erase(std::unique(list->begin(), list->end()), list->end());
     }
 
-    bool changed = true;
-    while (changed) {
+    // --- The runs as frame ranges that tile the content ---
+    struct Piece {
+        qint32 start = 0;
+        qint32 end = 0;
+        std::vector<Edges> all;
+    };
+    std::vector<Piece> pieces;
+    if (builds.empty()) builds.push_back({firstIndex, lastIndex, {}, {}, Edges()});
+    for (size_t index = 0; index < builds.size(); ++index) {
+        Piece piece;
+        piece.start = index == 0 ? result.firstFrame : pieces.back().end + 1;
+        piece.end = index + 1 == builds.size() ? result.lastFrame : frameOf(builds[index].lastSample);
+        piece.all = builds[index].all;
+        pieces.push_back(piece);
+    }
+
+    // Final: a position held for less than the minimum goes to its neighbour
+    // (without its edges), and neighbours that turn out to be one position
+    // are one run
+    const auto reference = [](const Piece &piece) { return medianEdges(piece.all); };
+    for (bool changed = true; changed && result.isFinal() && pieces.size() > 1;) {
         changed = false;
-
-        // Join neighbours that are not shifted against each other (dark
-        // edges, a narrower picture in the same place), the most alike first
-        while (true) {
-            int best = -1;
-            double bestDistance = 0;
-            for (int index = 0; index + 1 < stretches.size(); ++index) {
-                const Envelope &a = stretches.at(index).envelope;
-                const Envelope &b = stretches.at(index + 1).envelope;
-                if (isShifted(a, b, minimumShift)) continue;
-                const double distance = edgeDistance(a, b);
-                if (best < 0 || distance < bestDistance) {
-                    best = index;
-                    bestDistance = distance;
-                }
-            }
-            if (best < 0) break;
-            stretches[best].lastSample = stretches.at(best + 1).lastSample;
-            stretches[best].envelope.add(stretches.at(best + 1).envelope);
-            stretches.removeAt(best + 1);
-        }
-
-        // A position held too briefly goes to the stretch before it, without
-        // its edges
-        for (int index = 0; index < stretches.size() && stretches.size() > 1; ++index) {
-            // Only once its frames are all measured: until then it is a boundary to find
-            const bool lastStretch = index + 1 == stretches.size();
-            const qint32 endFrame = lastStretch ? samples.at(stretches.at(index).lastSample).frame
-                                                : samples.at(stretches.at(index + 1).firstSample).frame - 1;
-            if (endFrame - samples.at(stretches.at(index).firstSample).frame + 1 >= options.minimumRunFrames) continue;
+        for (size_t index = 0; index < pieces.size() && !changed; ++index) {
+            if (pieces[index].end - pieces[index].start + 1 >= minimumRun) continue;
             if (index > 0) {
-                stretches[index - 1].lastSample = stretches.at(index).lastSample;
-                stretches.removeAt(index);
+                pieces[index - 1].end = pieces[index].end;
             } else {
-                stretches[1].firstSample = stretches.at(0).firstSample;
-                stretches.removeAt(0);
+                pieces[1].start = pieces[0].start;
             }
+            pieces.erase(pieces.begin() + index);
             changed = true;
-            break;
+        }
+        for (size_t index = 0; index + 1 < pieces.size() && !changed; ++index) {
+            if (pieces[index].all.empty() || pieces[index + 1].all.empty()
+                || compareEdges(reference(pieces[index]), reference(pieces[index + 1]), minimumShift) != Relation::Same) {
+                continue;
+            }
+            pieces[index].end = pieces[index + 1].end;
+            pieces[index].all.insert(pieces[index].all.end(), pieces[index + 1].all.begin(), pieces[index + 1].all.end());
+            pieces.erase(pieces.begin() + index + 1);
+            changed = true;
         }
     }
 
-    // --- Runs, and how far each picture sits from the first ---
-    double position = 0;
-    for (int index = 0; index < stretches.size(); ++index) {
-        const Stretch &stretch = stretches.at(index);
+    // --- How far each picture sits from the first: the middle of its edges,
+    // which is the shift when both moved, and is where the picture is when
+    // one of them did not. The same position is the same number, so slight
+    // differences do not add up over many runs. ---
+    double firstMiddle = 0;
+    bool haveFirstMiddle = false;
+    for (size_t index = 0; index < pieces.size(); ++index) {
         Run run;
-        run.start = samples.at(stretch.firstSample).frame;
-        if (index + 1 < stretches.size()) {
-            const qint32 nextStart = samples.at(stretches.at(index + 1).firstSample).frame;
-            run.end = nextStart - 1;
-            const qint32 measuredEnd = samples.at(stretch.lastSample).frame;
-            if (measuredEnd < run.end) result.unresolved.append({measuredEnd + 1, run.end});
-        } else {
-            run.end = samples.at(stretch.lastSample).frame;
-        }
-        if (index > 0) {
-            const Envelope &before = stretches.at(index - 1).envelope;
-            const Envelope &here = stretch.envelope;
-            const double left = here.left() - before.left();
-            const double right = here.right() - before.right();
-            const double widthChange = std::abs(right - left);
-            // Same width: both edges are the picture's. Otherwise one of them
-            // is dark content, and the move is at least the smaller one.
-            if (widthChange <= 2 * minimumShift) {
-                position += (left + right) / 2;
-            } else {
-                position += std::abs(left) < std::abs(right) ? left : right;
-            }
-        }
-        run.position = position;
-        run.hasEdges = stretch.envelope.hasLeft() && stretch.envelope.hasRight();
+        run.start = pieces[index].start;
+        run.end = pieces[index].end;
+        run.hasEdges = !pieces[index].all.empty();
         if (run.hasEdges) {
-            run.left = stretch.envelope.left();
-            run.right = stretch.envelope.right();
+            const Edges edges = reference(pieces[index]);
+            run.left = edges.left;
+            run.right = edges.right;
+            const double middle = (edges.left + edges.right) / 2;
+            if (!haveFirstMiddle) {
+                firstMiddle = middle;
+                haveFirstMiddle = true;
+            }
+            run.position = middle - firstMiddle;
+            double matchDistance = 0;
+            bool matched = false;
+            for (const Run &other : result.runs) {
+                if (!other.hasEdges) continue;
+                const double distance = std::abs(run.left - other.left) + std::abs(run.right - other.right);
+                if (compareEdges({other.left, other.right}, edges, minimumShift) == Relation::Same
+                    && (!matched || distance < matchDistance)) {
+                    run.position = other.position;
+                    matchDistance = distance;
+                    matched = true;
+                }
+            }
+        } else if (index > 0) {
+            run.position = result.runs.at(index - 1).position;
         }
         result.runs.append(run);
     }
     return result;
+}
+
+bool scanSource(qint32 frameCount, qint32 stride, const Options &options, Scope scope,
+                QMap<qint32, FrameMeasure> *measures, Result *result,
+                const std::function<bool(qint32, FrameMeasure *)> &measure,
+                const std::function<bool()> &isCancelled, const std::function<void(int, int)> &progress)
+{
+    // Each pass measures what the last answer wanted; the passes halve the
+    // gaps they close, so a few dozen is far more than any source needs
+    constexpr int kMaximumPasses = 48;
+    stride = std::max<qint32>(1, stride);
+    int done = 0;
+    int total = 0;
+
+    // |frames| not measured yet, in order; false if cancelled
+    const auto measureFrames = [&](const QVector<qint32> &frames) {
+        for (const qint32 frame : frames) {
+            if (frame < 1 || frame > frameCount || measures->contains(frame)) continue;
+            if (isCancelled && isCancelled()) return false;
+            FrameMeasure measured;
+            if (!measure(frame, &measured)) measured = FrameMeasure();
+            measures->insert(frame, measured);
+            ++done;
+            if (progress) progress(done, total);
+        }
+        return true;
+    };
+    const auto analyseMeasures = [&]() {
+        QVector<Sample> samples;
+        samples.reserve(measures->size());
+        for (auto it = measures->constBegin(); it != measures->constEnd(); ++it) samples.append({it.key(), it.value()});
+        return analyse(samples, options);
+    };
+
+    if (scope == Scope::Whole) {
+        QVector<qint32> frames;
+        for (qint32 frame = 1; frame <= frameCount; frame += stride) frames.append(frame);
+        frames.append(frameCount);
+        total = frames.size();
+        for (int pass = 0; pass < kMaximumPasses; ++pass) {
+            if (!measureFrames(frames)) return false;
+            *result = analyseMeasures();
+            frames = result->wantedFirst + result->wantedLast + result->wantedRuns;
+            std::sort(frames.begin(), frames.end());
+            frames.erase(std::remove_if(frames.begin(), frames.end(),
+                                        [&](qint32 frame) { return frame < 1 || frame > frameCount || measures->contains(frame); }),
+                         frames.end());
+            if (frames.isEmpty()) break;
+            total += frames.size();
+        }
+        return true;
+    }
+
+    // From the start forward (or the end backward) two frames at a time,
+    // until the content is there and its first (last) frame is placed
+    const bool forward = scope == Scope::FirstFrame;
+    qint32 next = forward ? 1 : frameCount;
+    *result = analyseMeasures();
+    for (int pass = 0; pass < kMaximumPasses * 64; ++pass) {
+        const qint32 found = forward ? result->firstFrame : result->lastFrame;
+        const QVector<qint32> &wanted = forward ? result->wantedFirst : result->wantedLast;
+        QVector<qint32> frames;
+        if (found > 0 && !wanted.isEmpty()) {
+            frames = wanted;
+        } else {
+            // the frame found counts once another comes after (before) it
+            const bool alone = found > 0 && (forward ? measures->lastKey() == found : measures->firstKey() == found);
+            if (found > 0 && !alone) break;
+            while (frames.size() < 2 && next >= 1 && next <= frameCount) {
+                if (!measures->contains(next)) frames.append(next);
+                next += forward ? stride : -stride;
+            }
+            if (frames.isEmpty()) break;
+        }
+        if (!measureFrames(frames)) return false;
+        *result = analyseMeasures();
+    }
+    return true;
 }
 
 } // namespace PictureAnalysis

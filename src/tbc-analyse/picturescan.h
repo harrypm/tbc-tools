@@ -24,10 +24,12 @@ class QThread;
 // Measures the frames of a TBC file in a thread of its own (with its own file
 // handle, so playback is not disturbed) and analyses them.
 //
-// It reads one field of a frame in every |stride| first, then every frame
-// around each boundary the analysis found, so a long capture takes a small
-// part of a full read. Measures are kept: a later start() with other options
-// reads only what is still missing.
+// The first and last frame are found from the ends of the source, forward
+// from the first frame and backward from the last, and stop where the content
+// is. The whole source is read one frame in |stride| first, then the frames
+// the analysis asks for around each boundary, so a long capture takes a small
+// part of a full read. Measures are kept: a later start() reads only what is
+// still missing.
 class PictureScan : public QObject
 {
     Q_OBJECT
@@ -47,15 +49,17 @@ public:
     bool hasSource() const;
     qint32 stride() const;
 
-    void start(const PictureAnalysis::Options &options);
+    void start(const PictureAnalysis::Options &options, PictureAnalysis::Scope scope);
     void cancel();
     bool isRunning() const { return thread != nullptr; }
 
-    // Of the last scan that completed
+    // What has been measured so far
     const QVector<PictureAnalysis::Sample> &samples() const { return measuredSamples; }
+    // Of the scan that completed last (its scope says what it answers)
     const PictureAnalysis::Result &result() const { return lastResult; }
-    // Whether result() answers |options| in full
-    bool hasResultFor(const PictureAnalysis::Options &options) const;
+    // Of the last whole-source scan, and whether it answers |options|
+    const PictureAnalysis::Result &wholeResult() const { return lastWholeResult; }
+    bool hasWholeResultFor(const PictureAnalysis::Options &options) const;
 
 signals:
     void progress(int done, int total);
@@ -70,8 +74,9 @@ private:
     Source source;
     QVector<PictureAnalysis::Sample> measuredSamples;
     PictureAnalysis::Result lastResult;
-    PictureAnalysis::Options lastOptions;
-    bool resultValid = false;
+    PictureAnalysis::Result lastWholeResult;
+    PictureAnalysis::Options lastWholeOptions;
+    bool wholeResultValid = false;
 
     QThread *thread = nullptr;
     std::shared_ptr<Shared> shared;

@@ -199,19 +199,21 @@ The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit ta
 
 ### Detection: Auto segment, Find first frame, Find last frame
 
-The second row of buttons works from the picture itself. The first use reads the source (a progress bar shows, **Cancel** stops it); what it measured is kept until another source is loaded, so the next button answers at once.
+The second row of buttons works from the picture itself. A progress bar shows while it reads (**Cancel** stops it); what it measured is kept until another source is loaded, so the next button reads only what is still missing.
 
-* **Find first frame** and **Find last frame** move to the first and last frame of the content. **Content** says what counts: `Picture` leaves out the black and the static at the ends, `Picture and black` leaves out only the static.
-* **Auto segment** makes the segments: from the first frame of the content to the last, with a new segment each time the picture moves left or right on the line (a recording from another machine or source), offset in X to follow it. The frame you are on keeps the active area it shows, and the other segments are moved to match; if that frame is outside the content, the longest segment keeps the global area. Existing segments are replaced after a question. A source whose picture fills it and never moves gets no segments.
-* **Minimum shift** is how far both edges of the picture must move, the same way, for a new segment (4 samples by default).
+* **Find first frame** looks from the first frame of the source forward, and **Find last frame** from the last frame backward, and each stops where the content is: a tape that starts and ends with picture takes a few frames to read, and one with static at an end reads only as far as the static goes, then places the exact frame. **Content** says what counts: `Picture` leaves out the black and the static at the ends, `Picture and black` leaves out only the static.
+* **Auto segment** reads the whole source (one frame in 25 at first, then the frames around each change) and makes the segments: from the first frame of the content to the last, with a new segment each time the picture moves left or right on the line (a recording from another machine or source, or a time base that flips between two positions), offset in X to follow it. Each boundary is on the exact frame. The frame you are on keeps the active area it shows, and the other segments are moved to match; if that frame is outside the content, the longest segment keeps the global area. Existing segments are replaced after a question. A source whose picture fills it and never moves gets no segments.
+* **Minimum shift** is how far both edges of the picture must move, the same way, for a new segment (2 samples by default; lower it to follow smaller moves, raise it to follow only large ones).
 
 What it looks at, and what it cannot see:
 
 * A frame is static when its lines do not resemble their neighbours, black when nothing in it rises above black, and picture otherwise. A single frame of picture inside static is not taken as the start.
-* The edges are where the picture rises out of the blanking on each side. Dark content at an edge hides it, so a move is only taken when both edges go the same way: a dark scene, a pillarboxed film or colour bars ending in black do not make a segment. For the same reason a recording that starts dark at its edges gets its segment from the first frame that shows the move, which can be later than the cut.
+* The edges are where the picture rises out of the blanking on each side. Dark content at an edge hides it, so a move is only taken when both edges go the same way by the same amount: a dark scene, a pillarboxed film or colour bars ending in black do not make a segment. A picture whose width changes with one edge in place (the other moved in or out) stays in its segment.
+* A position that is held for less than 12 frames is a dropout or a glitch and is ignored: the frames either side of it are read to tell. A position that comes back (the picture flips between two places) is a segment each time, and a place that comes back is given the same offset each time.
+* The offset of a segment is where the middle of the picture's edges sits, compared with the first segment. It is the shift when both edges moved.
 * PAL black is at blanking level, so black frames have no edges; NTSC black stands on its setup and does.
-* A picture that is narrower on one side only, in the same place, is not moved.
-* A position held for less than 12 frames is ignored. On a long source one frame a second is read first and every frame around each change after it, so a recording shorter than about two seconds can be missed.
+* A move of about the minimum is on the edge of what is told from noise: the edges of a capture wander by a fraction of a sample, so a shift of 2 samples is found some of the time and one of 4 or more always.
+* A position held for a few dozen frames is found; one held for less than the 25 frames between the first readings only if a reading falls in it.
 * Only the left and right position is followed, not a vertical one.
 
 ### Checking and adjusting the segments

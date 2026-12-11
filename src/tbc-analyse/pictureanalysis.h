@@ -11,7 +11,8 @@
 #ifndef PICTUREANALYSIS_H
 #define PICTUREANALYSIS_H
 
-#include <QPair>
+#include <functional>
+#include <QMap>
 #include <QVector>
 #include <QtGlobal>
 
@@ -23,7 +24,8 @@
 //
 // measureField() looks at one field; analyse() turns the measures of some of
 // the frames into the content range and the runs of one picture position, and
-// names the frames it still needs to place a boundary on the exact frame.
+// names the frames it still needs to place each boundary on its exact frame;
+// scanSource() is the loop between them.
 namespace PictureAnalysis {
 
 enum class FrameClass : quint8 {
@@ -68,11 +70,12 @@ struct Sample {
 };
 
 struct Options {
-    // Both edges must move this far the same way for a new position (samples)
-    double minimumShift = 4.0;
+    // How far both edges of the picture must move, the same way, for a new
+    // position (samples)
+    double minimumShift = 2.0;
     // Black frames count as content for the first and last frame
     bool blackIsContent = false;
-    // A position held for fewer frames is ignored
+    // A position held for fewer frames is ignored (a dropout, a glitch)
     qint32 minimumRunFrames = 12;
 };
 
@@ -82,7 +85,7 @@ struct Run {
     qint32 end = 0;
     // Samples the picture sits to the right of the first run's
     double position = 0;
-    // The outermost edges of the picture seen in the run, where both showed
+    // The edges of the picture in the run (the median of what was measured)
     bool hasEdges = false;
     double left = 0;
     double right = 0;
@@ -92,15 +95,40 @@ struct Result {
     // The content: first and last frame of picture (0 = none found)
     qint32 firstFrame = 0;
     qint32 lastFrame = 0;
-    // In order, covering firstFrame..lastFrame
+    // In order, tiling firstFrame..lastFrame
     QVector<Run> runs;
-    // Inclusive frame ranges not measured yet that hold a boundary: measure
-    // them and analyse again
-    QVector<QPair<qint32, qint32>> unresolved;
+    // Frames to measure next, to place each end on its exact frame, each
+    // boundary between runs, and to check that an odd measure is a position
+    // held for a while and not a glitch. Empty when the answer is final.
+    QVector<qint32> wantedFirst;
+    QVector<qint32> wantedLast;
+    QVector<qint32> wantedRuns;
+
+    bool isFinal() const { return wantedFirst.isEmpty() && wantedLast.isEmpty() && wantedRuns.isEmpty(); }
 };
 
-// |samples| in frame order
+// |samples| in frame order. Frames are only measured where the answer needs
+// them: ask again with the frames the result wants measured too.
 Result analyse(const QVector<Sample> &samples, const Options &options);
+
+// How much of the source to read
+enum class Scope : quint8 {
+    Whole,       // the content and every position of the picture in it
+    FirstFrame,  // from the start, forward, until the content begins
+    LastFrame,   // from the end, backward, until the content ends
+};
+
+// Measure and analyse until the answer for |scope| is final. |measures| holds
+// what is known and gains what is measured; |measure| reads one frame (false
+// when it cannot be, which counts as a frame without picture). One frame in
+// |stride| is measured first. |isCancelled| is polled between frames,
+// |progress| (done, total so far) now and then; both may be empty.
+// Returns false if cancelled.
+bool scanSource(qint32 frameCount, qint32 stride, const Options &options, Scope scope,
+                QMap<qint32, FrameMeasure> *measures, Result *result,
+                const std::function<bool(qint32, FrameMeasure *)> &measure,
+                const std::function<bool()> &isCancelled = {},
+                const std::function<void(int, int)> &progress = {});
 
 } // namespace PictureAnalysis
 
