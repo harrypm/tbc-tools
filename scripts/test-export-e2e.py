@@ -79,6 +79,10 @@ FIXTURES = {
     "pal_segments": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     # one segment's framing moved past the picture edge (ffmpeg crop/pad shift)
     "pal_segments_edge": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    # A tape of two recordings between static and black, built at test time
+    # (build_shifted_recordings): the second sits 10 samples to the left.
+    # For the Edit tab's detection.
+    "pal_autoseg": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL", (".tbc.json",)),
 }
 
 
@@ -128,7 +132,66 @@ def build_secam_composite(rel_dir: Path, base: str, dest: Path):
     (dest / f"{base}.tbc").write_bytes(out.tobytes())
 
 
-FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite}
+# What build_shifted_recordings makes, in frames. The shift is in samples,
+# negative to the left: the capture's picture ends too near the line end to
+# move right and still show its edge.
+AUTOSEG_SHIFT = -10
+AUTOSEG_LAYOUT = [("static", 2), ("black", 2), ("picture", 13), ("moved", 13), ("black", 2), ("static", 2)]
+
+
+def build_shifted_recordings(rel_dir: Path, base: str, dest: Path):
+    """A tape as tbc-analyse's Edit tab has to take apart: AUTOSEG_LAYOUT.
+
+    Static, black, a recording, the same recording moved by AUTOSEG_SHIFT
+    samples (as from another machine), black, static. The picture is the
+    capture's frames, repeated. Deterministic and numpy-free.
+    """
+    import random
+
+    width, height = 1135, 313
+    line_bytes = width * 2
+    frame_bytes = 2 * height * line_bytes
+    source = (rel_dir / f"{base}.tbc").read_bytes()
+    data = json.loads((rel_dir / f"{base}.tbc.json").read_text())
+    frames = [source[index * frame_bytes:(index + 1) * frame_bytes] for index in range(len(source) // frame_bytes)]
+    black_sample = int(data["videoParameters"]["black16bIre"]).to_bytes(2, "little")
+    generator = random.Random(1)
+
+    def lines(frame):
+        return (frame[offset:offset + line_bytes] for offset in range(0, frame_bytes, line_bytes))
+
+    def make(kind, index):
+        frame = frames[index % len(frames)]
+        if kind == "static":  # every sample on its own
+            return generator.getrandbits(frame_bytes * 8).to_bytes(frame_bytes, "little")
+        if kind == "black":  # sync and burst kept, nothing after them
+            return b"".join(line[:150 * 2] + black_sample * (width - 150) for line in lines(frame))
+        if kind == "moved":
+            # What lies between the burst and the next sync edge moves, and
+            # the gap it leaves is filled with the porch sample beside it.
+            # (Rotating the whole line would move the sync edge too, which
+            # reads as a picture edge at the line end.)
+            head, tail, count = 150 * 2, (width - 6) * 2, abs(AUTOSEG_SHIFT)
+            if AUTOSEG_SHIFT < 0:
+                return b"".join(line[:head] + line[head + 2 * count:tail] + line[tail - 2:tail] * count + line[tail:]
+                                for line in lines(frame))
+            return b"".join(line[:head] + line[head - 2:head] * count + line[head:tail - 2 * count] + line[tail:]
+                            for line in lines(frame))
+        return frame
+
+    fields = []
+    with open(dest / f"{base}.tbc", "wb") as out:
+        for kind, count in AUTOSEG_LAYOUT:
+            for index in range(count):
+                out.write(make(kind, index))
+                for entry in data["fields"][2 * (index % len(frames)):2 * (index % len(frames)) + 2]:
+                    fields.append(dict(entry, seqNo=len(fields) + 1))
+    data["fields"] = fields
+    data["videoParameters"]["numberOfSequentialFields"] = len(fields)
+    (dest / f"{base}.tbc.json").write_text(json.dumps(data))
+
+
+FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite, "pal_autoseg": build_shifted_recordings}
 
 # videoParameters overrides written into a fixture's copied .tbc.json
 FIXTURE_JSON_OVERRIDES = {
@@ -262,6 +325,7 @@ class Case:
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
     expect_modals: dict = field(default_factory=dict)  # gui: {text in a dialog: must it appear}
     page: str = ""  # gui: "vbi" drives the Tools > Export VBI... window in place of the Export tab
+    edit: list = field(default_factory=list)  # gui: Edit-tab steps run before the export (the driver's "edit")
 
 
 @dataclass
@@ -356,7 +420,7 @@ class Env:
         missing = []
         for key, (rel_dir, base, _system, *only) in FIXTURES.items():
             # Y/C fixtures need their chroma TBC; all need the TBC + metadata.
-            required = (".tbc", ".tbc.json") + (("_chroma.tbc",) if key.endswith("_yc") or key in FIXTURE_BUILDERS else ())
+            required = (".tbc", ".tbc.json") + (("_chroma.tbc",) if key.endswith("_yc") or key == "secam_cvbs" else ())
             missing += [str(Path(rel_dir) / (base + suffix)) for suffix in required
                         if not (self.source / rel_dir / (base + suffix)).is_file()]
             dest = self.fixtures / key
@@ -1143,6 +1207,19 @@ def gui_cases(env: Env, level: str):
               fixture="pal_yc5", expect={"frames": 3, "vbi": {"start": 2, "length": 3}},
               expect_log=["VBI export complete:"])
 
+    # Auto segment on a tape of two recordings (AUTOSEG_LAYOUT): the content
+    # is found between the static and black, the second recording gets its own
+    # segment with the offset that follows it, and the export is those frames
+    content_start = 1 + sum(count for kind, count in AUTOSEG_LAYOUT[:2])
+    moved_start = content_start + AUTOSEG_LAYOUT[2][1]
+    content_end = moved_start + AUTOSEG_LAYOUT[3][1] - 1
+    ffv1_case("gui-segments-auto", [], fixture="pal_autoseg",
+              edit=[{"frame": content_start + 1}, {"click": "autoSegmentButton"}, {"click": "findLastFrameButton"}],
+              expect={"frames": content_end - content_start + 1, "format_tag": "tbc_segments",
+                      "edit_frame": content_end,
+                      "segments": [{"start": content_start, "end": moved_start - 1},
+                                   {"start": moved_start, "end": content_end, "offsetX": AUTOSEG_SHIFT}]})
+
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
                 "framing-ntsc-", "lossy-warning-", "vbi-",
@@ -1164,6 +1241,8 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
         spec["profile_config"] = case.profile_config
     if case.page:
         spec["page"] = case.page
+    if case.edit:
+        spec["edit"] = case.edit
     code, result, err, _case_dir = gui_run(env, case.name, case.fixture, spec, env.case_timeout)
     if code != 0:
         reason = result.get("reason") or err.strip()[-1500:]
@@ -1179,6 +1258,12 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     for pattern in case.expect_log_regex:
         if not re.search(pattern, result.get("log", "")):
             problems.append(f"export log does not match {pattern!r}")
+    # what the Edit-tab steps left
+    edit_state = result.get("edit", {})
+    if "segments" in case.expect and edit_state.get("segments") != case.expect["segments"]:
+        problems.append(f"segments are {edit_state.get('segments')}, expected {case.expect['segments']}")
+    if "edit_frame" in case.expect and edit_state.get("frame") != case.expect["edit_frame"]:
+        problems.append(f"the Edit tab is on frame {edit_state.get('frame')}, expected {case.expect['edit_frame']}")
     # the status readout comes from the exporter's progress display, drawn for
     # a pseudo-terminal without a size: its fields must stay apart
     if re.search(r"GB(Duration|Bitrate):|\S(Remaining|Finishes):", result.get("log", "")):

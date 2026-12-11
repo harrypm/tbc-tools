@@ -20,6 +20,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QJsonDocument>
 #include <QLabel>
@@ -34,6 +35,7 @@
 #include <QTextDocument>
 #include <QTextStream>
 
+#include "editsegmentswidget.h"
 #include "exportdialog.h"
 #include "vbiexportdialog.h"
 
@@ -291,6 +293,56 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         QCoreApplication::processEvents();
     }
 
+    // "edit": steps in the Edit tab, in order, before anything is exported:
+    //   {"frame": N}                      go to a frame
+    //   {"widget": "<name>", "value": V}  set a combo box (index) or spin box
+    //   {"click": "<button name>"}        press a button and wait for the
+    //                                     detection it starts
+    // The result reports the segments, the frame and the status they leave.
+    const QJsonArray editSteps = spec.value(QStringLiteral("edit")).toArray();
+    if (!editSteps.isEmpty()) {
+        auto *edit = mainWindow->findChild<EditSegmentsWidget *>();
+        if (!edit) {
+            *errorMessage = QStringLiteral("this build has no Edit tab");
+            return false;
+        }
+        for (const QJsonValue &entry : editSteps) {
+            const QJsonObject step = entry.toObject();
+            if (step.contains(QStringLiteral("frame"))) {
+                emit edit->goToFrameRequested(step.value(QStringLiteral("frame")).toInt());
+            } else if (step.contains(QStringLiteral("widget"))) {
+                const QString name = step.value(QStringLiteral("widget")).toString();
+                const QJsonValue value = step.value(QStringLiteral("value"));
+                if (auto *combo = edit->findChild<QComboBox *>(name)) {
+                    combo->setCurrentIndex(value.toInt());
+                } else if (auto *decimal = edit->findChild<QDoubleSpinBox *>(name)) {
+                    decimal->setValue(value.toDouble());
+                } else if (auto *spin = edit->findChild<QSpinBox *>(name)) {
+                    spin->setValue(value.toInt());
+                } else {
+                    *errorMessage = QStringLiteral("no Edit-tab control named '%1'").arg(name);
+                    return false;
+                }
+            } else if (step.contains(QStringLiteral("click"))) {
+                const QString name = step.value(QStringLiteral("click")).toString();
+                auto *button = edit->findChild<QAbstractButton *>(name);
+                if (!button || !button->isEnabled()) {
+                    *errorMessage = QStringLiteral("no enabled Edit-tab button named '%1'").arg(name);
+                    return false;
+                }
+                button->click();
+                while (edit->isScanRunning()) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    if (clock.elapsed() > timeoutMs) {
+                        *errorMessage = QStringLiteral("the detection started by '%1' did not finish").arg(name);
+                        return false;
+                    }
+                }
+            }
+            QCoreApplication::processEvents();
+        }
+    }
+
     // "show_dialogs": buttons whose dialog is opened for its picture (the
     // tick that pictures it also closes it, unchanged), and a picture of
     // the window with everything above applied.
@@ -338,6 +390,16 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
             }
             QCoreApplication::processEvents();
             viewer->grab().save(screenshotDir + QStringLiteral("/viewer.png"));
+        }
+
+        // and the window with the Edit tab in front
+        if (auto *edit = mainWindow->findChild<EditSegmentsWidget *>()) {
+            for (QTabWidget *tabs : mainWindow->findChildren<QTabWidget *>()) {
+                const int index = tabs->indexOf(edit);
+                if (index >= 0) tabs->setCurrentIndex(index);
+            }
+            QCoreApplication::processEvents();
+            mainWindow->grab().save(screenshotDir + QStringLiteral("/edit.png"));
         }
     }
     return true;
@@ -553,6 +615,15 @@ void E2EExportDriver::finish(bool ok, const QString &reason)
             result.insert(QStringLiteral("status"), status->text());
         }
         result.insert(QStringLiteral("controls"), describeControls());
+    }
+    if (auto *edit = mainWindow->findChild<EditSegmentsWidget *>()) {
+        QJsonObject editState;
+        editState.insert(QStringLiteral("segments"), QJsonDocument::fromJson(edit->segmentsJson().toUtf8()).array());
+        editState.insert(QStringLiteral("frame"), edit->currentFrameNumber());
+        if (auto *status = edit->findChild<QLabel *>(QStringLiteral("detectStatusLabel"))) {
+            editState.insert(QStringLiteral("status"), status->text());
+        }
+        result.insert(QStringLiteral("edit"), editState);
     }
 
     const QString resultPath = spec.value(QStringLiteral("result")).toString();

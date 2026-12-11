@@ -25,7 +25,9 @@ The generator points such relative links at the file in the tagged tree, so they
 tbc-analyse can picture itself without a display. Its end-to-end test driver (`--e2e-export`, see `scripts/test-export-e2e.py`) takes two keys for this in its JSON spec:
 
 * `"screenshots": "<existing folder>"` saves `window.png` (the main window with the Export tab in front, after the `widgets` and `advanced` of the spec are applied), `viewer.png` (the picture, with the export boundary of the chosen output: the D1 window when a D1 size is chosen) and `dialog-NN-<class>.png` for every dialog that appears.
+  With an Edit tab in the build it also saves `edit.png`, the window with that tab in front.
 * `"window_size": [width, height]` sizes the main window for those pictures (a headless screen gives a small one).
+* `"edit": [...]` runs steps in the Edit tab first, in order: `{"frame": N}` goes to a frame, `{"widget": "<name>", "value": V}` sets a combo box (index) or spin box, `{"click": "<button name>"}` presses a button and waits for the detection it starts. The result JSON then has `"edit"`: the segments, the frame and the detection's status line.
 * `"show_dialogs": ["advancedOptionsButton"]` clicks the named Export-tab buttons so that their dialogs are pictured; each is closed again unchanged.
 
 For example, the Advanced export options dialog with the new option ticked:

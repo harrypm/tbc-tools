@@ -238,3 +238,31 @@ Focused test cases were executed and passed for:
 - anamorphic+standard behavior
 - full-frame codec auto-pad (`h264 420`, `h264_lossless 422`) and ffv1 no-auto-pad case
 - bitdepth + format alias mappings (`yuv420/422/444`, `gray`, luma-only gray paths)
+
+---
+
+## DEV NOTE - EDIT TAB DETECTION: AUTO SEGMENT, FIRST/LAST FRAME (2026-12-11, branch tbc-seg-edit)
+
+The Edit tab can make its segments from the picture: `src/tbc-analyse/pictureanalysis.*` (pure, tested by `testpictureanalysis`), `picturescan.*` (the reading thread) and the second row of controls in `editsegmentswidget.*`.
+
+### What is measured (`PictureAnalysis::measureField`, one field of a frame)
+
+- Lines: the active field lines less 3 at the top and 12 at the bottom (the head switch of a tape field).
+- Column level: the lines are split into 8 bands; a column's level is the mean of the third brightest band. The band mean cancels the colour subcarrier, and dropping the two brightest bands keeps a dropout streak or tear from passing for picture in the porch.
+- Edges: the first place, from the colour burst end and from the line end, where the level rises 3 IRE between the 6 samples before and the 6 samples after a 4-sample gap, and is still up 16 samples on. Neighbours are compared, not a fixed level, because the porch of a tape drifts by several IRE (a fixed blanking level gave edges that wandered by 10 samples on real VHS). The position is the half-height point, which does not depend on brightness. Real captures hold their edges within 3 samples for a whole recording, and differ by up to 13 samples between recordings.
+- Class, from 8-sample block means over the middle of the active area: static when adjacent lines correlate below 0.3 and the detail is over 8 IRE; black when the mean is under 5 IRE above black and under 0.5 % of blocks pass 15 IRE; picture otherwise. Static frames give no edges.
+- The static test is checked on synthetic noise only: no capture of an unrecorded tape was at hand. If real static is missed, the correlation and detail thresholds are the place to look.
+
+### How runs are found (`PictureAnalysis::analyse`)
+
+- Content: from the first content frame that is followed by another to the last one that is preceded by another.
+- Dark content can only put a measured edge inside the picture, never outside. So each run keeps an envelope (outermost edges, second most extreme value so one wild frame cannot set it), and a new stretch starts when a frame shows an edge more than the minimum shift outside it and one of the next 8 usable frames does too.
+- Neighbouring stretches are joined unless both edges moved the same way by more than the minimum shift, the most alike first. That is what keeps dark scenes, pillarboxing and colour bars from making segments.
+- The move between runs is the mean of the two edge moves when the widths agree (within twice the minimum shift), else the smaller one.
+- `Result::unresolved` lists frame ranges not measured yet that hold a boundary. `PictureScan` measures one frame in `stride()` (frames / 400, at most 25), analyses, measures what is unresolved and repeats, so boundaries end on the exact frame without a full read. `TBC_ANALYSE_DETECT_STRIDE` forces the stride (to test the coarse pass on a short file).
+
+### Tests
+
+- `testpictureanalysis`: synthetic fields (shifted, dark edge, dropout streak, black with and without setup, static) and sample lists (content range, shifts, what is not a shift).
+- `scripts/test-export-e2e.py` case `gui-segments-auto`, fixture `pal_autoseg` (built at test time by `build_shifted_recordings`): presses Auto segment in the real app, checks the segments and offset, and exports them.
+- Checked by hand on real VHS captures joined into one file with a recording rolled 12 samples: the shifted recording exported pixel-identical to the unshifted one, and four unmodified captures gave no segments.
