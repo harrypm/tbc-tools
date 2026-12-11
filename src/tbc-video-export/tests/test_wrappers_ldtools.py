@@ -1101,8 +1101,8 @@ def test_chroma_decoder_d1_raster_moves_with_a_segment(  # noqa: D103
     cmds = ldtools_chroma_decoder_wrapper(moved, TBCType.COMBINED).command.data
     assert cmds.count("--active_video_start") == 1
     for name, value in (
-        ("--active_video_start", 181),
-        ("--active_video_end", 1127),
+        ("--active_video_start", 193),
+        ("--active_video_end", 1115),
         ("--ffrl", 40),
         ("--lfrl", 616),
     ):
