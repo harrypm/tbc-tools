@@ -136,6 +136,9 @@ def build_secam_composite(rel_dir: Path, base: str, dest: Path):
 # negative to the left: the capture's picture ends too near the line end to
 # move right and still show its edge.
 AUTOSEG_SHIFT = -10
+# Auto segment centres each segment's active area on its picture: the
+# capture's own picture sits this far from the middle of its active area
+AUTOSEG_CENTRE = -2
 AUTOSEG_LAYOUT = [("static", 2), ("black", 2), ("picture", 13), ("moved", 13), ("black", 2), ("static", 2)]
 
 
@@ -1208,8 +1211,9 @@ def gui_cases(env: Env, level: str):
               expect_log=["VBI export complete:"])
 
     # Auto segment on a tape of two recordings (AUTOSEG_LAYOUT): the content
-    # is found between the static and black, the second recording gets its own
-    # segment with the offset that follows it, and the export is those frames
+    # is found between the static and black, each recording gets its own
+    # segment with the offset that centres the active area on its picture,
+    # and the export is those frames
     content_start = 1 + sum(count for kind, count in AUTOSEG_LAYOUT[:2])
     moved_start = content_start + AUTOSEG_LAYOUT[2][1]
     content_end = moved_start + AUTOSEG_LAYOUT[3][1] - 1
@@ -1217,8 +1221,9 @@ def gui_cases(env: Env, level: str):
               edit=[{"frame": content_start + 1}, {"click": "autoSegmentButton"}, {"click": "findLastFrameButton"}],
               expect={"frames": content_end - content_start + 1, "format_tag": "tbc_segments",
                       "edit_frame": content_end,
-                      "segments": [{"start": content_start, "end": moved_start - 1},
-                                   {"start": moved_start, "end": content_end, "offsetX": AUTOSEG_SHIFT}]})
+                      "segments": [{"start": content_start, "end": moved_start - 1, "offsetX": AUTOSEG_CENTRE},
+                                   {"start": moved_start, "end": content_end,
+                                    "offsetX": AUTOSEG_CENTRE + AUTOSEG_SHIFT}]})
 
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",

@@ -21,7 +21,9 @@ class QDoubleSpinBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
+class QScrollBar;
 class QSpinBox;
+class QToolButton;
 class QVBoxLayout;
 
 // One export segment: an inclusive frame range and the framing offsets
@@ -33,7 +35,9 @@ struct ExportSegment {
     qint32 offsetY = 0;
 };
 
-// Horizontal timeline of the export segments across the whole source
+// Horizontal timeline of the export segments: the whole source, or the part
+// of it zoomed in on (the mouse wheel zooms about the pointer, Shift and the
+// wheel moves along). The view follows the current frame when it leaves it.
 class SegmentTimeline : public QWidget
 {
     Q_OBJECT
@@ -50,17 +54,29 @@ public:
     void setDetected(const PictureAnalysis::Result &detected);
     QSize sizeHint() const override;
 
+    // The frames shown: |viewFrames| of them, from |viewFirstFrame|
+    qint32 viewFirstFrame() const { return viewFirst; }
+    qint32 viewFrames() const { return viewCount; }
+    void setView(qint32 first, qint32 frames);
+    // |factor| above 1 zooms in. The frame at |anchorX| stays there; without
+    // one, the current frame does if it is shown, else the middle.
+    void zoom(double factor, int anchorX = -1);
+
 signals:
     void frameClicked(qint32 frame);
+    void viewChanged();
 
 protected:
     bool event(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
 
 private:
     qint32 frameCount = 0;
+    qint32 viewFirst = 1;
+    qint32 viewCount = 0;
     QVector<ExportSegment> segments;
     qint32 currentFrame = 0;
     qint32 pendingStart = 0;
@@ -68,6 +84,7 @@ private:
     PictureAnalysis::Result detected;
     QString describe(int x) const;
     qint32 frameAtX(int x) const;
+    // The left side of the frame (the frame takes the pixels up to the next one's)
     int xAtFrame(qint32 frame) const;
 };
 
@@ -78,7 +95,7 @@ private:
 //
 // The second row of controls works from a scan of the source (PictureScan):
 // it finds the first and last frame of picture, and makes the segments that
-// follow the picture when it moves sideways.
+// follow the picture when it moves sideways, each centred on its picture.
 class EditSegmentsWidget : public QWidget
 {
     Q_OBJECT
@@ -98,6 +115,9 @@ public:
     // The segments as stored in the metadata (empty when there are none)
     QString segmentsJson() const;
     void setCurrentFrame(qint32 frame);
+    // The global active area (samples, end exclusive): Auto segment centres
+    // each segment's on its picture
+    void setActiveArea(qint32 start, qint32 end);
     // The segment containing |frame|, or -1
     int segmentAt(qint32 frame) const;
     const ExportSegment &segment(int index) const { return segments.at(index); }
@@ -111,6 +131,11 @@ signals:
 private:
     QVBoxLayout *viewerLayout = nullptr;
     SegmentTimeline *timeline = nullptr;
+    QScrollBar *timelineScroll = nullptr;
+    QLabel *timelineViewLabel = nullptr;
+    QToolButton *zoomOutButton = nullptr;
+    QToolButton *zoomInButton = nullptr;
+    QToolButton *zoomAllButton = nullptr;
     QPushButton *startButton = nullptr;
     QPushButton *endButton = nullptr;
     QPushButton *removeButton = nullptr;
@@ -141,10 +166,13 @@ private:
     qint32 frameCount = 0;
     qint32 currentFrame = 0;
     qint32 pendingStart = 0;
+    qint32 activeAreaStart = 0;
+    qint32 activeAreaEnd = 0;
     bool updatingControls = false;
 
     void segmentsEdited();
     void refresh();
+    void refreshTimelineView();
     void goToBoundary(bool forward);
     PictureAnalysis::Options scanOptions() const;
     void runScanAction(ScanAction action);

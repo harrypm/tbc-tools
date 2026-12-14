@@ -11,6 +11,7 @@
 #include "editsegmentswidget.h"
 
 #include <algorithm>
+#include <cmath>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QHBoxLayout>
@@ -24,9 +25,13 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSpinBox>
+#include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 namespace {
 
@@ -35,6 +40,10 @@ namespace {
 constexpr int kTimelineHeight = 46;
 constexpr int kMarkLane = 10;
 constexpr int kContentStrip = 5;
+// Zoomed all the way in, the timeline shows this many frames
+constexpr qint32 kMinimumViewFrames = 20;
+// Frames this wide (pixels) are drawn apart, and the current one filled
+constexpr int kFrameTickWidth = 6;
 
 QString signedNumber(qint32 value)
 {
@@ -72,7 +81,7 @@ QString SegmentTimeline::describe(int x) const
     for (int index = 0; index < segments.size(); ++index) {
         // a narrow block is still under the pointer across its drawn width
         if (x >= xAtFrame(segments.at(index).start) && x <= qMax(xAtFrame(segments.at(index).start) + 2,
-                                                                 xAtFrame(segments.at(index).end))) {
+                                                                 xAtFrame(segments.at(index).end + 1) - 1)) {
             inSegment = index;
         }
     }
@@ -109,8 +118,12 @@ QString SegmentTimeline::describe(int x) const
         const PictureAnalysis::Run &run = detected.runs.at(index);
         if (!near(run.start)) continue;
         const qint32 move = qRound(run.position - detected.runs.at(index - 1).position);
-        lines << tr("Detected: from frame %1 the picture sits %2 samples to the %3")
-                     .arg(run.start).arg(qAbs(move)).arg(move < 0 ? tr("left") : tr("right"));
+        if (move == 0) {
+            lines << tr("Detected: from frame %1 the picture has other edges, its middle within a sample").arg(run.start);
+        } else {
+            lines << tr("Detected: from frame %1 the middle of the picture is %2 samples to the %3")
+                         .arg(run.start).arg(qAbs(move)).arg(move < 0 ? tr("left") : tr("right"));
+        }
         if (run.hasEdges) {
             lines << tr("Its edges: samples %1 and %2 (before: %3 and %4)")
                          .arg(run.left, 0, 'f', 1).arg(run.right, 0, 'f', 1)
@@ -151,23 +164,62 @@ QSize SegmentTimeline::sizeHint() const
 void SegmentTimeline::setState(qint32 _frameCount, const QVector<ExportSegment> &_segments, qint32 _currentFrame,
                                qint32 _pendingStart)
 {
-    frameCount = _frameCount;
+    const bool moved = currentFrame != _currentFrame;
+    if (frameCount != _frameCount) {
+        frameCount = _frameCount;
+        viewFirst = 1;
+        viewCount = frameCount;
+        emit viewChanged();
+    }
     segments = _segments;
     currentFrame = _currentFrame;
     pendingStart = _pendingStart;
+    // Zoomed in, the view goes with the current frame: when that leaves it,
+    // it is put in the middle
+    if (moved && currentFrame >= 1 && (currentFrame < viewFirst || currentFrame >= viewFirst + viewCount)) {
+        setView(currentFrame - viewCount / 2, viewCount);
+    }
     update();
+}
+
+void SegmentTimeline::setView(qint32 first, qint32 frames)
+{
+    if (frameCount <= 0) return;
+    frames = qBound(qMin(frameCount, kMinimumViewFrames), frames, frameCount);
+    first = qBound(1, first, frameCount - frames + 1);
+    if (first == viewFirst && frames == viewCount) return;
+    viewFirst = first;
+    viewCount = frames;
+    update();
+    emit viewChanged();
+}
+
+void SegmentTimeline::zoom(double factor, int anchorX)
+{
+    if (frameCount <= 0 || viewCount <= 0 || width() <= 1) return;
+    if (anchorX < 0) {
+        const bool shown = currentFrame >= viewFirst && currentFrame < viewFirst + viewCount;
+        anchorX = shown ? (xAtFrame(currentFrame) + xAtFrame(currentFrame + 1)) / 2 : width() / 2;
+    }
+    qint32 frames = qRound(viewCount / factor);
+    // a small view still changes at each step
+    if (frames == viewCount) frames += factor > 1 ? -1 : 1;
+    frames = qBound(qMin(frameCount, kMinimumViewFrames), frames, frameCount);
+    const double anchorFrame = viewFirst + static_cast<double>(anchorX) * viewCount / width();
+    setView(qRound(anchorFrame - static_cast<double>(anchorX) * frames / width()), frames);
 }
 
 int SegmentTimeline::xAtFrame(qint32 frame) const
 {
-    if (frameCount <= 1) return 0;
-    return static_cast<int>(static_cast<qint64>(frame - 1) * (width() - 1) / (frameCount - 1));
+    if (viewCount <= 0) return 0;
+    return static_cast<int>(std::floor(static_cast<double>(frame - viewFirst) * width() / viewCount));
 }
 
 qint32 SegmentTimeline::frameAtX(int x) const
 {
-    if (frameCount <= 1 || width() <= 1) return 1;
-    return qBound(1, 1 + static_cast<qint32>(static_cast<qint64>(x) * (frameCount - 1) / (width() - 1)), frameCount);
+    if (viewCount <= 0 || width() <= 0) return 1;
+    const qint32 frame = viewFirst + static_cast<qint32>(std::floor(static_cast<double>(x) * viewCount / width()));
+    return qBound(qMax(1, viewFirst), frame, qMin(frameCount, viewFirst + viewCount - 1));
 }
 
 void SegmentTimeline::paintEvent(QPaintEvent *)
@@ -184,31 +236,47 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
     painter.setFont(font);
     for (int index = 0; index < segments.size(); ++index) {
         const ExportSegment &segment = segments.at(index);
-        const QRect block(QPoint(xAtFrame(segment.start), bar.top()), QPoint(qMax(xAtFrame(segment.start) + 2,
-                                                                                    xAtFrame(segment.end)), bar.bottom()));
+        if (segment.end < viewFirst || segment.start >= viewFirst + viewCount) continue;
+        // (kept within reach of the painter however far it runs out of view)
+        const int blockLeft = qMax(-4, xAtFrame(segment.start));
+        const QRect block(QPoint(blockLeft, bar.top()),
+                          QPoint(qMin(width() + 4, qMax(xAtFrame(segment.start) + 2, xAtFrame(segment.end + 1) - 1)),
+                                 bar.bottom()));
         const bool current = currentFrame >= segment.start && currentFrame <= segment.end;
         QColor colour = colours[index % 2];
         painter.fillRect(block, current ? colour.lighter(130) : colour);
         painter.setPen(current ? QPen(Qt::white, 2) : QPen(colour.darker(150), 1));
         painter.drawRect(block.adjusted(0, 0, -1, -1));
-        // Its number, and how far its active area is moved where there is room
+        // Its number, and how far its active area is moved where there is
+        // room, in the part of it that is in view
+        const QRect shown = block.intersected(bar);
         QString label = QString::number(index + 1);
         QString offsets;
         if (segment.offsetX != 0) offsets += QStringLiteral("  X%1").arg(signedNumber(segment.offsetX));
         if (segment.offsetY != 0) offsets += QStringLiteral("  Y%1").arg(signedNumber(segment.offsetY));
         const QFontMetrics metrics(painter.font());
-        if (metrics.horizontalAdvance(label + offsets) + 8 <= block.width()) label += offsets;
-        if (metrics.horizontalAdvance(label) + 4 <= block.width()) {
+        if (metrics.horizontalAdvance(label + offsets) + 8 <= shown.width()) label += offsets;
+        if (metrics.horizontalAdvance(label) + 4 <= shown.width()) {
             painter.setPen(Qt::white);
-            painter.drawText(block.adjusted(0, 0, 0, -kContentStrip), Qt::AlignCenter, label);
+            painter.drawText(shown.adjusted(0, 0, 0, -kContentStrip), Qt::AlignCenter, label);
+        }
+    }
+
+    // Zoomed in far enough, each frame shows: a line between it and the next
+    const int frameWidth = viewCount > 0 ? width() / viewCount : 0;
+    if (frameWidth >= kFrameTickWidth) {
+        painter.setPen(QColor(0, 0, 0, 70));
+        for (qint32 frame = viewFirst + 1; frame < viewFirst + viewCount; ++frame) {
+            painter.drawLine(xAtFrame(frame), bar.top() + 1, xAtFrame(frame), bar.bottom() - kContentStrip);
         }
     }
 
     // What the measured frames hold: each measure stands for the frames up to the next
     if (!measures.isEmpty()) {
         const QRect strip(bar.left(), bar.bottom() - kContentStrip + 1, bar.width(), kContentStrip);
-        painter.fillRect(QRect(QPoint(xAtFrame(measures.first().frame), strip.top()),
-                               QPoint(xAtFrame(measures.last().frame), strip.bottom())), QColor(120, 120, 120));
+        painter.fillRect(QRect(QPoint(qMax(0, xAtFrame(measures.first().frame)), strip.top()),
+                               QPoint(qMin(width(), xAtFrame(measures.last().frame + 1) - 1), strip.bottom())),
+                         QColor(120, 120, 120));
         for (int index = 0; index < measures.size(); ++index) {
             const PictureAnalysis::FrameClass frameClass = measures.at(index).measure.frameClass;
             if (frameClass == PictureAnalysis::FrameClass::Picture) continue;
@@ -216,8 +284,13 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
             int last = index;
             while (last + 1 < measures.size() && measures.at(last + 1).measure.frameClass == frameClass) ++last;
             const qint32 endFrame = last + 1 < measures.size() ? measures.at(last + 1).frame : measures.at(last).frame;
-            const int left = xAtFrame(measures.at(index).frame);
-            painter.fillRect(QRect(QPoint(left, strip.top()), QPoint(qMax(left + 1, xAtFrame(endFrame)), strip.bottom())),
+            if (endFrame < viewFirst || measures.at(index).frame >= viewFirst + viewCount) {
+                index = last;
+                continue;
+            }
+            const int left = qMax(0, xAtFrame(measures.at(index).frame));
+            painter.fillRect(QRect(QPoint(left, strip.top()),
+                                   QPoint(qMin(width(), qMax(left + 1, xAtFrame(endFrame))), strip.bottom())),
                              frameClass == PictureAnalysis::FrameClass::Noise ? QColor(235, 125, 30) : QColor(0, 0, 0));
             index = last;
         }
@@ -246,7 +319,7 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
             painter.drawLine(first, top, first + 5, top);
         }
         if (detected.lastFrame > 0) {
-            const int last = xAtFrame(detected.lastFrame);
+            const int last = xAtFrame(detected.lastFrame + 1) - 1;
             painter.drawLine(last, top, last, bottom);
             painter.drawLine(last, top, last - 5, top);
         }
@@ -257,8 +330,15 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
         painter.setPen(QPen(QColor(255, 220, 0), 2, Qt::DashLine));
         painter.drawLine(xAtFrame(pendingStart), rect().top(), xAtFrame(pendingStart), rect().bottom());
     }
+    // The current frame: a line in the middle of it, and the frame itself
+    // once frames are wide enough to tell apart
+    const int frameLeft = xAtFrame(currentFrame);
+    const int frameRight = xAtFrame(currentFrame + 1);
+    if (frameWidth >= kFrameTickWidth) {
+        painter.fillRect(QRect(QPoint(frameLeft, bar.top()), QPoint(frameRight - 1, bar.bottom())), QColor(230, 40, 40, 90));
+    }
     painter.setPen(QPen(QColor(230, 40, 40), 2));
-    painter.drawLine(xAtFrame(currentFrame), rect().top(), xAtFrame(currentFrame), rect().bottom());
+    painter.drawLine((frameLeft + frameRight) / 2, rect().top(), (frameLeft + frameRight) / 2, rect().bottom());
 }
 
 void SegmentTimeline::mousePressEvent(QMouseEvent *event)
@@ -268,7 +348,28 @@ void SegmentTimeline::mousePressEvent(QMouseEvent *event)
 
 void SegmentTimeline::mouseMoveEvent(QMouseEvent *event)
 {
+    // (frameAtX keeps a drag past either end on the frames shown)
     if ((event->buttons() & Qt::LeftButton) && frameCount > 0) emit frameClicked(frameAtX(event->position().toPoint().x()));
+}
+
+// The wheel zooms about the pointer; with Shift, or turned sideways, it moves
+// along the timeline
+void SegmentTimeline::wheelEvent(QWheelEvent *event)
+{
+    const QPoint delta = event->angleDelta();
+    if (frameCount <= 0 || delta.isNull()) {
+        event->ignore();
+        return;
+    }
+    const bool sideways = qAbs(delta.x()) > qAbs(delta.y());
+    if (sideways || (event->modifiers() & Qt::ShiftModifier)) {
+        const double notches = (sideways ? delta.x() : delta.y()) / 120.0;
+        const qint32 step = qMax(1, viewCount / 8);
+        setView(viewFirst - qRound(notches * step), viewCount);
+    } else {
+        zoom(std::pow(1.5, delta.y() / 120.0), event->position().toPoint().x());
+    }
+    event->accept();
 }
 
 // --- EditSegmentsWidget ----------------------------------------------------
@@ -285,6 +386,40 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
 
     timeline = new SegmentTimeline(this);
     layout->addWidget(timeline);
+
+    // Under it: where the timeline is in the source when zoomed in, and the zoom
+    auto *zoomRow = new QHBoxLayout();
+    timelineScroll = new QScrollBar(Qt::Horizontal, this);
+    timelineScroll->setObjectName(QStringLiteral("timelineScrollBar"));
+    timelineScroll->setToolTip(tr("The part of the source the timeline shows"));
+    zoomRow->addWidget(timelineScroll, 1);
+    timelineViewLabel = new QLabel(this);
+    timelineViewLabel->setObjectName(QStringLiteral("timelineViewLabel"));
+    zoomRow->addWidget(timelineViewLabel);
+    const QString wheelTip = tr("The mouse wheel over the timeline zooms about the pointer; with Shift it moves along.");
+    const auto addZoomButton = [this, zoomRow](const QString &text, const QString &name, const QString &tip) {
+        auto *button = new QToolButton(this);
+        button->setText(text);
+        button->setObjectName(name);
+        button->setToolTip(tip);
+        button->setAutoRepeat(true);
+        zoomRow->addWidget(button);
+        return button;
+    };
+    zoomOutButton = addZoomButton(QStringLiteral("\u2212"), QStringLiteral("timelineZoomOutButton"),
+                                  tr("Zoom the timeline out.\n%1").arg(wheelTip));
+    zoomInButton = addZoomButton(QStringLiteral("+"), QStringLiteral("timelineZoomInButton"),
+                                 tr("Zoom the timeline in on the current frame, down to %1 frames across.\n%2")
+                                     .arg(kMinimumViewFrames).arg(wheelTip));
+    zoomAllButton = addZoomButton(tr("All"), QStringLiteral("timelineZoomAllButton"), tr("Show the whole source"));
+    zoomAllButton->setAutoRepeat(false);
+    layout->addLayout(zoomRow);
+    connect(zoomOutButton, &QToolButton::clicked, this, [this]() { timeline->zoom(0.5); });
+    connect(zoomInButton, &QToolButton::clicked, this, [this]() { timeline->zoom(2.0); });
+    connect(zoomAllButton, &QToolButton::clicked, this, [this]() { timeline->setView(1, frameCount); });
+    connect(timelineScroll, &QScrollBar::valueChanged, this,
+            [this](int value) { timeline->setView(value, timeline->viewFrames()); });
+    connect(timeline, &SegmentTimeline::viewChanged, this, &EditSegmentsWidget::refreshTimelineView);
 
     auto *controls = new QHBoxLayout();
     startButton = new QPushButton(tr("Segment start"), this);
@@ -352,9 +487,9 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     autoSegmentButton->setObjectName(QStringLiteral("autoSegmentButton"));
     autoSegmentButton->setToolTip(tr("Make the segments from the picture itself: from its first frame to its last, with a "
                                      "new segment each time the picture moves left or right (another recording or "
-                                     "source), offset to follow it.\n"
-                                     "The frame you are on keeps the active area it shows; the other segments are "
-                                     "moved to match it."));
+                                     "source).\n"
+                                     "Each segment's X offset puts the active area in the middle of its picture, so "
+                                     "the black at the left and at the right of it is the same."));
     firstFrameButton = new QPushButton(tr("Find first frame"), this);
     firstFrameButton->setObjectName(QStringLiteral("findFirstFrameButton"));
     firstFrameButton->setToolTip(tr("Go to the first frame of the content, after the static and black before it"));
@@ -381,9 +516,11 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     minimumShiftSpin->setObjectName(QStringLiteral("detectMinimumShiftSpinBox"));
     minimumShiftSpin->setRange(1.0, 100.0);
     minimumShiftSpin->setDecimals(0);
-    minimumShiftSpin->setValue(2.0);
+    minimumShiftSpin->setValue(1.0);
     minimumShiftSpin->setSuffix(tr(" samples"));
-    minimumShiftSpin->setToolTip(tr("How far the left edge of the picture must move, with the right edge going the same way, for a new segment.\n"
+    minimumShiftSpin->setToolTip(tr("How far the picture must move for a new segment, measured at the middle of its left "
+                                    "and right edges. At 1, the black on the two sides of a segment stays within about "
+                                    "2 samples of equal; a higher number makes fewer segments and lets it get more uneven.\n"
                                     "A move that lasts under 12 frames is taken for a dropout and ignored."));
     detection->addWidget(minimumShiftSpin);
     detection->addSpacing(16);
@@ -500,6 +637,7 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     }
 
     setSource(0, QString());
+    refreshTimelineView();
 }
 
 void EditSegmentsWidget::setSource(qint32 _frameCount, const QString &segmentsJson)
@@ -507,6 +645,7 @@ void EditSegmentsWidget::setSource(qint32 _frameCount, const QString &segmentsJs
     frameCount = _frameCount;
     pendingStart = 0;
     segments.clear();
+    timeline->setView(1, frameCount);  // a new source is shown whole
     // Measures belong to the source that is gone
     scan->setSource(PictureScan::Source());
     pendingAction = ScanAction::None;
@@ -533,6 +672,7 @@ void EditSegmentsWidget::setSource(qint32 _frameCount, const QString &segmentsJs
 void EditSegmentsWidget::setScanSource(const PictureScan::Source &source)
 {
     scan->setSource(source);
+    setActiveArea(source.geometry.activeVideoStart, source.geometry.activeVideoEnd);
     refresh();
 }
 
@@ -599,36 +739,25 @@ void EditSegmentsWidget::applyScanAction(ScanAction action, const PictureAnalysi
 
 void EditSegmentsWidget::applyAutoSegment(const PictureAnalysis::Result &result)
 {
-    // The frame under the playhead keeps the active area it shows, and the
-    // other runs are offset against its run. Outside the content, the longest
-    // run keeps the global area.
-    int reference = -1;
-    qint32 baseX = 0;
-    qint32 baseY = 0;
-    for (int index = 0; index < result.runs.size(); ++index) {
-        if (currentFrame >= result.runs.at(index).start && currentFrame <= result.runs.at(index).end) reference = index;
-    }
-    if (reference >= 0) {
-        if (const int shown = segmentAt(currentFrame); shown >= 0) {
-            baseX = segments.at(shown).offsetX;
-            baseY = segments.at(shown).offsetY;
-        }
-    } else {
-        reference = 0;
-        for (int index = 1; index < result.runs.size(); ++index) {
-            const PictureAnalysis::Run &run = result.runs.at(index);
-            const PictureAnalysis::Run &longest = result.runs.at(reference);
-            if (run.end - run.start > longest.end - longest.start) reference = index;
-        }
-    }
+    // Each run's active area goes in the middle of its picture, so that the
+    // black left and right of it is the same. An edge of the picture is where
+    // its level is halfway up, and sample n reaches from n - 0.5 to n + 0.5,
+    // so the area reaches from its start - 0.5 to its end - 0.5.
+    const double areaMiddle = (activeAreaStart + activeAreaEnd - 1) / 2.0;
+    bool placed = false;
+    for (const PictureAnalysis::Run &run : result.runs) placed = placed || run.hasEdges;
+    placed = placed && activeAreaEnd > activeAreaStart;
+    // Up and down is not detected: the segments keep what the one shown has
+    const int shown = segmentAt(currentFrame);
+    const qint32 offsetY = shown >= 0 ? segments.at(shown).offsetY : 0;
 
     QVector<ExportSegment> detected;
     for (const PictureAnalysis::Run &run : result.runs) {
         ExportSegment segment;
         segment.start = run.start;
         segment.end = run.end;
-        segment.offsetX = baseX + qRound(run.position - result.runs.at(reference).position);
-        segment.offsetY = baseY;
+        segment.offsetX = placed ? qRound(run.position - areaMiddle) : 0;
+        segment.offsetY = offsetY;
         detected.append(segment);
     }
     // The whole source in one piece with the global area needs no segment
@@ -675,6 +804,32 @@ void EditSegmentsWidget::setCurrentFrame(qint32 frame)
     if (currentFrame == frame) return;
     currentFrame = frame;
     refresh();
+}
+
+void EditSegmentsWidget::setActiveArea(qint32 start, qint32 end)
+{
+    activeAreaStart = start;
+    activeAreaEnd = end;
+}
+
+// The scroll bar and the zoom buttons, from what the timeline shows
+void EditSegmentsWidget::refreshTimelineView()
+{
+    const qint32 first = timeline->viewFirstFrame();
+    const qint32 frames = timeline->viewFrames();
+    const bool zoomed = frameCount > 0 && frames < frameCount;
+    {
+        const QSignalBlocker blocker(timelineScroll);
+        timelineScroll->setRange(1, qMax(1, frameCount - frames + 1));
+        timelineScroll->setPageStep(qMax(1, frames));
+        timelineScroll->setSingleStep(qMax(1, frames / 20));
+        timelineScroll->setValue(first);
+    }
+    timelineScroll->setEnabled(zoomed);
+    timelineViewLabel->setText(zoomed ? tr("Frames %1 to %2").arg(first).arg(first + frames - 1) : QString());
+    zoomOutButton->setEnabled(zoomed);
+    zoomAllButton->setEnabled(zoomed);
+    zoomInButton->setEnabled(frameCount > 0 && frames > qMin(frameCount, kMinimumViewFrames));
 }
 
 int EditSegmentsWidget::segmentAt(qint32 frame) const
