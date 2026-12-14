@@ -383,7 +383,7 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     minimumShiftSpin->setDecimals(0);
     minimumShiftSpin->setValue(2.0);
     minimumShiftSpin->setSuffix(tr(" samples"));
-    minimumShiftSpin->setToolTip(tr("How far both edges of the picture must move, the same way, for a new segment.\n"
+    minimumShiftSpin->setToolTip(tr("How far the left edge of the picture must move, with the right edge going the same way, for a new segment.\n"
                                     "A move that lasts under 12 frames is taken for a dropout and ignored."));
     detection->addWidget(minimumShiftSpin);
     detection->addSpacing(16);

@@ -70,8 +70,8 @@ struct Sample {
 };
 
 struct Options {
-    // How far both edges of the picture must move, the same way, for a new
-    // position (samples)
+    // How far the left edge of the picture must move (with the right edge
+    // going the same way) for a new position (samples)
     double minimumShift = 2.0;
     // Black frames count as content for the first and last frame
     bool blackIsContent = false;

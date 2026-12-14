@@ -58,17 +58,31 @@ struct Edges {
     double right = 0;
 };
 
-// Dark content at an edge puts that edge inside the picture, so a move is only
-// a move of the picture when both edges went the same way by the same amount
+// The position of the picture is its left edge. A line of the TBC starts at
+// its sync, so the left edge is a few microseconds from where the line is
+// aligned; the right edge is a whole line later and moves with the time base
+// and the width of the recording. On a real tape a move of the picture shows
+// as a clean step of the left edge, while the right edge goes the same way by
+// anything from a tenth of that to all of it, and wanders by itself.
+// So: the picture moved when its left edge moved and its right edge went the
+// same way, no more than kRightEdgeLag samples behind or ahead of it. Dark
+// content at an edge puts that edge inside the picture, which moves one edge
+// only, or both towards each other, or the left far more than the right: not
+// a move. A right edge that moves alone is a narrower or wider picture: the
+// same position.
+constexpr double kRightEdgeLag = 4.0;
+
 Relation compareEdges(const Edges &reference, const Edges &edges, double minimumShift)
 {
     const double left = edges.left - reference.left;
+    if (std::abs(left) < minimumShift) return Relation::Same;
     const double right = edges.right - reference.right;
-    const double mean = (left + right) / 2;
-    if (std::abs(left - right) <= std::max(minimumShift, 0.25 * std::abs(mean))) {
-        return std::abs(mean) >= minimumShift ? Relation::Shifted : Relation::Same;
+    const double follow = left > 0 ? right : -right;
+    if (follow >= 0.25 * minimumShift
+        && std::abs(left - right) <= std::max(minimumShift, 0.25 * std::abs(left)) + kRightEdgeLag) {
+        return Relation::Shifted;
     }
-    return std::abs(left) < minimumShift && std::abs(right) < minimumShift ? Relation::Same : Relation::Other;
+    return Relation::Other;
 }
 
 Edges medianEdges(const std::vector<Edges> &list)
@@ -341,6 +355,13 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
             }
             continue;
         }
+        // A frame in the new position whose right edge did not follow far
+        // enough to tell on its own: it is where the samples before it were
+        if (relation == Relation::Other && !pending.empty()
+            && compareEdges(edgesOf(pending.front()), edges, minimumShift) == Relation::Same) {
+            pending.push_back(index);
+            continue;
+        }
         // The same position, or dark content at an edge: still this run
         if (!pending.empty()) {
             verify(frameOf(current.lastSample), frameOf(index));
@@ -355,6 +376,20 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
         }
     }
     if (!pending.empty()) verify(frameOf(builds.back().lastSample), result.lastFrame + 1);
+
+    // A run's last samples that are nearer the next run's position (frames of
+    // it whose right edge did not follow far enough) are the next run's
+    for (size_t index = 0; index + 1 < builds.size(); ++index) {
+        const double own = builds[index].reference.left;
+        const double next = builds[index + 1].reference.left;
+        int &last = builds[index].lastSample;
+        while (last > builds[index].firstSample) {
+            const FrameMeasure &measure = samples.at(last).measure;
+            const bool hasEdges = measure.frameClass != FrameClass::Noise && measure.hasLeft && measure.hasRight;
+            if (hasEdges && std::abs(measure.left - own) <= std::abs(measure.left - next)) break;
+            --last;
+        }
+    }
 
     // Each boundary between runs: the first sample after a run's last one is
     // where it may end, so measure between them
@@ -413,12 +448,13 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
         }
     }
 
-    // --- How far each picture sits from the first: the middle of its edges,
-    // which is the shift when both moved, and is where the picture is when
-    // one of them did not. The same position is the same number, so slight
-    // differences do not add up over many runs. ---
-    double firstMiddle = 0;
-    bool haveFirstMiddle = false;
+    // --- How far each picture sits from the first: its left edge (see
+    // compareEdges). A position within half the minimum shift of an earlier
+    // one is that one, so a picture that flips between two places gets the
+    // same two numbers every time; a position between them (a recording a
+    // little off both) keeps its own. ---
+    double firstLeft = 0;
+    bool haveFirstLeft = false;
     for (size_t index = 0; index < pieces.size(); ++index) {
         Run run;
         run.start = pieces[index].start;
@@ -428,19 +464,17 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
             const Edges edges = reference(pieces[index]);
             run.left = edges.left;
             run.right = edges.right;
-            const double middle = (edges.left + edges.right) / 2;
-            if (!haveFirstMiddle) {
-                firstMiddle = middle;
-                haveFirstMiddle = true;
+            if (!haveFirstLeft) {
+                firstLeft = edges.left;
+                haveFirstLeft = true;
             }
-            run.position = middle - firstMiddle;
+            run.position = edges.left - firstLeft;
             double matchDistance = 0;
             bool matched = false;
             for (const Run &other : result.runs) {
                 if (!other.hasEdges) continue;
-                const double distance = std::abs(run.left - other.left) + std::abs(run.right - other.right);
-                if (compareEdges({other.left, other.right}, edges, minimumShift) == Relation::Same
-                    && (!matched || distance < matchDistance)) {
+                const double distance = std::abs(run.left - other.left);
+                if (distance < 0.5 * minimumShift && (!matched || distance < matchDistance)) {
                     run.position = other.position;
                     matchDistance = distance;
                     matched = true;
