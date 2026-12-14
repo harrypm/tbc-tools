@@ -324,8 +324,10 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     };
     startSpin = addSpin(tr("Start"), 1, 1, 1);
     startSpin->setObjectName(QStringLiteral("segmentStartSpinBox"));
+    startSpin->setKeyboardTracking(false);  // a typed number counts when it is finished, not at each digit
     endSpin = addSpin(tr("End"), 1, 1, 1);
     endSpin->setObjectName(QStringLiteral("segmentEndSpinBox"));
+    endSpin->setKeyboardTracking(false);
     const QString boundaryTip = tr("Where the segment under the current frame starts and ends. A segment that touches "
                                    "the next one keeps touching it: the boundary between them moves.");
     startSpin->setToolTip(boundaryTip);
@@ -493,7 +495,7 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
             segments[index].end = end;
             segmentsEdited();
             // Keep editing this segment if its range no longer covers the playhead
-            if (segmentAt(currentFrame) < 0) emit goToFrameRequested(start);
+            if (segmentAt(currentFrame) < 0) emit goToFrameRequested(currentFrame < start ? start : end);
         });
     }
 
@@ -687,7 +689,10 @@ void EditSegmentsWidget::setSegmentOffsets(int index, qint32 offsetX, qint32 off
 {
     if (index < 0 || index >= segments.size()) return;
     offsetY -= offsetY % 2;
-    if (segments.at(index).offsetX == offsetX && segments.at(index).offsetY == offsetY) return;
+    if (segments.at(index).offsetX == offsetX && segments.at(index).offsetY == offsetY) {
+        refresh();  // an odd number typed in goes back to the even one used
+        return;
+    }
     segments[index].offsetX = offsetX;
     segments[index].offsetY = offsetY;
     segmentsEdited();
@@ -733,15 +738,31 @@ void EditSegmentsWidget::refresh()
 
     updatingControls = true;
     for (QSpinBox *spin : {startSpin, endSpin, offsetXSpin, offsetYSpin}) spin->setEnabled(index >= 0);
-    startSpin->setRange(1, qMax(1, frameCount));
-    endSpin->setRange(1, qMax(1, frameCount));
     if (index >= 0) {
         const ExportSegment &segment = segments.at(index);
+        // The arrow keys only go where the segment can: its start between the
+        // end of the segment before (or the first frame) and its own end, its
+        // end between its start and the start of the next (or the last frame).
+        // A neighbour that touches gives up one frame and keeps touching.
+        qint32 lowest = 1;
+        if (index > 0) {
+            const ExportSegment &before = segments.at(index - 1);
+            lowest = before.end == segment.start - 1 ? before.start + 1 : before.end + 1;
+        }
+        qint32 highest = qMax(1, frameCount);
+        if (index + 1 < segments.size()) {
+            const ExportSegment &after = segments.at(index + 1);
+            highest = after.start == segment.end + 1 ? after.end - 1 : after.start - 1;
+        }
+        startSpin->setRange(lowest, segment.end);
+        endSpin->setRange(segment.start, qMax(segment.end, highest));
         startSpin->setValue(segment.start);
         endSpin->setValue(segment.end);
         offsetXSpin->setValue(segment.offsetX);
         offsetYSpin->setValue(segment.offsetY);
     } else {
+        startSpin->setRange(1, qMax(1, frameCount));
+        endSpin->setRange(1, qMax(1, frameCount));
         offsetXSpin->setValue(0);
         offsetYSpin->setValue(0);
     }
