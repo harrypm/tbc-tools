@@ -347,8 +347,10 @@ void testScanShifts()
     assert(result.runs.at(0).start == 101 && result.runs.at(0).end == 1000);
     assert(result.runs.at(1).start == 1001 && result.runs.at(1).end == 2000);
     assert(result.runs.at(2).start == 2001 && result.runs.at(2).end == 2900);
-    assert(std::abs(result.runs.at(1).position - 10.0) < 0.6);
-    assert(std::abs(result.runs.at(2).position) < 0.01);  // the same position is the same number
+    // the position is the middle of the picture
+    assert(std::abs(result.runs.at(0).position - 646.0) < 0.6);
+    assert(std::abs(result.runs.at(1).position - 656.0) < 0.6);
+    assert(std::abs(result.runs.at(2).position - result.runs.at(0).position) < 0.3);
     assert(tape.reads < 3000 / 25 + 80);
 
     // The picture flips between two positions 4 samples apart for stretches
@@ -382,9 +384,25 @@ void testScanShifts()
     assert(result.runs.size() == starts.size());
     for (int run = 0; run < result.runs.size(); ++run) {
         assert(result.runs.at(run).start == (run == 0 ? 1 : starts.at(run)));
-        assert(std::abs(result.runs.at(run).position - (run % 2 == 1 ? 4.2 : 0.0)) < 0.6);
+        assert(std::abs(result.runs.at(run).position - (run % 2 == 1 ? 648.8 : 644.55)) < 0.6);
     }
     assert(flips.reads < flips.frames / 25 + 40 * starts.size());
+
+    // Both edges place the picture. The left edge steps and the right hardly
+    // follows; the right edge alone goes 5 further out (a wider picture); the
+    // left edge alone goes 3 further in: each is a position, in the middle of
+    // its edges.
+    Tape edges;
+    edges.frames = 2000;
+    edges.spans = {picture(1, 500, 187, 1103.7), picture(501, 1000, 190.5, 1103.9), picture(1001, 1500, 190.5, 1108.9),
+                   picture(1501, 2000, 193.5, 1108.9)};
+    result = edges.scan(Scope::Whole, options, 25);
+    assert(result.isFinal() && result.runs.size() == 4);
+    const double middles[] = {645.35, 647.2, 649.7, 651.2};
+    for (int run = 0; run < 4; ++run) {
+        assert(result.runs.at(run).start == 1 + 500 * run && result.runs.at(run).end == 500 * (run + 1));
+        assert(std::abs(result.runs.at(run).position - middles[run]) < 0.3);
+    }
 }
 
 void testScanNotShifts()
@@ -402,6 +420,19 @@ void testScanNotShifts()
     Result result = tape.scan(Scope::Whole, options, 25);
     assert(result.isFinal() && result.runs.size() == 1);
     assert(result.runs.at(0).start == 1 && result.runs.at(0).end == 2000);
+    // The tape starts on the dark content: the run still sits where its
+    // whole picture does
+    assert(std::abs(result.runs.at(0).position - 646.0) < 0.6);
+
+    // A picture that gets narrower about the same middle (a fade, a
+    // recording with wider blanking), or with one edge that moves by less
+    // than twice the minimum, has not moved
+    Tape narrower;
+    narrower.frames = 1000;
+    narrower.spans = {picture(1, 500, 187, 1103), picture(501, 1000, 190, 1100)};
+    assert(narrower.scan(Scope::Whole, options, 25).runs.size() == 1);
+    narrower.spans = {picture(1, 500, 187, 1103), picture(501, 1000, 187, 1104.5)};
+    assert(narrower.scan(Scope::Whole, options, 25).runs.size() == 1);
 
     // Dropouts and static in the middle of the picture: not positions
     Tape glitches;
@@ -436,15 +467,15 @@ void testScanNotShifts()
     Tape small;
     small.frames = 1000;
     small.spans = {picture(1, 500), picture(501, 1000, 186.5, 1108.5)};
+    options.minimumShift = 2.0;
     assert(small.scan(Scope::Whole, options, 25).runs.size() == 1);
     options.minimumShift = 1.0;
     result = small.scan(Scope::Whole, options, 25);
     assert(result.runs.size() == 2 && result.runs.at(1).start == 501);
-    assert(std::abs(result.runs.at(1).position - 1.5) < 0.6);
-    options.minimumShift = 2.0;
+    assert(std::abs(result.runs.at(1).position - result.runs.at(0).position - 1.5) < 0.6);
 
-    // The new recording starts dark at the edge that moved out: the move is
-    // found from the other edge only if both agree, so it is not a shift
+    // One edge moves far and the other does not follow: dark content at that
+    // edge, not a shift
     Tape dark;
     dark.frames = 1000;
     dark.spans = {picture(1, 500), picture(501, 1000, 240, 1117)};

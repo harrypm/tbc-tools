@@ -3317,7 +3317,13 @@ void MainWindow::updateImageViewer()
     }
 
     // Update the current frame markers on the graphs (and the Edit tab timeline)
-    if (editSegmentsWidget) editSegmentsWidget->setCurrentFrame(currentFrameNumber);
+    if (editSegmentsWidget) {
+        editSegmentsWidget->setCurrentFrame(currentFrameNumber);
+        if (tbcSource.getIsSourceLoaded()) {
+            const TbcMetaData::VideoParameters global = tbcSource.getVideoParameters();
+            editSegmentsWidget->setActiveArea(global.activeVideoStart, global.activeVideoEnd);
+        }
+    }
     // Keep the Video Parameters dialog on the framing the picture shows: a
     // segment's in the Edit tab, the global one otherwise
     if (videoParametersDialog && tbcSource.getIsSourceLoaded()) {

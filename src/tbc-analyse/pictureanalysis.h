@@ -20,7 +20,8 @@
 //
 // The Edit tab uses this to find the first and last frame of picture and to
 // make a segment each time the picture moves sideways (a recording from
-// another machine or source), with the X offset that follows it.
+// another machine or source), with the X offset that centres the active area
+// on it.
 //
 // measureField() looks at one field; analyse() turns the measures of some of
 // the frames into the content range and the runs of one picture position, and
@@ -70,9 +71,10 @@ struct Sample {
 };
 
 struct Options {
-    // How far the left edge of the picture must move (with the right edge
-    // going the same way) for a new position (samples)
-    double minimumShift = 2.0;
+    // How far the middle of the picture's two edges must move for a new
+    // position (samples). A move of 1 puts 2 samples more black on one side
+    // than on the other.
+    double minimumShift = 1.0;
     // Black frames count as content for the first and last frame
     bool blackIsContent = false;
     // A position held for fewer frames is ignored (a dropout, a glitch)
@@ -83,7 +85,8 @@ struct Options {
 struct Run {
     qint32 start = 0;
     qint32 end = 0;
-    // Samples the picture sits to the right of the first run's
+    // Where the picture sits: the middle of its edges (samples along the
+    // line). An active area centred on it has the same black on each side.
     double position = 0;
     // The edges of the picture in the run (the median of what was measured)
     bool hasEdges = false;

@@ -51,37 +51,53 @@ constexpr double kBlackBrightIre = 15.0;
 constexpr double kBlackBrightFraction = 0.005;
 
 // How a frame's edges stand to those of a run
-enum class Relation { Same, Shifted, Other };
+enum class Relation {
+    Same,
+    Shifted,  // the picture in another position
+    Wider,    // an edge far further out, neither further in: the run's edges were inside its picture
+    Other,    // dark content at an edge
+};
 
 struct Edges {
     double left = 0;
     double right = 0;
 };
 
-// The position of the picture is its left edge. A line of the TBC starts at
-// its sync, so the left edge is a few microseconds from where the line is
-// aligned; the right edge is a whole line later and moves with the time base
-// and the width of the recording. On a real tape a move of the picture shows
-// as a clean step of the left edge, while the right edge goes the same way by
-// anything from a tenth of that to all of it, and wanders by itself.
-// So: the picture moved when its left edge moved and its right edge went the
-// same way, no more than kRightEdgeLag samples behind or ahead of it. Dark
-// content at an edge puts that edge inside the picture, which moves one edge
-// only, or both towards each other, or the left far more than the right: not
-// a move. A right edge that moves alone is a narrower or wider picture: the
-// same position.
+// The picture is placed by both its edges: its position is the middle of
+// them, and an active area centred on that has the same black on each side.
+// The picture is in a new position when that middle moved by the minimum
+// shift, which leaves twice as much more black on one side than on the other.
+// A picture that got narrower or wider about the same middle has not moved.
+//
+// (The edges are not equally steady. A line of the TBC starts at its sync, so
+// the left edge is a few microseconds from where the line is aligned and
+// steps cleanly when the picture moves. The right edge is a whole line later:
+// it follows by anything from a tenth of that step to all of it, and differs
+// by a few samples between recordings on its own. Both count, because both
+// show as black.)
+//
+// That holds for edges within kWidthChange of where they were, which is as
+// far as one recording's picture differs from another's, and for a picture
+// that moved further as a whole: both edges the same way, one no more than
+// kRightEdgeLag (and a share of the move) further than the other. Anything
+// else has an edge far from where it was without the other. Dark content at
+// an edge puts that edge inside the picture, so an edge far further in is
+// content, not a position. An edge far further out with the other no further
+// in says the opposite: the run itself was measured on dark content.
+constexpr double kWidthChange = 8.0;
 constexpr double kRightEdgeLag = 4.0;
 
 Relation compareEdges(const Edges &reference, const Edges &edges, double minimumShift)
 {
     const double left = edges.left - reference.left;
-    if (std::abs(left) < minimumShift) return Relation::Same;
     const double right = edges.right - reference.right;
-    const double follow = left > 0 ? right : -right;
-    if (follow >= 0.25 * minimumShift
-        && std::abs(left - right) <= std::max(minimumShift, 0.25 * std::abs(left)) + kRightEdgeLag) {
-        return Relation::Shifted;
+    const bool near = std::abs(left) <= kWidthChange && std::abs(right) <= kWidthChange;
+    const bool together = left * right > 0
+                          && std::abs(left - right) <= std::max(minimumShift, 0.25 * std::abs(left)) + kRightEdgeLag;
+    if (near || together) {
+        return std::abs(left + right) / 2 >= minimumShift ? Relation::Shifted : Relation::Same;
     }
+    if (left <= kWidthChange && right >= -kWidthChange) return Relation::Wider;
     return Relation::Other;
 }
 
@@ -337,20 +353,25 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
         }
         RunBuild &current = builds.back();
         const Relation relation = compareEdges(current.reference, edges, minimumShift);
-        if (relation == Relation::Shifted) {
+        if (relation == Relation::Shifted || relation == Relation::Wider) {
             if (!pending.empty() && compareEdges(edgesOf(pending.front()), edges, minimumShift) != Relation::Same) {
                 verify(frameOf(current.lastSample), frameOf(index));  // the earlier ones were another position
                 pending.clear();
             }
             pending.push_back(index);
             if (pending.size() >= 2 && frameOf(pending.back()) - frameOf(pending.front()) + 1 >= minimumRun) {
-                RunBuild next;
-                next.firstSample = pending.front();
-                next.lastSample = pending.back();
-                for (const int member : pending) next.all.push_back(edgesOf(member));
-                next.recent = next.all;
-                next.reference = medianEdges(next.recent);
-                builds.push_back(next);
+                std::vector<Edges> held;
+                for (const int member : pending) held.push_back(edgesOf(member));
+                if (compareEdges(current.reference, medianEdges(held), minimumShift) == Relation::Wider) {
+                    // The run was measured on dark content so far (a fade
+                    // in, a title on black): these are its picture's edges
+                    current.lastSample = pending.back();
+                    current.all = held;
+                    current.recent = held;
+                    current.reference = medianEdges(held);
+                } else {
+                    builds.push_back({pending.front(), pending.back(), held, held, medianEdges(held)});
+                }
                 pending.clear();
             }
             continue;
@@ -377,18 +398,23 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
     }
     if (!pending.empty()) verify(frameOf(builds.back().lastSample), result.lastFrame + 1);
 
-    // A run's last samples that are nearer the next run's position (frames of
-    // it whose right edge did not follow far enough) are the next run's
+    // Where a run really ends. Its last samples that are nearer the next
+    // run's edges (frames of it that did not differ enough to tell on their
+    // own) are the next run's; the samples after it that are nearer its own
+    // (the picture on its way, at a cut that takes a few frames) are still
+    // its own.
     for (size_t index = 0; index + 1 < builds.size(); ++index) {
-        const double own = builds[index].reference.left;
-        const double next = builds[index + 1].reference.left;
+        const Edges own = builds[index].reference;
+        const Edges next = builds[index + 1].reference;
+        const auto isOwn = [&](int sample) {
+            const FrameMeasure &measure = samples.at(sample).measure;
+            return measure.frameClass != FrameClass::Noise && measure.hasLeft && measure.hasRight
+                   && std::abs(measure.left - own.left) + std::abs(measure.right - own.right)
+                          <= std::abs(measure.left - next.left) + std::abs(measure.right - next.right);
+        };
         int &last = builds[index].lastSample;
-        while (last > builds[index].firstSample) {
-            const FrameMeasure &measure = samples.at(last).measure;
-            const bool hasEdges = measure.frameClass != FrameClass::Noise && measure.hasLeft && measure.hasRight;
-            if (hasEdges && std::abs(measure.left - own) <= std::abs(measure.left - next)) break;
-            --last;
-        }
+        while (last > builds[index].firstSample && !isOwn(last)) --last;
+        while (last + 1 < builds[index + 1].firstSample && isOwn(last + 1)) ++last;
     }
 
     // Each boundary between runs: the first sample after a run's last one is
@@ -448,13 +474,9 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
         }
     }
 
-    // --- How far each picture sits from the first: its left edge (see
-    // compareEdges). A position within half the minimum shift of an earlier
-    // one is that one, so a picture that flips between two places gets the
-    // same two numbers every time; a position between them (a recording a
-    // little off both) keeps its own. ---
-    double firstLeft = 0;
-    bool haveFirstLeft = false;
+    // --- Where each picture sits: the middle of its edges (see
+    // compareEdges). A run without edges of its own sits where the run before
+    // it does, or the first one that has them. ---
     for (size_t index = 0; index < pieces.size(); ++index) {
         Run run;
         run.start = pieces[index].start;
@@ -464,26 +486,16 @@ Result analyse(const QVector<Sample> &samples, const Options &options)
             const Edges edges = reference(pieces[index]);
             run.left = edges.left;
             run.right = edges.right;
-            if (!haveFirstLeft) {
-                firstLeft = edges.left;
-                haveFirstLeft = true;
-            }
-            run.position = edges.left - firstLeft;
-            double matchDistance = 0;
-            bool matched = false;
-            for (const Run &other : result.runs) {
-                if (!other.hasEdges) continue;
-                const double distance = std::abs(run.left - other.left);
-                if (distance < 0.5 * minimumShift && (!matched || distance < matchDistance)) {
-                    run.position = other.position;
-                    matchDistance = distance;
-                    matched = true;
-                }
-            }
+            run.position = (edges.left + edges.right) / 2;
         } else if (index > 0) {
             run.position = result.runs.at(index - 1).position;
         }
         result.runs.append(run);
+    }
+    for (int index = 0; index < result.runs.size(); ++index) {
+        if (!result.runs.at(index).hasEdges) continue;
+        for (int earlier = 0; earlier < index; ++earlier) result.runs[earlier].position = result.runs.at(index).position;
+        break;
     }
     return result;
 }
