@@ -125,7 +125,7 @@ struct ExportCommandLineOptions {
                                QCoreApplication::translate("main", "Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)"),
                                QCoreApplication::translate("main", "file")),
         timecodeRangesOption("timecode-ranges",
-                             QCoreApplication::translate("main", "The frames --timecode-mov and --timecode-srt cover, in place of --start/--length: 1-based first-last ranges joined in the order given, e.g. 1-250,400-600"),
+                             QCoreApplication::translate("main", "The frames --timecode-mov, --timecode-srt and --ffmetadata cover, in place of --start/--length: 1-based first-last ranges joined in the order given, e.g. 1-250,400-600"),
                              QCoreApplication::translate("main", "ranges")),
         ffmetadataNoVitcTimecodeOption("ffmetadata-no-vitc-timecode",
                                        QCoreApplication::translate("main", "Disable FFmpeg-style VITC timecode output in FFMETADATA")),
@@ -420,8 +420,9 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    // The frames of the timecode track files: the ranges given, else the
-    // --start/--length range, else everything
+    // The frames of the timecode track files and of the FFMETADATA
+    // chapters: the ranges given, else the --start/--length range, else
+    // everything
     QVector<QPair<qint32, qint32>> timecodeRanges;
     if (parser.isSet(options.timecodeRangesOption)) {
         for (const QString &range : parser.value(options.timecodeRangesOption).split(QLatin1Char(','))) {
@@ -478,7 +479,7 @@ int main(int argc, char *argv[])
     if (parser.isSet(options.writeFfmetadataOption)) {
         const QString &fileName = parser.value(options.writeFfmetadataOption);
         const bool includeVitcTimecode = !parser.isSet(options.ffmetadataNoVitcTimecodeOption);
-        if (!writeFfmetadata(metaData, fileName, startFrame, lengthFrames, includeVitcTimecode)) {
+        if (!writeFfmetadata(metaData, fileName, timecodeRanges, includeVitcTimecode)) {
             qCritical() << "Failed to write output file:" << fileName;
             return 1;
         }

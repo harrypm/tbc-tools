@@ -231,6 +231,25 @@ async def run_segmented_export(  # noqa: C901, PLR0912, PLR0915
             # no file: the frames have no timecode
             timecode_track = timecode_file.is_file()
 
+        # Nor do the parts' chapters (the disc's, and the markers set in
+        # tbc-analyse), which count from each part's start: one list is
+        # written for the frames kept, with times in the joined file.
+        chapters_file = work_dir / "chapters.ffmetadata"
+        if state.opts.export_metadata:
+            process = await asyncio.create_subprocess_exec(
+                str(state.file_helper.tools[ProcessName.TBC_EXPORT_METADATA]),
+                "--ffmetadata", str(chapters_file),
+                "--ffmetadata-no-vitc-timecode",
+                "--timecode-ranges",
+                ",".join(f"{s['start']}-{s['end']}" for s in segments),
+                str(state.file_helper.tbc_json.file_name),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            if await process.wait() != 0:
+                console.error("Writing the joined chapters failed.")
+                return False
+
         command = [
             str(state.file_helper.tools[ProcessName.FFMPEG]),
             "-hide_banner", "-loglevel", "error", "-y",
@@ -239,6 +258,8 @@ async def run_segmented_export(  # noqa: C901, PLR0912, PLR0915
         ]
         if timecode_track:
             command += ["-i", str(timecode_file)]
+        if state.opts.export_metadata:
+            command += ["-i", str(chapters_file), "-map_chapters", str(3 if timecode_track else 2)]
         # the concat demuxer drops the parts' global tags (tbc_tools_*,
         # timecode): take them from the first part
         command += ["-map_metadata", "1"]

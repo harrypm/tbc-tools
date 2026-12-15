@@ -47,12 +47,6 @@ static QString escapedString(const QString &unescapedString)
     return '\"' + escapedString.replace(QLatin1Char('\"'), QStringLiteral("\"\"")) + '\"';
 }
 
-struct UserMarker
-{
-    qint32 frame = -1;
-    QString comment;
-};
-
 qint32 jsonValueToInt(const QJsonValue &value, bool *ok = nullptr)
 {
     bool conversionOk = false;

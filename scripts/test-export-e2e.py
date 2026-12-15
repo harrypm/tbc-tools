@@ -77,6 +77,10 @@ FIXTURES = {
     # pal_yc5 with export segments set (as tbc-analyse's Edit tab saves them):
     # exported part by part with their framing, then joined
     "pal_segments": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    # pal_yc5 with markers set (as tbc-analyse saves them), alone and with the
+    # export segments of pal_segments: they become the file's chapters
+    "pal_markers": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    "pal_segments_markers": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     # one segment's framing moved past the picture edge (ffmpeg crop/pad shift)
     "pal_segments_edge": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     # A tape of two recordings between static and black, built at test time
@@ -209,6 +213,10 @@ FIXTURE_JSON_OVERRIDES = {
         {"start": 3, "end": 4, "offsetX": -200, "offsetY": 40}])},
 }
 FIXTURE_JSON_OVERRIDES["pal_segments_vitc"] = FIXTURE_JSON_OVERRIDES["pal_segments"]
+FIXTURE_JSON_OVERRIDES["pal_markers"] = {"UserMarkersJson": json.dumps([
+    {"frame": 2, "comment": "Intro"}, {"frame": 3, "comment": "Cut"}, {"frame": 4, "comment": ""}])}
+FIXTURE_JSON_OVERRIDES["pal_segments_markers"] = {**FIXTURE_JSON_OVERRIDES["pal_segments"],
+                                                  **FIXTURE_JSON_OVERRIDES["pal_markers"]}
 # VITC written into both fields of each frame: (timecode per frame, frames per second)
 FIXTURE_VITC = {
     # two frames, then a cut to another timecode
@@ -491,7 +499,7 @@ def run_bytes(cmd):
 
 
 def probe(env: Env, path: Path):
-    cmd = env.ffprobe + ["-v", "error", "-count_frames", "-show_entries",
+    cmd = env.ffprobe + ["-v", "error", "-count_frames", "-show_chapters", "-show_entries",
            "format=format_name:format_tags:stream=codec_type,codec_name,width,height,pix_fmt,field_order,display_aspect_ratio,"
            "nb_read_frames,sample_rate,channels", "-of", "json", str(path)]
     code, out, err = run(cmd, os.environ, None, 300)
@@ -692,6 +700,12 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
                      if p.get("stream_index") == tracks[0][0]]
             if texts != expect["timecode_cues"]:
                 problems.append(f"timecode cues {texts}, expected {expect['timecode_cues']}")
+    if expect.get("chapters") is not None:
+        # (title, seconds from the start of the file) of every chapter
+        chapters = [(c.get("tags", {}).get("title"), round(float(c["start_time"]), 2))
+                    for c in data.get("chapters", [])]
+        if chapters != expect["chapters"]:
+            problems.append(f"chapters {chapters}, expected {expect['chapters']}")
     if expect.get("format_tag"):
         tags = {k.lower() for k in data.get("format", {}).get("tags", {})}
         if expect["format_tag"] not in tags:
@@ -916,6 +930,18 @@ def cli_cases(env: Env, level: str):
         ("segments-timecode-mkv", "pal_segments_vitc", ["--export-metadata"],
          {"frames": 4, "ext": "mkv",
           "timecode_cues": FIXTURE_VITC["pal_segments_vitc"][0][:2] + FIXTURE_VITC["pal_segments_vitc"][0][3:]}),
+        # Every marker is a chapter running to the next one, after a "Start"
+        # chapter for the frames before the first. Joined, the chapters sit
+        # where their frames land: frame 3 is cut, so "Cut" has no chapter,
+        # and frame 4 is the joined file's third frame.
+        ("chapters-markers", "pal_markers", ["--export-metadata", "--length", "5"],
+         {"frames": 5, "ext": "mkv", "chapters": [("Start", 0.0), ("Intro", 0.04), ("Cut", 0.08), ("User Marker (4)", 0.12)]}),
+        ("chapters-markers-mov", "pal_markers", ["--export-metadata", "--profile", "prores_hq", "--length", "5"],
+         {"frames": 5, "ext": "mov", "chapters": [("Start", 0.0), ("Intro", 0.04), ("Cut", 0.08), ("User Marker (4)", 0.12)]}),
+        ("segments-chapters-mkv", "pal_segments_markers", ["--export-metadata"],
+         {"frames": 4, "ext": "mkv", "chapters": [("Start", 0.0), ("Intro", 0.04), ("User Marker (4)", 0.08)]}),
+        ("segments-chapters-mov", "pal_segments_markers", ["--export-metadata", "--profile", "prores_hq"],
+         {"frames": 4, "ext": "mov", "chapters": [("Start", 0.0), ("Intro", 0.04), ("User Marker (4)", 0.08)]}),
     ]
     decoders = [("PAL2D", "pal_yc"), ("TRANSFORM2D", "pal_cvbs"), ("TRANSFORM3D", "pal_cvbs"),
                 ("NTSC1D", "ntsc_cvbs"), ("NTSC2D", "ntsc_cvbs"), ("NTSC3D", "ntsc_ld"),
@@ -933,7 +959,8 @@ def cli_cases(env: Env, level: str):
                 "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
                 "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined",
                 "segments-mkv", "segments-mxf-prores", "segments-past-edge", "segments-d1",
-                "segments-timecode-mov", "segments-timecode-mkv"}
+                "segments-timecode-mov", "segments-timecode-mkv",
+                "chapters-markers", "chapters-markers-mov", "segments-chapters-mkv", "segments-chapters-mov"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
         audio = expect.pop("_audio", 0)
@@ -1218,9 +1245,12 @@ def gui_cases(env: Env, level: str):
     moved_start = content_start + AUTOSEG_LAYOUT[2][1]
     content_end = moved_start + AUTOSEG_LAYOUT[3][1] - 1
     ffv1_case("gui-segments-auto", [], fixture="pal_autoseg",
-              edit=[{"frame": content_start + 1}, {"click": "autoSegmentButton"}, {"click": "findLastFrameButton"}],
+              edit=[{"frame": content_start + 1}, {"click": "autoSegmentButton"}, {"click": "findLastFrameButton"},
+                    {"click": "segmentMarkersButton"}],
               expect={"frames": content_end - content_start + 1, "format_tag": "tbc_segments",
-                      "edit_frame": content_end,
+                      "edit_frame": content_end, "markers": [content_start, moved_start],
+                      "chapters": [("Segment 1", 0.0),
+                                   ("Segment 2", round((moved_start - content_start) / 25, 2))],
                       "segments": [{"start": content_start, "end": moved_start - 1, "offsetX": AUTOSEG_CENTRE},
                                    {"start": moved_start, "end": content_end,
                                     "offsetX": AUTOSEG_CENTRE + AUTOSEG_SHIFT}]})
@@ -1267,6 +1297,8 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     edit_state = result.get("edit", {})
     if "segments" in case.expect and edit_state.get("segments") != case.expect["segments"]:
         problems.append(f"segments are {edit_state.get('segments')}, expected {case.expect['segments']}")
+    if "markers" in case.expect and edit_state.get("markers") != case.expect["markers"]:
+        problems.append(f"markers are at {edit_state.get('markers')}, expected {case.expect['markers']}")
     if "edit_frame" in case.expect and edit_state.get("frame") != case.expect["edit_frame"]:
         problems.append(f"the Edit tab is on frame {edit_state.get('frame')}, expected {case.expect['edit_frame']}")
     # the status readout comes from the exporter's progress display, drawn for
