@@ -37,6 +37,7 @@
 
 #include "editsegmentswidget.h"
 #include "exportdialog.h"
+#include "timelinemarkerslider.h"
 #include "vbiexportdialog.h"
 
 #if defined(Q_OS_WIN)
@@ -622,6 +623,12 @@ void E2EExportDriver::finish(bool ok, const QString &reason)
         editState.insert(QStringLiteral("frame"), edit->currentFrameNumber());
         if (auto *status = edit->findChild<QLabel *>(QStringLiteral("detectStatusLabel"))) {
             editState.insert(QStringLiteral("status"), status->text());
+        }
+        // the markers on the position slider (slider positions: frames, as the driver never shows fields)
+        if (auto *slider = mainWindow->findChild<TimelineMarkerSlider *>()) {
+            QJsonArray markers;
+            for (const qint32 frame : slider->noteFrames()) markers.append(frame);
+            editState.insert(QStringLiteral("markers"), markers);
         }
         result.insert(QStringLiteral("edit"), editState);
     }

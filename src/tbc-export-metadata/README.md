@@ -23,7 +23,7 @@ tbc-export-metadata exports and converts metadata from TBC files into various hu
 - `--timecode-csv <file>`: Write the per-frame timecode track rebuilt from VITC as CSV (misreads dropped, unread frames counted on, a new run at each break)
 - `--timecode-mov <file>`: Write the timecode track as a QuickTime file holding only a timecode track, one sample per unbroken run (for muxing into a MOV)
 - `--timecode-srt <file>`: Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)
-- `--timecode-ranges <ranges>`: The frames `--timecode-mov` and `--timecode-srt` cover, in place of `--start`/`--length`: 1-based first-last ranges joined in the order given, e.g. `1-250,400-600`
+- `--timecode-ranges <ranges>`: The frames `--timecode-mov`, `--timecode-srt` and `--ffmetadata` cover, in place of `--start`/`--length`: 1-based first-last ranges joined in the order given, e.g. `1-250,400-600`. FFMETADATA chapter times are then positions in the joined output
 - `--ffmetadata-no-vitc-timecode`: Disable writing FFmpeg-style VITC `timecode` in FFMETADATA output
 - `--closed-captions <file>`: Write closed captions as Scenarist SCC V1.0 format
 
@@ -72,7 +72,7 @@ tbc-export-metadata [options] <input>
 - `--timecode-csv <file>`: Write the per-frame timecode track rebuilt from VITC as CSV (misreads dropped, unread frames counted on, a new run at each break)
 - `--timecode-mov <file>`: Write the timecode track as a QuickTime file holding only a timecode track, one sample per unbroken run (for muxing into a MOV)
 - `--timecode-srt <file>`: Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)
-- `--timecode-ranges <ranges>`: The frames `--timecode-mov` and `--timecode-srt` cover, in place of `--start`/`--length`: 1-based first-last ranges joined in the order given, e.g. `1-250,400-600`
+- `--timecode-ranges <ranges>`: The frames `--timecode-mov`, `--timecode-srt` and `--ffmetadata` cover, in place of `--start`/`--length`: 1-based first-last ranges joined in the order given, e.g. `1-250,400-600`. FFMETADATA chapter times are then positions in the joined output
 - `--ffmetadata-no-vitc-timecode`: Disable writing FFmpeg-style VITC `timecode` in FFMETADATA output
 - `--closed-captions <file>`: Write closed captions as Scenarist SCC V1.0 format
 
@@ -170,6 +170,8 @@ START=100
 END=250
 title=Chapter 2
 ```
+
+Markers set in tbc-analyse are chapters too, one for each: titled with the marker's comment (`User Marker (<frame>)` without one) and running to the next chapter or the end. If the first chapter does not begin on the first frame written, the frames before it are a chapter titled `Start`. With `--timecode-ranges` the times are positions in the joined output, and a chapter that carries on from one range into the next is written once.
 
 ## Technical Details
 

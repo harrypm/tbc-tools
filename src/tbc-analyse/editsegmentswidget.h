@@ -127,6 +127,8 @@ signals:
     // The list changed: the new UserSegmentsJson (empty when there are none)
     void segmentsChanged(const QString &segmentsJson);
     void goToFrameRequested(qint32 frame);
+    // "Markers from segments": the first frame of each segment, in order
+    void markersRequested(const QVector<qint32> &segmentStarts);
 
 private:
     QVBoxLayout *viewerLayout = nullptr;
@@ -141,6 +143,7 @@ private:
     QPushButton *removeButton = nullptr;
     QPushButton *previousBoundaryButton = nullptr;
     QPushButton *nextBoundaryButton = nullptr;
+    QPushButton *markersButton = nullptr;
     QSpinBox *startSpin = nullptr;
     QSpinBox *endSpin = nullptr;
     QSpinBox *offsetXSpin = nullptr;

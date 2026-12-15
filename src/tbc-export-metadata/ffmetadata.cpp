@@ -24,6 +24,7 @@
 
 #include "ffmetadata.h"
 
+#include "csv.h"
 #include "navigation.h"
 #include "timecodestream.h"
 
@@ -32,6 +33,7 @@
 #include <QFile>
 #include <QRegularExpression>
 #include <QTextStream>
+#include <limits>
 #include <vector>
 
 #include "tbc/logging.h"
@@ -43,6 +45,7 @@ struct FfmetadataChapter {
     qint32 endFieldExclusive = 0;
     QString title;
     QString comment;
+    bool marker = false;
 };
 
 QString escapeFfmetadataValue(const QString &value)
@@ -124,6 +127,7 @@ bool clipChapterToRange(const FfmetadataChapter &source,
     result->endFieldExclusive = qMin(source.endFieldExclusive, clipEndFieldExclusive);
     result->title = source.title;
     result->comment = source.comment;
+    result->marker = source.marker;
     return result->endFieldExclusive > result->startField;
 }
 
@@ -193,8 +197,7 @@ void insertMarkerChapterWithoutOverlap(std::vector<FfmetadataChapter> *chapters,
 
 bool writeFfmetadata(TbcMetaData &metaData,
                      const QString &fileName,
-                     qint32 startFrameOneBased,
-                     qint32 lengthFrames,
+                     const QVector<QPair<qint32, qint32>> &frameRanges,
                      bool includeVitcTimecode)
 {
     const auto videoParameters = metaData.getVideoParameters();
@@ -202,15 +205,29 @@ bool writeFfmetadata(TbcMetaData &metaData,
     // Select the appropriate timebase to make 0-based field numbers work
     const QString timeBase = (videoParameters.system == PAL || videoParameters.system == SECAM || videoParameters.system == MESECAM) ? "1/50" : "1001/60000";
 
-    qint32 exportStartField = 0;
-    qint32 exportEndFieldExclusive = 0;
-    if (!getFieldRangeForFrames(metaData,
-                                startFrameOneBased,
-                                lengthFrames,
-                                &exportStartField,
-                                &exportEndFieldExclusive)) {
-        tbcDebug(QStringLiteral("writeFfmetadata: Could not resolve export start/length range"));
-        return false;
+    // The parts of the source that are exported, one after the other
+    struct Span {
+        qint32 startField = 0;
+        qint32 endFieldExclusive = 0;
+        qint32 outputField = 0;  // where startField is in the output
+    };
+    std::vector<Span> spans;
+    qint32 outputFields = 0;
+    for (const QPair<qint32, qint32> &range : frameRanges.isEmpty()
+                                                  ? QVector<QPair<qint32, qint32>>{{1, std::numeric_limits<qint32>::max()}}
+                                                  : frameRanges) {
+        Span span;
+        if (!getFieldRangeForFrames(metaData,
+                                    range.first,
+                                    range.second - range.first + 1,
+                                    &span.startField,
+                                    &span.endFieldExclusive)) {
+            tbcDebug(QStringLiteral("writeFfmetadata: Could not resolve export start/length range"));
+            return false;
+        }
+        span.outputField = outputFields;
+        outputFields += span.endFieldExclusive - span.startField;
+        spans.push_back(span);
     }
 
     // The timecode of the first exported frame. It need not have been read
@@ -218,10 +235,10 @@ bool writeFfmetadata(TbcMetaData &metaData,
     QString vitcTimecode;
     if (includeVitcTimecode) {
         const TimecodeStream timecodeStream = TimecodeStream::fromVitc(metaData);
-        const qint32 firstFrame = qMax<qint32>(1, startFrameOneBased) - 1;
+        const qint32 firstFrame = (frameRanges.isEmpty() ? 1 : frameRanges.first().first) - 1;
         vitcTimecode = timecodeStream.timecodeAt(firstFrame).toString();
         if (!vitcTimecode.isEmpty()) {
-            const qint32 frameCount = (exportEndFieldExclusive - exportStartField) / 2;
+            const qint32 frameCount = (spans.front().endFieldExclusive - spans.front().startField) / 2;
             const qint32 lastFrame = qBound<qint32>(firstFrame, firstFrame + frameCount - 1,
                                                     static_cast<qint32>(timecodeStream.frames().size()) - 1);
             const TimecodeStream::Run &run = timecodeStream.runs()[timecodeStream.frames()[firstFrame].run];
@@ -234,46 +251,75 @@ bool writeFfmetadata(TbcMetaData &metaData,
         }
     }
 
-    // Extract navigation information
+    // The chapters of the whole source: the disc's, and one from each of the
+    // user's markers
     const NavigationInfo navInfo(metaData);
-    std::vector<FfmetadataChapter> chapters;
-    chapters.reserve(navInfo.chapters.size() + 1);
-
+    std::vector<FfmetadataChapter> sourceChapters;
+    sourceChapters.reserve(navInfo.chapters.size() + 1);
     for (const auto &chapter : navInfo.chapters) {
         FfmetadataChapter candidate;
         candidate.startField = chapter.startField;
         candidate.endFieldExclusive = chapter.endField;
         candidate.title = QStringLiteral("Chapter %1").arg(chapter.number);
-        FfmetadataChapter clipped;
-        if (clipChapterToRange(candidate, exportStartField, exportEndFieldExclusive, &clipped)) {
-            chapters.push_back(clipped);
+        if (candidate.endFieldExclusive > candidate.startField) {
+            sourceChapters.push_back(candidate);
+        }
+    }
+    for (const UserMarker &marker : userMarkersFromVideoParameters(videoParameters, metaData.getNumberOfFrames())) {
+        FfmetadataChapter markerChapter;
+        if (!getFieldRangeForFrames(metaData,
+                                    marker.frame,
+                                    1,
+                                    &markerChapter.startField,
+                                    &markerChapter.endFieldExclusive)) {
+            continue;
+        }
+        markerChapter.marker = true;
+        markerChapter.comment = marker.comment.trimmed();
+        markerChapter.title = markerChapter.comment.isEmpty()
+                                  ? QStringLiteral("User Marker (%1)").arg(marker.frame)
+                                  : markerChapter.comment;
+        insertMarkerChapterWithoutOverlap(&sourceChapters, markerChapter);
+    }
+    // A marker's chapter runs up to the next chapter: the next marker, the
+    // rest of the disc chapter it is in, or the end. A player then shows it
+    // for everything it leads into.
+    for (size_t index = 0; index < sourceChapters.size(); ++index) {
+        if (sourceChapters[index].marker) {
+            sourceChapters[index].endFieldExclusive = index + 1 < sourceChapters.size()
+                                                           ? sourceChapters[index + 1].startField
+                                                           : videoParameters.numberOfSequentialFields;
         }
     }
 
-    if (videoParameters.userMarkerSelection > 0) {
-        const qint32 markerFrame = videoParameters.userMarkerSelection;
-        qint32 markerStartField = 0;
-        qint32 markerEndFieldExclusive = 0;
-        if (getFieldRangeForFrames(metaData,
-                                   markerFrame,
-                                   1,
-                                   &markerStartField,
-                                   &markerEndFieldExclusive)) {
-            FfmetadataChapter markerChapter;
-            markerChapter.startField = markerStartField;
-            markerChapter.endFieldExclusive = markerEndFieldExclusive;
-            markerChapter.comment = videoParameters.userMarkerComment.trimmed();
-            markerChapter.title = markerChapter.comment.isEmpty()
-                                      ? QStringLiteral("User Marker (%1)").arg(markerFrame)
-                                      : markerChapter.comment;
-            FfmetadataChapter clippedMarker;
-            if (clipChapterToRange(markerChapter,
-                                   exportStartField,
-                                   exportEndFieldExclusive,
-                                   &clippedMarker)) {
-                insertMarkerChapterWithoutOverlap(&chapters, clippedMarker);
+    // As they fall in the output: fields count from 0 at its start. A
+    // chapter that carries on from one part into the next stays one chapter.
+    std::vector<FfmetadataChapter> chapters;
+    for (const Span &span : spans) {
+        for (const FfmetadataChapter &chapter : sourceChapters) {
+            FfmetadataChapter clipped;
+            if (!clipChapterToRange(chapter, span.startField, span.endFieldExclusive, &clipped)) {
+                continue;
+            }
+            clipped.startField += span.outputField - span.startField;
+            clipped.endFieldExclusive += span.outputField - span.startField;
+            if (!chapters.empty() && chapters.back().endFieldExclusive == clipped.startField
+                && chapters.back().title == clipped.title && chapters.back().comment == clipped.comment) {
+                chapters.back().endFieldExclusive = clipped.endFieldExclusive;
+            } else {
+                chapters.push_back(clipped);
             }
         }
+    }
+
+    // What comes before the first chapter gets one of its own: a MOV's
+    // chapter track has no gaps, so its first chapter would otherwise read
+    // as starting at 0 and a jump to it would land on the wrong frame.
+    if (!chapters.empty() && chapters.front().startField > 0) {
+        FfmetadataChapter lead;
+        lead.endFieldExclusive = chapters.front().startField;
+        lead.title = QStringLiteral("Start");
+        chapters.insert(chapters.begin(), lead);
     }
 
     // Open the output file
@@ -298,8 +344,8 @@ bool writeFfmetadata(TbcMetaData &metaData,
         stream << "\n";
         stream << "[CHAPTER]\n";
         stream << "TIMEBASE=" << timeBase << "\n";
-        stream << "START=" << (chapter.startField - exportStartField) << "\n";
-        stream << "END=" << (chapter.endFieldExclusive - exportStartField - 1) << "\n";
+        stream << "START=" << chapter.startField << "\n";
+        stream << "END=" << (chapter.endFieldExclusive - 1) << "\n";
         stream << "title=" << escapeFfmetadataValue(chapter.title) << "\n";
         if (!chapter.comment.isEmpty()) {
             stream << "comment=" << escapeFfmetadataValue(chapter.comment) << "\n";
@@ -310,11 +356,13 @@ bool writeFfmetadata(TbcMetaData &metaData,
         // Write the stop codes, as comments
         // XXX Is there a way to represent these properly?
         stream << "\n";
-        for (qint32 field : navInfo.stopCodes) {
-            if (field < exportStartField || field >= exportEndFieldExclusive) {
-                continue;
+        for (const Span &span : spans) {
+            for (qint32 field : navInfo.stopCodes) {
+                if (field < span.startField || field >= span.endFieldExclusive) {
+                    continue;
+                }
+                stream << "; Stop code at " << (field - span.startField + span.outputField) << "\n";
             }
-            stream << "; Stop code at " << (field - exportStartField) << "\n";
         }
     }
 

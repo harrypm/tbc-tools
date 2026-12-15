@@ -524,6 +524,22 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
                                     "A move that lasts under 12 frames is taken for a dropout and ignored."));
     detection->addWidget(minimumShiftSpin);
     detection->addSpacing(16);
+    markersButton = new QPushButton(tr("Markers from segments"), this);
+    markersButton->setObjectName(QStringLiteral("segmentMarkersButton"));
+    markersButton->setToolTip(tr("Put a marker on the first frame of each segment, named \"Segment 1\", \"Segment 2\", ...\n"
+                                 "Markers show on the position slider, and the skip buttons beside Play jump from one "
+                                 "to the next. An export with metadata writes them as chapters.\n"
+                                 "Pressing this again replaces the markers it made before; markers you added or renamed "
+                                 "yourself stay."));
+    detection->addWidget(markersButton);
+    connect(markersButton, &QPushButton::clicked, this, [this]() {
+        QVector<qint32> segmentStarts;
+        for (const ExportSegment &segment : segments) segmentStarts.append(segment.start);
+        emit markersRequested(segmentStarts);
+        scanLabel->setText(tr("Markers set on the %1 segment starts: the skip buttons beside Play jump between them.")
+                               .arg(segmentStarts.size()));
+    });
+    detection->addSpacing(16);
 
     scanProgress = new QProgressBar(this);
     scanProgress->setMaximumWidth(220);
@@ -884,6 +900,7 @@ void EditSegmentsWidget::refresh()
     startButton->setEnabled(frameCount > 0);
     endButton->setEnabled(pendingStart > 0);
     removeButton->setEnabled(index >= 0);
+    markersButton->setEnabled(!segments.isEmpty());
     const bool canDetect = frameCount > 0 && scan->hasSource() && !scan->isRunning();
     for (QWidget *control : {static_cast<QWidget *>(autoSegmentButton), static_cast<QWidget *>(firstFrameButton),
                              static_cast<QWidget *>(lastFrameButton), static_cast<QWidget *>(contentCombo),

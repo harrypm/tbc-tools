@@ -43,6 +43,19 @@ bool writeVitsCsv(TbcMetaData &metaData, const QString &fileName);
 */
 bool writeVbiCsv(TbcMetaData &metaData, const QString &fileName);
 
+struct UserMarker
+{
+    qint32 frame = -1;
+    QString comment;
+};
+
+/*!
+    The user's markers in frame order: the list in UserMarkersJson and the
+    older single marker. Frames are clamped to totalFrames when it is known.
+*/
+QVector<UserMarker> userMarkersFromVideoParameters(const TbcMetaData::VideoParameters &videoParameters,
+                                                   qint32 totalFrames);
+
 /*!
     Write user markers as a CSV log file.
 

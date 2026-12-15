@@ -25,7 +25,9 @@
 #ifndef FFMETADATA_H
 #define FFMETADATA_H
 
+#include <QPair>
 #include <QString>
+#include <QVector>
 #include <QtGlobal>
 
 #include "tbcmetadata.h"
@@ -37,10 +39,12 @@
     metadata for chapter-supporting formats like Matroska.
     Format description: <https://ffmpeg.org/ffmpeg-formats.html#Metadata-1>
 
-    @param startFrameOneBased Optional 1-based start frame for range export.
-           Pass a value < 1 to export from the first frame.
-    @param lengthFrames Optional frame length for range export.
-           Pass a value < 1 to export to the end of the input.
+    Chapters are the disc's chapters and the user's markers; a marker's
+    chapter runs up to the next chapter.
+
+    @param frameRanges The frames exported: 1-based first-last ranges, joined
+           in the order given (an export of segments). Chapter times are
+           positions in that output. Empty for the whole input.
     @param includeVitcTimecode When true, include FFmpeg-style VITC timecode
            in the output header when available.
 
@@ -48,8 +52,7 @@
 */
 bool writeFfmetadata(TbcMetaData &metaData,
                      const QString &fileName,
-                     qint32 startFrameOneBased = -1,
-                     qint32 lengthFrames = -1,
+                     const QVector<QPair<qint32, qint32>> &frameRanges = {},
                      bool includeVitcTimecode = true);
 
 #endif

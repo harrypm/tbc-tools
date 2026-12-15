@@ -235,6 +235,11 @@ To adjust:
 * **Start** and **End** change the segment under the current frame. A segment that touches its neighbour keeps touching it (the boundary between them moves, no frame is dropped or doubled), and a segment cannot run into the next one.
 * **X offset** and **Y offset** set how far the active area is moved for that segment, the same values as dragging the area sets. Y is even.
 
+To jump from segment to segment:
+
+* **Markers from segments** puts a marker on the first frame of each segment, named `Segment 1`, `Segment 2` and so on. They are ordinary markers: blue lines on the position slider, listed in the Marker Viewer, and the skip buttons beside Play go to the previous and the next one (on a source without LaserDisc chapters). Press it again after changing the segments: the markers it made before are replaced, and markers you added or renamed yourself stay. Save the metadata to keep them.
+* An export with metadata writes every marker as a chapter of the file, so a player can jump the same way. A chapter runs from its marker to the next one, and the frames before the first marker are a chapter called `Start`. In a segmented export the chapters are at the places their frames have in the joined file, and a marker on a frame that is cut has none.
+
 ## Export tab and unsaved metadata changes
 
 When exporting from inside tbc-analyse, the current in-memory settings are used even if you have not run Save Metadata.

@@ -12,6 +12,7 @@ class TimelineMarkerSlider : public QSlider
 public:
     explicit TimelineMarkerSlider(QWidget *parent = nullptr);
     void setMarkerFrames(qint32 inFrame, qint32 outFrame, const QVector<qint32> &noteFrames);
+    const QVector<qint32> &noteFrames() const { return noteFrames_; }
 
 protected:
     void paintEvent(QPaintEvent *event) override;

@@ -1490,6 +1490,29 @@ MainWindow::MainWindow(QString inputFilenameParam, bool metadataOnlyParam, QWidg
         updateMetadataStatusPanel();
         updateImage();
     });
+    connect(editSegmentsWidget, &EditSegmentsWidget::markersRequested, this, [this](const QVector<qint32> &segmentStarts) {
+        if (!tbcSource.getIsSourceLoaded()) return;
+        const qint32 totalFrames = qMax<qint32>(1, tbcSource.getNumberOfFrames());
+        TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
+        // The markers made here before go; the ones the user added or renamed stay
+        static const QRegularExpression madeHere(QStringLiteral("^Segment \\d+$"));
+        QVector<UserNoteMarker> markers;
+        for (const UserNoteMarker &marker : userNoteMarkersFromVideoParameters(videoParameters, totalFrames)) {
+            if (!madeHere.match(marker.comment).hasMatch()) markers.append(marker);
+        }
+        for (qint32 index = 0; index < segmentStarts.size(); ++index) {
+            if (noteMarkerIndexForFrame(markers, segmentStarts.at(index)) < 0) {
+                markers.append({segmentStarts.at(index), QStringLiteral("Segment %1").arg(index + 1)});
+            }
+        }
+        if (applyUserNoteMarkersToVideoParameters(videoParameters, normaliseUserNoteMarkers(markers, totalFrames))) {
+            tbcSource.setVideoParameters(videoParameters);
+            ui->actionSave_Metadata->setEnabled(true);
+            updateTimelineMarkers();
+            updateNotesViewerState();
+            updateMetadataStatusPanel();
+        }
+    });
     connect(editSegmentsWidget, &EditSegmentsWidget::goToFrameRequested, this, [this](qint32 frameNumber) {
         if (!tbcSource.getIsSourceLoaded()) return;
         setPlaybackRunning(false);
