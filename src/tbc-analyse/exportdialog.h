@@ -4,7 +4,10 @@
 #include <QWidget>
 #include <QElapsedTimer>
 #include <QProcess>
+#include <QFuture>
 #include <QHash>
+
+#include <atomic>
 
 #include "configuration.h"  // for ExportAdvancedOptions
 
@@ -99,6 +102,9 @@ private:
     void updateFeedLogPaneSizing();
     void emitRangeSelectionChanged(bool clearMetadataValues);
     void setBusy(bool busy);
+    // The "Export VBI" tick box: writes <outputBase>.y16 for the frames the
+    // video export covers, while tbc-video-export runs
+    void startVbiExport(const QString &outputBase, int firstFrame, int lastFrame);
     void updateRangeControlsForSource(bool resetToFullRange);
     void updateRangeLengthLabel();
     double timecodeFrameRate() const;
@@ -177,6 +183,10 @@ private:
     TbcSource *tbcSource = nullptr;
     QProcess *exportProcess = nullptr;
     QProcess *parallelProxyProcess = nullptr;
+    QFuture<void> vbiExportFuture;
+    std::atomic<bool> vbiExportCancelRequested{false};
+    // From its start until its result is handled on the GUI thread
+    bool vbiExportActive = false;
     QString currentInputFile;
     QString processStdout;
     QString processStderr;

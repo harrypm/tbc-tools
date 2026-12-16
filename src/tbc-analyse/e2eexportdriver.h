@@ -67,6 +67,9 @@ private:
     QString path;
     QJsonObject spec;
     QPointer<ExportDialog> dialog;
+    // What the spec drives: the Export tab, or with "page": "vbi" the
+    // Tools > Export VBI... window
+    QPointer<QWidget> page;
     QTimer timer;
     QElapsedTimer clock;
     State state = State::WaitingForSource;

@@ -2635,6 +2635,9 @@ void MainWindow::updateGuiUnloaded()
     if (exportDialog) {
         exportDialog->setSource(&tbcSource);
     }
+    if (vbiExportDialog) {
+        vbiExportDialog->setSource(&tbcSource);
+    }
 }
 
 void MainWindow::updateVideoPushButton()
@@ -5060,6 +5063,17 @@ void MainWindow::on_actionExport_Decode_Metadata_triggered()
     } else {
         statusBar()->showMessage(tr("Opened Metadata Export GUI. Select a metadata input file (.db or .json)."), 5000);
     }
+}
+
+void MainWindow::on_actionExport_VBI_triggered()
+{
+    if (!vbiExportDialog) {
+        vbiExportDialog = new VbiExportDialog(this);
+    }
+    vbiExportDialog->setSource(&tbcSource);
+    vbiExportDialog->show();
+    vbiExportDialog->raise();
+    vbiExportDialog->activateWindow();
 }
 
 void MainWindow::on_actionProcess_VBI_triggered()
@@ -8750,6 +8764,9 @@ void MainWindow::on_finishedLoading(bool success)
         }
         if (exportDialog) {
             exportDialog->setSource(&tbcSource);
+        }
+        if (vbiExportDialog) {
+            vbiExportDialog->setSource(&tbcSource);
         }
 
         // Set the main window title

@@ -201,6 +201,9 @@ public:
     // sample index in the decode chain's fixed 40 Msps internal domain, not in
     // the original RF capture's sample rate.
     qint32 getFrameFirstFieldNumber(qint32 frameNumber) const;
+    // Second field of an arbitrary frame number (mirrors
+    // getFrameFirstFieldNumber; used by the native VBI luma export)
+    qint32 getFrameSecondFieldNumber(qint32 frameNumber) const;
     qint64 getFieldFileLoc(qint32 sequentialFieldNumber) const;
     bool getSecamFirstLineIsRed(qint32 fieldNumber) const;
 

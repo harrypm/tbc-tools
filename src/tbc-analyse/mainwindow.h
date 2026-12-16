@@ -55,6 +55,7 @@
 #include "videoparametersdialog.h"
 #include "chromadecoderconfigdialog.h"
 #include "exportdialog.h"
+#include "vbiexportdialog.h"
 #include "metadataconversiondialog.h"
 #include "metadatastatusdialog.h"
 #include "configuration.h"
@@ -120,6 +121,7 @@ private slots:
     void on_actionToggleChromaDuringSeek_triggered();
     void on_actionExport_Decode_Metadata_triggered();
     void on_actionProcess_VBI_triggered();
+    void on_actionExport_VBI_triggered();
     void on_actionFix_JSON_SNR_triggered();
     void on_actionAuto_Audio_Align_triggered();
     void on_actionEFM_Handler_triggered();
@@ -247,6 +249,7 @@ private:
     MetadataConversionDialog *metadataConversionDialog;
     MetadataStatusDialog *metadataStatusDialog;
     ExportDialog *exportDialog;
+    VbiExportDialog *vbiExportDialog = nullptr;
     AudioAlignmentDialog *audioAlignmentDialog = nullptr;
     EfmHandlerDialog *efmHandlerDialog = nullptr;
     MetadataExportDialog *metadataExportDialog = nullptr;

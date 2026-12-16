@@ -1,6 +1,7 @@
 #include "exportdialog.h"
 #include "advancedexportoptionsdialog.h"
 #include "exportarguments.h"
+#include "vbiexport.h"
 #include "ui_exportdialog.h"
 
 #include "tbcsource.h"
@@ -17,6 +18,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QMessageBox>
 #include <QLineEdit>
 #include <QComboBox>
@@ -1827,6 +1829,8 @@ ExportDialog::ExportDialog(QWidget *parent) :
 
 ExportDialog::~ExportDialog()
 {
+    vbiExportCancelRequested = true;
+    vbiExportFuture.waitForFinished();
     stopAudioMonitor();
     cleanupTemporaryMetadataSnapshot();
     delete ui;
@@ -2253,7 +2257,8 @@ void ExportDialog::refreshOutputResolutionModeOptions()
 
     const bool controlsEnabled = exportAvailable
                                  && exportProcess
-                                 && exportProcess->state() == QProcess::NotRunning;
+                                 && exportProcess->state() == QProcess::NotRunning
+                                 && !vbiExportActive;
     updateOutputResolutionModeControlsEnabledState(controlsEnabled);
 }
 
@@ -2529,7 +2534,7 @@ void ExportDialog::updateFromSource()
     refreshResolutionOptions();
 
     setBusy(exportProcess->state() != QProcess::NotRunning);
-    if (exportAvailable && exportProcess->state() == QProcess::NotRunning) {
+    if (exportAvailable && exportProcess->state() == QProcess::NotRunning && !vbiExportActive) {
         appendStatus(tr("Ready to export."));
     }
 }
@@ -2708,7 +2713,8 @@ void ExportDialog::updateProfileDependentControls()
     const QString proresVariantTooltip = lossyProresSelected ? proresLossyWarningText() : QString();
     const bool canEdit = exportAvailable
                          && exportProcess
-                         && exportProcess->state() == QProcess::NotRunning;
+                         && exportProcess->state() == QProcess::NotRunning
+                         && !vbiExportActive;
     const bool proxyRequested = ui
                                 && ui->generateProxyCheckBox
                                 && ui->generateProxyCheckBox->isChecked();
@@ -2796,6 +2802,7 @@ void ExportDialog::updateProfileDependentControls()
         ui->generateProxyCheckBox->setVisible(true);
         ui->generateProxyCheckBox->setEnabled(canEdit);
     }
+    ui->exportVbiCheckBox->setEnabled(canEdit);
     if (ui->proxyCodecLabel) {
         ui->proxyCodecLabel->setVisible(proxyRequested);
         ui->proxyCodecLabel->setEnabled(canEdit && proxyRequested);
@@ -3244,7 +3251,7 @@ void ExportDialog::on_exportButton_clicked()
         }
         return;
     }
-    if (exportProcess->state() != QProcess::NotRunning) {
+    if (exportProcess->state() != QProcess::NotRunning || vbiExportActive) {
         appendStatus(tr("Export already running."));
         appendLog(tr("Export already running."));
         return;
@@ -3650,6 +3657,9 @@ void ExportDialog::on_exportButton_clicked()
 
     appendStatus(tr("Export running..."));
     appendLog(tr("Export running..."));
+    if (ui->exportVbiCheckBox->isChecked()) {
+        startVbiExport(outputBase, startFrameOneBased, startFrameOneBased + rangeLength - 1);
+    }
 
     if (generateProxyRequested && !parallelProxyArguments.isEmpty()) {
         parallelProxyProcess->setWorkingDirectory(QFileInfo(currentInputFile).absolutePath());
@@ -3669,7 +3679,7 @@ void ExportDialog::on_cancelButton_clicked()
 {
     const bool mainRunning = exportProcess && exportProcess->state() != QProcess::NotRunning;
     const bool proxyRunning = parallelProxyProcess && parallelProxyProcess->state() != QProcess::NotRunning;
-    if (!mainRunning && !proxyRunning) {
+    if (!mainRunning && !proxyRunning && !vbiExportActive) {
         appendStatus(tr("No export running."));
         appendLog(tr("No export running."));
         return;
@@ -3680,6 +3690,13 @@ void ExportDialog::on_cancelButton_clicked()
         return;
     }
     cancelRequested = true;
+    // The VBI writer looks at this after every field
+    vbiExportCancelRequested = true;
+    if (!mainRunning && !proxyRunning) {
+        appendStatus(tr("Cancel requested..."));
+        appendLog(tr("Cancel requested; the VBI export stops after the current field."));
+        return;
+    }
     const bool proxyStage = activeRunStage == RunStage::ProxyExport;
     const QString processLabel = proxyStage ? tr("proxy generation") : tr("tbc-video-export");
 
@@ -4148,6 +4165,87 @@ void ExportDialog::handleParallelProxyProcessError(QProcess::ProcessError)
                                   tr("Parallel proxy export failed to start, and fallback proxy generation could not be started."));
     clearRunState();
 }
+void ExportDialog::startVbiExport(const QString &outputBase, int firstFrame, int lastFrame)
+{
+    const TbcMetaData::VideoParameters videoParameters = tbcSource->getVideoParameters();
+    const bool is625Line = is625LineSystem(videoParameters.system);
+    VbiExport::Job job;
+    job.inputFile = currentInputFile;
+    job.outputPath = outputBase + QStringLiteral(".y16");
+    job.fieldWidth = videoParameters.fieldWidth;
+    job.fieldHeight = videoParameters.fieldHeight;
+    ExportArguments::defaultVbiLineRange(is625Line, &job.firstLine, &job.lastLine);
+
+    const qint32 missingFields = VbiExport::appendFrameFields(*tbcSource, firstFrame, lastFrame, &job.fieldNumbers);
+    if (job.fieldWidth < 1 || job.fieldNumbers.isEmpty()
+        || !ExportArguments::clampVbiLineRange(&job.firstLine, &job.lastLine, job.fieldHeight)) {
+        appendLog(tr("VBI export left out: the metadata gives no usable fields or field size."));
+        return;
+    }
+    appendLog(tr("VBI export: field lines %1-%2 of %3 fields to %4")
+                  .arg(job.firstLine)
+                  .arg(job.lastLine)
+                  .arg(job.fieldNumbers.size())
+                  .arg(QDir::toNativeSeparators(job.outputPath)));
+    if (missingFields > 0) {
+        appendLog(tr("VBI export: %1 field(s) of these frames are not in the metadata and are left out.")
+                      .arg(missingFields));
+    }
+
+    const auto showProgress = [this](qint32 done, qint32 total) {
+        ExportProcessStat stat;
+        stat.process = QStringLiteral("tbc-analyse");
+        stat.tbcType = QStringLiteral("VBI");
+        stat.trackedName = QStringLiteral("field");
+        stat.current = QString::number(done);
+        stat.total = QString::number(total);
+        stat.errors = QStringLiteral("0");
+        stat.fps = QStringLiteral("\u2014");
+        stat.feedTag = kStatsFeedMain;
+        updateProcessStat(stat);
+    };
+    showProgress(0, job.fieldNumbers.size());
+
+    vbiExportActive = true;
+    vbiExportCancelRequested = false;
+    const QString playbackHint = VbiExport::playbackHint(job, is625Line);
+    vbiExportFuture = QtConcurrent::run([this, job, playbackHint, showProgress]() {
+        const VbiExport::Result result =
+            VbiExport::run(job, vbiExportCancelRequested, [this, showProgress](qint32 done, qint32 total) {
+                QMetaObject::invokeMethod(this, [showProgress, done, total]() { showProgress(done, total); });
+            });
+        QMetaObject::invokeMethod(this, [this, job, result, playbackHint]() {
+            vbiExportActive = false;
+            if (result.ok) {
+                appendLog(tr("VBI export complete: %1 of %2 field(s), %3 bytes written.")
+                              .arg(result.writtenFields)
+                              .arg(result.totalFields)
+                              .arg(result.writtenBytes));
+                if (result.skippedFields > 0) {
+                    appendLog(tr("VBI export: %1 field(s) were left out: the metadata lists more fields than the TBC file holds.")
+                                  .arg(result.skippedFields));
+                }
+                appendLog(tr("To view the VBI file: %1").arg(playbackHint));
+            } else if (result.cancelled) {
+                appendLog(tr("VBI export cancelled. The part that was written was kept: %1")
+                              .arg(QDir::toNativeSeparators(job.outputPath)));
+            } else {
+                appendLog(result.detail);
+                showExportFailureNotification(tr("VBI export error"),
+                                              tr("VBI export could not complete."),
+                                              result.detail,
+                                              tr("Writing the VBI lines stopped before completing."));
+            }
+            // When the video export has ended already, this ends the run
+            if (exportProcess->state() == QProcess::NotRunning
+                && parallelProxyProcess->state() == QProcess::NotRunning) {
+                cancelRequested = false;
+                setBusy(false);
+            }
+        });
+    });
+}
+
 void ExportDialog::resetProcessStats()
 {
     processRowMap.clear();
@@ -4232,6 +4330,7 @@ void ExportDialog::updateProcessStat(const ExportProcessStat &stat)
 
 void ExportDialog::setBusy(bool busy)
 {
+    busy = busy || vbiExportActive;
     const bool enabled = exportAvailable && !busy;
     const bool browseEnabled = !busy;
     ui->exportButton->setEnabled(enabled);

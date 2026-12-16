@@ -72,4 +72,27 @@ QString sanitizeOutputBasePath(const QString &path)
     return QDir(info.absolutePath()).filePath(sanitizedFileName);
 }
 
+void defaultVbiLineRange(bool is625LineSystem, int *firstLine, int *lastLine)
+{
+    if (firstLine) {
+        *firstLine = 6;
+    }
+    if (lastLine) {
+        *lastLine = is625LineSystem ? 22 : 21;
+    }
+}
+
+bool clampVbiLineRange(int *firstLine, int *lastLine, int fieldHeight)
+{
+    if (fieldHeight < 1 || !firstLine || !lastLine) {
+        return false;
+    }
+    *firstLine = qBound(1, *firstLine, fieldHeight);
+    *lastLine = qBound(1, *lastLine, fieldHeight);
+    if (*firstLine > *lastLine) {
+        qSwap(*firstLine, *lastLine);
+    }
+    return true;
+}
+
 }

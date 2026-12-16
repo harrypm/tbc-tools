@@ -142,6 +142,12 @@ FRAME_HEIGHT = {"PAL": 576, "SECAM": 576, "MESECAM": 576, "NTSC": 486, "PAL-M": 
 TFF_ORDERS = ("tt", "tb")
 BFF_ORDERS = ("bb", "bt")
 
+# Native VBI export (Tools > Export VBI..., and the Export tab's "Export VBI"
+# tick box): default field-line range per line standard, mirroring
+# ExportArguments::defaultVbiLineRange (src/tbc-analyse/exportarguments.cpp).
+VBI_DEFAULT_LINES = {"525": (6, 21), "625": (6, 22)}
+LINE_STANDARD = {"PAL": "625", "SECAM": "625", "MESECAM": "625", "NTSC": "525", "PAL-M": "525"}
+
 # ffmpeg encoder -> ffprobe codec_name
 ENCODER_CODEC = {
     "ffv1": "ffv1", "prores_ks": "prores", "v210": "v210", "v410": "v410",
@@ -232,6 +238,7 @@ class Case:
     expect_log: list = field(default_factory=list)  # gui: text the export log must contain
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
     expect_modals: dict = field(default_factory=dict)  # gui: {text in a dialog: must it appear}
+    page: str = ""  # gui: "vbi" drives the Tools > Export VBI... window in place of the Export tab
 
 
 @dataclass
@@ -406,6 +413,60 @@ def probe(env: Env, path: Path):
 # ffprobe field_order -> which field is displayed first (FFmpeg's labels name
 # the coded/stored field first: "tb" = top stored, bottom displayed first)
 DISPLAYED_FIRST = {"tt": "tff", "bt": "tff", "bb": "bff", "tb": "bff"}
+
+
+def verify_vbi_output(env: Env, case: Case, out_base: Path):
+    """Byte-exact check of the native VBI export (<base>.y16): every field of
+    the frames exported must contribute exactly its VBI lines from the fixture
+    TBC, in order, with no other bytes. expect["vbi"]: "lines" (first, last),
+    and the frames as "start"/"length" or as "ranges" [(first, last), ...]."""
+    expect = case.expect["vbi"]
+    output = out_base.with_name(out_base.name + ".y16")
+    if not output.is_file():
+        return [f"no VBI crop output {output.name} (dir has: "
+                f"{sorted(p.name for p in out_base.parent.iterdir())})"]
+
+    fixture_tbc = env.fixture_tbc(case.fixture)
+    fixture_json = Path(str(fixture_tbc) + ".json")
+    meta = json.loads(fixture_json.read_text())
+    params = meta["videoParameters"]
+    width, height = int(params["fieldWidth"]), int(params["fieldHeight"])
+    fields = meta["fields"]
+    if not fields or not fields[0].get("isFirstField"):
+        return [f"fixture {case.fixture} does not start with a first field; "
+                "the pairwise frame -> field mapping does not apply"]
+
+    total_frames = len(fields) // 2
+    start = int(expect.get("start", 1))
+    length = int(expect.get("length", total_frames - start + 1))
+    ranges = expect.get("ranges", [(start, start + length - 1)])
+    system = FIXTURES[case.fixture][2]
+    first_line, last_line = expect.get("lines", VBI_DEFAULT_LINES[LINE_STANDARD[system]])
+    line_bytes = (last_line - first_line + 1) * width * 2
+    field_bytes = height * width * 2
+
+    tbc_bytes = fixture_tbc.read_bytes()
+    expected = bytearray()
+    for first_frame, last_frame in ranges:
+        for frame in range(first_frame, last_frame + 1):
+            for field_number in (2 * frame - 1, 2 * frame):
+                offset = (field_number - 1) * field_bytes + (first_line - 1) * width * 2
+                expected += tbc_bytes[offset:offset + line_bytes]
+
+    problems = []
+    actual = output.read_bytes()
+    if len(actual) != len(expected):
+        problems.append(f"{output.name} is {len(actual)} bytes, expected {len(expected)} "
+                        f"({len(expected) // line_bytes} field strips of {line_bytes} bytes)")
+    else:
+        for field_index in range(len(expected) // line_bytes):
+            actual_strip = actual[field_index * line_bytes:(field_index + 1) * line_bytes]
+            expected_strip = bytes(expected[field_index * line_bytes:(field_index + 1) * line_bytes])
+            if actual_strip != expected_strip:
+                problems.append(f"field strip {field_index + 1} does not match the source TBC "
+                                f"lines {first_line}-{last_line} slice")
+                break
+    return problems
 
 
 def verify_output(env: Env, case: Case, out_base: Path, export_output: str = ""):
@@ -789,9 +850,9 @@ def gui_run(env: Env, name: str, fixture: str, spec: dict, timeout=900):
     return code, result, err, case_dir
 
 
-def gui_controls(env: Env, fixture: str, widgets, tag: str):
+def gui_controls(env: Env, fixture: str, widgets, tag: str, page: str = ""):
     code, result, err, _ = gui_run(env, f"discover-{fixture}-{tag}", fixture, {
-        "list_only": True, "widgets": [{"name": n, "value": v} for n, v in widgets]}, timeout=180)
+        "list_only": True, "page": page, "widgets": [{"name": n, "value": v} for n, v in widgets]}, timeout=180)
     if code != 0 or "controls" not in result:
         raise RuntimeError(f"GUI option discovery failed ({fixture}, {tag}): "
                            f"{result.get('reason') or err.strip()[-800:]}")
@@ -977,9 +1038,42 @@ def gui_cases(env: Env, level: str):
     ffv1_case("gui-mesecam-bars-dropout-heavy", [("dropoutModeComboBox", "heavy")] + secam_range,
               fixture="mesecam_yc", expect={"bars": "tfb_d1"})
 
+    # Native VBI export. It has its own window (Tools > Export VBI...) with
+    # the default line range of the source's line standard; the Export tab
+    # only carries an "Export VBI" tick box beside Generate Proxy. Either way
+    # the raw .y16 must be a byte-exact copy of the fixture TBC's VBI lines.
+    vbi_tick = base.get("exportVbiCheckBox", {})
+    if "exportModeComboBox" in base or not vbi_tick.get("enabled") or vbi_tick.get("checked"):
+        raise RuntimeError("the Export tab must offer VBI only as an unticked 'Export VBI' box "
+                           f"(exportVbiCheckBox: {vbi_tick}, type selector: {'exportModeComboBox' in base})")
+    vbi_controls = gui_controls(env, "pal_yc", [], "vbi", page="vbi")
+    vbi_first = vbi_controls.get("vbiFirstLineSpinBox", {})
+    vbi_last = vbi_controls.get("vbiLastLineSpinBox", {})
+    if (vbi_first.get("value"), vbi_last.get("value")) != (6, 22) or not vbi_first.get("enabled"):
+        raise RuntimeError("the Export VBI window's line defaults are wrong for a 625-line source "
+                           f"({vbi_first.get('value')}-{vbi_last.get('value')}, "
+                           f"enabled={vbi_first.get('enabled')})")
+    if "profileComboBox" in vbi_controls:
+        raise RuntimeError("the Export VBI window must not carry the video export's controls")
+    cases.append(Case("gui", "vbi-default-pal", "pal_yc", page="vbi",
+                      expect={"vbi": {}}, expect_log=["VBI export complete:"]))
+    cases.append(Case("gui", "vbi-ntsc", "ntsc_yc", page="vbi",
+                      expect={"vbi": {}}, expect_log=["VBI export complete:"]))
+    # A custom line range (the tbc2vbi.py gist's 9-24) over a frame range:
+    # frames 2-4 of the 5-frame fixture, i.e. sequential fields 3-8
+    cases.append(Case("gui", "vbi-lines-range", "pal_yc5", page="vbi",
+                      widgets=[("vbiFirstLineSpinBox", 9), ("vbiLastLineSpinBox", 24),
+                               ("inPointSpinBox", 2), ("outPointSpinBox", 4)],
+                      expect={"vbi": {"lines": (9, 24), "start": 2, "length": 3}},
+                      expect_log=["VBI export complete:", "field lines 9-24"]))
+    # The tick box: the video, and beside it the VBI lines of the same frames
+    ffv1_case("vbi-with-video", [("exportVbiCheckBox", True), ("inPointSpinBox", 2), ("outPointSpinBox", 4)],
+              fixture="pal_yc5", expect={"frames": 3, "vbi": {"start": 2, "length": 3}},
+              expect_log=["VBI export complete:"])
+
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
-                "framing-ntsc-", "lossy-warning-",
+                "framing-ntsc-", "lossy-warning-", "vbi-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
                 "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
@@ -996,6 +1090,8 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
         spec["advanced"] = case.advanced
     if case.profile_config:
         spec["profile_config"] = case.profile_config
+    if case.page:
+        spec["page"] = case.page
     code, result, err, _case_dir = gui_run(env, case.name, case.fixture, spec, env.case_timeout)
     if code != 0:
         reason = result.get("reason") or err.strip()[-1500:]
@@ -1003,7 +1099,9 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
             reason += " (a decoy PATH tool was invoked)"
         return Outcome(case, False, time.monotonic() - started, f"exit {code}: {reason}")
     try:
-        problems = verify_output(env, case, out_base)
+        problems = verify_output(env, case, out_base) if case.page != "vbi" else []
+        if case.expect.get("vbi") is not None:
+            problems += verify_vbi_output(env, case, out_base)
     except AssertionError as error:
         problems = [str(error)]
     for pattern in case.expect_log_regex:
