@@ -1676,6 +1676,14 @@ qint32 TbcSource::getFrameFirstFieldNumber(qint32 frameNumber) const
     return metaData.getFirstFieldNumber(frameNumber);
 }
 
+// Method to get the second field number of an arbitrary frame number (read
+// from the metadata store; used by the native VBI luma export)
+qint32 TbcSource::getFrameSecondFieldNumber(qint32 frameNumber) const
+{
+    if (!sourceReady) return -1;
+    return metaData.getSecondFieldNumber(frameNumber);
+}
+
 // Method to get the raw metadata sample location (fileLoc) of a sequential
 // field number. Padding fields (no source data) return -1. Note: fileLoc is
 // a block-aligned sample index in the decode chain's fixed 40 Msps internal

@@ -315,6 +315,7 @@ tbc-analyse has the following windows and tool modes (matching the menus):
 **Tools menu - tool modes (standalone windows and launchers):**
 
 * Process VBI... - the `tbc-process-vbi` VBI/VITS processing window
+* Export VBI... - writes the VBI lines of the TBC as raw 16-bit luma (`.y16`), without the picture: choose the output file, the field lines (default 6-22 on 625-line, 6-21 on 525-line sources) and the frames. The Export tab's `Export VBI` tick box, beside `Generate Proxy`, writes the same file along with a video export, for the frames the video covers
 * Fix JSON SNR... - repair SNR values in JSON metadata
 * Auto Audio Align... - auto audio alignment (AAA) workflow
 * EFM Handler... - the `tbc-efm-handler` EFM/AC3 workflow GUI

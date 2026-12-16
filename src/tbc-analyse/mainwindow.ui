@@ -805,6 +805,7 @@
      <string>Tools</string>
     </property>
     <addaction name="actionProcess_VBI"/>
+    <addaction name="actionExport_VBI"/>
     <addaction name="actionFix_JSON_SNR"/>
     <addaction name="actionAuto_Audio_Align"/>
     <addaction name="actionEFM_Handler"/>
@@ -908,6 +909,14 @@
   <action name="actionProcess_VBI">
    <property name="text">
     <string>Process VBI...</string>
+   </property>
+  </action>
+  <action name="actionExport_VBI">
+   <property name="text">
+    <string>Export VBI...</string>
+   </property>
+   <property name="toolTip">
+    <string>Write the VBI lines of the TBC as raw 16-bit luma (.y16), without the picture</string>
    </property>
   </action>
   <action name="actionFix_JSON_SNR">

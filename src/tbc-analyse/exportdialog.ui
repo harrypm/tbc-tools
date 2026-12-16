@@ -674,6 +674,16 @@
       </widget>
      </item>
      <item>
+      <widget class="QCheckBox" name="exportVbiCheckBox">
+       <property name="toolTip">
+        <string>Also write the VBI lines as raw 16-bit luma, to the output base name with .y16: the frames the video covers, from field line 6 to the last line before the picture. For other lines, or VBI without video, use Tools, Export VBI...</string>
+       </property>
+       <property name="text">
+        <string>Export VBI</string>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QCheckBox" name="exportProfileConfigCheckBox">
        <property name="text">
         <string>Use External Profiles</string>

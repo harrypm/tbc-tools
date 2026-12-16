@@ -17,6 +17,7 @@
 #include "e2eexportdriver.h"
 
 #include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
 #include <QComboBox>
 #include <QFile>
@@ -34,6 +35,7 @@
 #include <QTextStream>
 
 #include "exportdialog.h"
+#include "vbiexportdialog.h"
 
 #if defined(Q_OS_WIN)
 #ifndef NOMINMAX
@@ -227,9 +229,9 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         QTextStream(stderr) << "e2e: set " << name << " = "
                             << QString::fromUtf8(QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact))
                             << Qt::endl;
-        QWidget *widget = dialog->findChild<QWidget *>(name);
+        QWidget *widget = page->findChild<QWidget *>(name);
         if (!widget) {
-            *errorMessage = QStringLiteral("no Export-tab widget named '%1'").arg(name);
+            *errorMessage = QStringLiteral("no widget named '%1' on the page").arg(name);
             return false;
         }
         if (!widget->isEnabled()) {
@@ -320,6 +322,9 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         }
         QCoreApplication::processEvents();
         mainWindow->grab().save(screenshotDir + QStringLiteral("/window.png"));
+        if (page != dialog) {
+            page->grab().save(screenshotDir + QStringLiteral("/page.png"));
+        }
 
         // and the picture, with the export boundary of the chosen output (the
         // D1 window when a D1 size is chosen)
@@ -341,7 +346,7 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
 QJsonObject E2EExportDriver::describeControls() const
 {
     QJsonObject controls;
-    for (QComboBox *combo : dialog->findChildren<QComboBox *>()) {
+    for (QComboBox *combo : page->findChildren<QComboBox *>()) {
         if (combo->objectName().isEmpty()) {
             continue;
         }
@@ -359,7 +364,7 @@ QJsonObject E2EExportDriver::describeControls() const
                                     {QStringLiteral("current"), combo->itemData(combo->currentIndex()).toString()},
                                     {QStringLiteral("items"), items}});
     }
-    for (QAbstractButton *button : dialog->findChildren<QAbstractButton *>()) {
+    for (QAbstractButton *button : page->findChildren<QAbstractButton *>()) {
         if (button->objectName().isEmpty() || !button->isCheckable()) {
             continue;
         }
@@ -368,7 +373,7 @@ QJsonObject E2EExportDriver::describeControls() const
                                     {QStringLiteral("enabled"), button->isEnabled()},
                                     {QStringLiteral("checked"), button->isChecked()}});
     }
-    for (QSpinBox *spin : dialog->findChildren<QSpinBox *>()) {
+    for (QSpinBox *spin : page->findChildren<QSpinBox *>()) {
         if (spin->objectName().isEmpty()) {
             continue;
         }
@@ -379,7 +384,7 @@ QJsonObject E2EExportDriver::describeControls() const
                                     {QStringLiteral("minimum"), spin->minimum()},
                                     {QStringLiteral("maximum"), spin->maximum()}});
     }
-    for (QLineEdit *line : dialog->findChildren<QLineEdit *>()) {
+    for (QLineEdit *line : page->findChildren<QLineEdit *>()) {
         if (line->objectName().isEmpty()) {
             continue;
         }
@@ -410,6 +415,7 @@ void E2EExportDriver::tick()
         if (!exportButton || !exportButton->isEnabled()) {
             return;
         }
+        page = dialog;
 
         if (mode == Mode::ListOptions) {
             QFile out(path);
@@ -436,7 +442,19 @@ void E2EExportDriver::tick()
                 }
             });
         };
-        captureFrom(dialog->findChild<QPlainTextEdit *>(QStringLiteral("logTextEdit")), &capturedLog);
+        if (spec.value(QStringLiteral("page")).toString() == QStringLiteral("vbi")) {
+            auto *action = mainWindow->findChild<QAction *>(QStringLiteral("actionExport_VBI"));
+            if (action && action->isEnabled()) {
+                action->trigger();
+                page = mainWindow->findChild<VbiExportDialog *>();
+            }
+            exportButton = page != dialog ? page->findChild<QPushButton *>(QStringLiteral("exportButton")) : nullptr;
+            if (!exportButton || !exportButton->isEnabled()) {
+                finish(false, QStringLiteral("Tools > Export VBI... did not open a window that is ready to export"));
+                return;
+            }
+        }
+        captureFrom(page->findChild<QPlainTextEdit *>(QStringLiteral("logTextEdit")), &capturedLog);
         captureFrom(dialog->findChild<QPlainTextEdit *>(QStringLiteral("proxyLogTextEdit")), &capturedProxyLog);
 
         QTextStream(stderr) << "e2e: source loaded, applying spec" << Qt::endl;
@@ -470,14 +488,14 @@ void E2EExportDriver::tick()
         return;
     }
 
-    auto *cancelButton = dialog ? dialog->findChild<QPushButton *>(QStringLiteral("cancelButton")) : nullptr;
+    auto *cancelButton = page ? page->findChild<QPushButton *>(QStringLiteral("cancelButton")) : nullptr;
     if (clickInProgress || (cancelButton && cancelButton->isEnabled())) {
         return;
     }
 
     // Run finished (or never started). Judge it from what the user sees.
     const QString log = (capturedLog + capturedProxyLog).join(QLatin1Char('\n'));
-    const auto *statusLabel = dialog->findChild<QLabel *>(QStringLiteral("statusLabel"));
+    const auto *statusLabel = page->findChild<QLabel *>(QStringLiteral("statusLabel"));
     const QString status = statusLabel ? statusLabel->text().trimmed() : QString();
 
     QStringList forbidden = kDefaultForbiddenLogPatterns;
@@ -528,10 +546,10 @@ void E2EExportDriver::finish(bool ok, const QString &reason)
     result.insert(QStringLiteral("reason"), reason);
     result.insert(QStringLiteral("modals"), modals);
     result.insert(QStringLiteral("elapsed_ms"), static_cast<double>(clock.elapsed()));
-    if (dialog) {
+    if (page) {
         result.insert(QStringLiteral("log"), capturedLog.join(QLatin1Char('\n')));
         result.insert(QStringLiteral("proxy_log"), capturedProxyLog.join(QLatin1Char('\n')));
-        if (auto *status = dialog->findChild<QLabel *>(QStringLiteral("statusLabel"))) {
+        if (auto *status = page->findChild<QLabel *>(QStringLiteral("statusLabel"))) {
             result.insert(QStringLiteral("status"), status->text());
         }
         result.insert(QStringLiteral("controls"), describeControls());

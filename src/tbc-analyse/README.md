@@ -102,6 +102,18 @@ tbc-analyse capture.tbc
 - The Export tab also includes a `Field` selector with `Intra` and `Innerfield` (default is `Intra`).
   - If an explicit selected mode is not supported by the detected `tbc-video-export`/toolchain version, export falls back to tool defaults and logs a notice in the Export log.
 
+### VBI export
+VBI export writes the Vertical Blanking Interval field lines of the luma TBC as raw 16-bit little-endian samples (`.y16`), one `fieldWidth x lines` strip per field, without the picture. It is done in tbc-analyse itself, not by `tbc-video-export`, and is a port of the `tbc2vbi.py` crop for sharing datacasting data (NABTS, AMOL, EPG, teletext, closed captions).
+
+- `Tools` → `Export VBI...` opens its own window, apart from the video export:
+  - `Output file`: the raw file (`.y16` is added when missing); defaults to the TBC's name beside the TBC.
+  - `Field lines`: first and last line of each field, counted from 1. Defaults follow the line standard: 6-21 on 525-line sources (through the closed-caption line), 6-22 on 625-line sources (through the teletext/CC line).
+  - `Frames`: first and last frame; `Whole source` resets them. The window shows how large the file will be.
+  - The log ends with an `ffplay` command for the file, which has no header, e.g.
+    `ffplay -f rawvideo -pixel_format gray16le -framerate 59.94 -video_size 910x16 -i output.y16`.
+  - `Cancel` stops after the current field and keeps the part that was written. `Close` only closes the window.
+- The Export tab has an `Export VBI` tick box beside `Generate Proxy`. When ticked, a video export also writes `<output base>.y16` with the default field lines, for the same frames as the video (the In/Out range). It is written while `tbc-video-export` runs and has a row of its own in the process stats.
+
 ## Troubleshooting
 
 ### Performance Issues

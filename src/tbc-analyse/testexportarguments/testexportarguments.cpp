@@ -88,10 +88,57 @@ void testSanitizeOutputBasePath()
     assert(QFileInfo(sanitizedHiddenPath).fileName() == QStringLiteral(".capture"));
 }
 
+void testDefaultVbiLineRange()
+{
+    cerr << "Testing ExportArguments::defaultVbiLineRange\n";
+
+    int first = 0, last = 0;
+
+    // 525-line systems (NTSC/PAL-M): 6-21, ending on the closed-caption line.
+    ExportArguments::defaultVbiLineRange(false, &first, &last);
+    assert(first == 6 && last == 21);
+
+    // 625-line systems (PAL/SECAM/MESECAM): 6-22, ending on the teletext/CC line.
+    ExportArguments::defaultVbiLineRange(true, &first, &last);
+    assert(first == 6 && last == 22);
+
+    // Null outputs must not crash.
+    ExportArguments::defaultVbiLineRange(true, nullptr, nullptr);
+}
+
+void testClampVbiLineRange()
+{
+    cerr << "Testing ExportArguments::clampVbiLineRange\n";
+
+    int first = 0, last = 0;
+
+    // An in-range pair is untouched.
+    first = 9; last = 24;
+    assert(ExportArguments::clampVbiLineRange(&first, &last, 263));
+    assert(first == 9 && last == 24);
+
+    // Out-of-range ends are pulled into the field.
+    first = 0; last = 300;
+    assert(ExportArguments::clampVbiLineRange(&first, &last, 263));
+    assert(first == 1 && last == 263);
+
+    // An inverted pair is normalised, not rejected.
+    first = 22; last = 10;
+    assert(ExportArguments::clampVbiLineRange(&first, &last, 313));
+    assert(first == 10 && last == 22);
+
+    // No usable field height.
+    first = 6; last = 22;
+    assert(!ExportArguments::clampVbiLineRange(&first, &last, 0));
+    assert(!ExportArguments::clampVbiLineRange(&first, &last, -1));
+}
+
 int main()
 {
     testDropoutDisablePolicy();
     testDefaultActiveAreaFramingPolicy();
     testSanitizeOutputBasePath();
+    testDefaultVbiLineRange();
+    testClampVbiLineRange();
     return 0;
 }

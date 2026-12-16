@@ -46,6 +46,8 @@ set(tbc-analyse_SOURCES
     tbcsource.cpp
     vbidialog.cpp vbidialog.ui
     vbiprocessingdialog.cpp vbiprocessingdialog.h
+    vbiexport.cpp vbiexport.h
+    vbiexportdialog.cpp vbiexportdialog.h
     advancedexportoptionsdialog.cpp advancedexportoptionsdialog.h
     configuration.cpp
     dropoutanalysisdialog.cpp dropoutanalysisdialog.ui
