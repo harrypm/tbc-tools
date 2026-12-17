@@ -4176,7 +4176,21 @@ void ExportDialog::startVbiExport(const QString &outputBase, int firstFrame, int
     job.fieldHeight = videoParameters.fieldHeight;
     ExportArguments::defaultVbiLineRange(is625Line, &job.firstLine, &job.lastLine);
 
-    const qint32 missingFields = VbiExport::appendFrameFields(*tbcSource, firstFrame, lastFrame, &job.fieldNumbers);
+    // With segments tbc-video-export writes the segments, one after the
+    // other, in place of the In/Out range (TbcJsonHelper.user_segments)
+    qint32 missingFields = 0;
+    bool hasSegments = false;
+    for (const QJsonValue &entry : QJsonDocument::fromJson(videoParameters.userSegmentsJson.toUtf8()).array()) {
+        const int start = entry[QLatin1String("start")].toInt();
+        const int end = entry[QLatin1String("end")].toInt();
+        if (start >= 1 && start <= end) {
+            hasSegments = true;
+            missingFields += VbiExport::appendFrameFields(*tbcSource, start, end, &job.fieldNumbers);
+        }
+    }
+    if (!hasSegments) {
+        missingFields = VbiExport::appendFrameFields(*tbcSource, firstFrame, lastFrame, &job.fieldNumbers);
+    }
     if (job.fieldWidth < 1 || job.fieldNumbers.isEmpty()
         || !ExportArguments::clampVbiLineRange(&job.firstLine, &job.lastLine, job.fieldHeight)) {
         appendLog(tr("VBI export left out: the metadata gives no usable fields or field size."));

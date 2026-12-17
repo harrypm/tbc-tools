@@ -335,8 +335,8 @@ class Case:
     expect_log: list = field(default_factory=list)  # gui: text the export log must contain
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
     expect_modals: dict = field(default_factory=dict)  # gui: {text in a dialog: must it appear}
-    page: str = ""  # gui: "vbi" drives the Tools > Export VBI... window in place of the Export tab
     edit: list = field(default_factory=list)  # gui: Edit-tab steps run before the export (the driver's "edit")
+    page: str = ""  # gui: "vbi" drives the Tools > Export VBI... window in place of the Export tab
 
 
 @dataclass
@@ -1204,6 +1204,25 @@ def gui_cases(env: Env, level: str):
     cases.append(Case("gui", "gui-segments-prores", "pal_segments",
                       widgets=[("profileComboBox", "prores")],
                       expect={"codec": "prores", "frames": 4}))
+
+    # Auto segment on a tape of two recordings (AUTOSEG_LAYOUT): the content
+    # is found between the static and black, each recording gets its own
+    # segment with the offset that centres the active area on its picture,
+    # and the export is those frames
+    content_start = 1 + sum(count for kind, count in AUTOSEG_LAYOUT[:2])
+    moved_start = content_start + AUTOSEG_LAYOUT[2][1]
+    content_end = moved_start + AUTOSEG_LAYOUT[3][1] - 1
+    ffv1_case("gui-segments-auto", [], fixture="pal_autoseg",
+              edit=[{"frame": content_start + 1}, {"click": "autoSegmentButton"}, {"click": "findLastFrameButton"},
+                    {"click": "segmentMarkersButton"}],
+              expect={"frames": content_end - content_start + 1, "format_tag": "tbc_segments",
+                      "edit_frame": content_end, "markers": [content_start, moved_start],
+                      "chapters": [("Segment 1", 0.0),
+                                   ("Segment 2", round((moved_start - content_start) / 25, 2))],
+                      "segments": [{"start": content_start, "end": moved_start - 1, "offsetX": AUTOSEG_CENTRE},
+                                   {"start": moved_start, "end": content_end,
+                                    "offsetX": AUTOSEG_CENTRE + AUTOSEG_SHIFT}]})
+
     # Native VBI export. It has its own window (Tools > Export VBI...) with
     # the default line range of the source's line standard; the Export tab
     # only carries an "Export VBI" tick box beside Generate Proxy. Either way
@@ -1236,24 +1255,10 @@ def gui_cases(env: Env, level: str):
     ffv1_case("vbi-with-video", [("exportVbiCheckBox", True), ("inPointSpinBox", 2), ("outPointSpinBox", 4)],
               fixture="pal_yc5", expect={"frames": 3, "vbi": {"start": 2, "length": 3}},
               expect_log=["VBI export complete:"])
-
-    # Auto segment on a tape of two recordings (AUTOSEG_LAYOUT): the content
-    # is found between the static and black, each recording gets its own
-    # segment with the offset that centres the active area on its picture,
-    # and the export is those frames
-    content_start = 1 + sum(count for kind, count in AUTOSEG_LAYOUT[:2])
-    moved_start = content_start + AUTOSEG_LAYOUT[2][1]
-    content_end = moved_start + AUTOSEG_LAYOUT[3][1] - 1
-    ffv1_case("gui-segments-auto", [], fixture="pal_autoseg",
-              edit=[{"frame": content_start + 1}, {"click": "autoSegmentButton"}, {"click": "findLastFrameButton"},
-                    {"click": "segmentMarkersButton"}],
-              expect={"frames": content_end - content_start + 1, "format_tag": "tbc_segments",
-                      "edit_frame": content_end, "markers": [content_start, moved_start],
-                      "chapters": [("Segment 1", 0.0),
-                                   ("Segment 2", round((moved_start - content_start) / 25, 2))],
-                      "segments": [{"start": content_start, "end": moved_start - 1, "offsetX": AUTOSEG_CENTRE},
-                                   {"start": moved_start, "end": content_end,
-                                    "offsetX": AUTOSEG_CENTRE + AUTOSEG_SHIFT}]})
+    # ... which with export segments are the segments, joined
+    ffv1_case("vbi-with-segments", [("exportVbiCheckBox", True)], fixture="pal_segments",
+              expect={"frames": 4, "format_tag": "tbc_segments", "vbi": {"ranges": [(1, 2), (4, 5)]}},
+              expect_log=["VBI export complete:"])
 
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
@@ -1274,10 +1279,10 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
         spec["advanced"] = case.advanced
     if case.profile_config:
         spec["profile_config"] = case.profile_config
-    if case.page:
-        spec["page"] = case.page
     if case.edit:
         spec["edit"] = case.edit
+    if case.page:
+        spec["page"] = case.page
     code, result, err, _case_dir = gui_run(env, case.name, case.fixture, spec, env.case_timeout)
     if code != 0:
         reason = result.get("reason") or err.strip()[-1500:]
