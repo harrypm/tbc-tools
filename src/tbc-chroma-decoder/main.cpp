@@ -219,6 +219,16 @@ int main(int argc, char *argv[])
                                         QCoreApplication::translate("main", "number"));
     parser.addOption(chromaGainOption);
 
+    // Options for Y/C delay (moves the decoded chroma against the luma)
+    QCommandLineOption chromaShiftXOption(QStringList() << "chroma-shift-x",
+                                          QCoreApplication::translate("main", "Y/C delay: move the chroma right by this many samples (default: metadata, else 0)"),
+                                          QCoreApplication::translate("main", "samples"));
+    parser.addOption(chromaShiftXOption);
+    QCommandLineOption chromaShiftYOption(QStringList() << "chroma-shift-y",
+                                          QCoreApplication::translate("main", "Y/C delay: move the chroma down by this many field lines (default: metadata, else 0)"),
+                                          QCoreApplication::translate("main", "lines"));
+    parser.addOption(chromaShiftYOption);
+
     // Option to specify chroma phase
     QCommandLineOption chromaPhaseOption(QStringList() << "chroma-phase",
                                         QCoreApplication::translate("main", "Phase rotation applied to chroma components (degrees; default 0.0)"),
@@ -860,6 +870,14 @@ int main(int argc, char *argv[])
         palConfig.chromaPhase = videoParameters.chromaPhase;
         combConfig.chromaPhase = videoParameters.chromaPhase;
         secamConfig.chromaPhase = videoParameters.chromaPhase;
+    }
+    outputConfig.chromaShiftX = parser.isSet(chromaShiftXOption) ? parser.value(chromaShiftXOption).toDouble()
+                                                                 : videoParameters.ycDelayX;
+    outputConfig.chromaShiftY = parser.isSet(chromaShiftYOption) ? parser.value(chromaShiftYOption).toDouble()
+                                                                 : videoParameters.ycDelayY;
+    if (outputConfig.chromaShiftX != 0.0 || outputConfig.chromaShiftY != 0.0) {
+        qInfo() << "Y/C delay: chroma moved" << outputConfig.chromaShiftX << "samples right and"
+                << outputConfig.chromaShiftY << "field lines down";
     }
     if (!parser.isSet(lumaNROption) && videoParameters.lumaNR >= 0.0) {
         palConfig.yNRLevel = videoParameters.lumaNR;

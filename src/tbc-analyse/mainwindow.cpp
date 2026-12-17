@@ -11,6 +11,7 @@
  ******************************************************************************/
 
 #include "mainwindow.h"
+#include "deghostdialog.h"
 #include "ui_mainwindow.h"
 #include "tbc/logging.h"
 
@@ -56,6 +57,7 @@
 #include <QKeySequence>
 #include <QShortcut>
 #include <QHBoxLayout>
+#include <QStyleOptionFrame>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1310,7 +1312,17 @@ MainWindow::MainWindow(QString inputFilenameParam, bool metadataOnlyParam, QWidg
         ui->posTimecodeLineEdit->setMinimumHeight(30);
         ui->posTimecodeLineEdit->setMaximumHeight(30);
         const QFontMetrics valueMetrics(valueFont);
-        const int valueMinWidth = valueMetrics.horizontalAdvance(QStringLiteral("00:00:00:00")) + 8;
+        // Text width plus the style's frame and the text margins, so the timecode is never clipped
+        QStyleOptionFrame frameOption;
+        frameOption.initFrom(ui->posTimecodeLineEdit);
+        const QMargins textMargins = ui->posTimecodeLineEdit->textMargins();
+        const QSize textSize(valueMetrics.horizontalAdvance(QStringLiteral("00:00:00:00")) + textMargins.left()
+                                 + textMargins.right() + 6,
+                             valueMetrics.height());
+        const int valueMinWidth = ui->posTimecodeLineEdit->style()
+                                      ->sizeFromContents(QStyle::CT_LineEdit, &frameOption, textSize,
+                                                         ui->posTimecodeLineEdit)
+                                      .width();
         ui->posTimecodeLineEdit->setMinimumWidth(valueMinWidth);
         ui->posTimecodeLineEdit->setMaximumWidth(valueMinWidth + 4);
         ui->posTimecodeLineEdit->setVisible(false);
@@ -1497,6 +1509,31 @@ MainWindow::MainWindow(QString inputFilenameParam, bool metadataOnlyParam, QWidg
                 configuration.setExportAdvancedOptions(options);
                 configuration.writeConfiguration();
             });
+
+    // Deghost, Y/C delay and cut
+    deghostDialog = new DeghostDialog(this);
+    deghostDialog->setCurrentFieldProvider([this]() { return currentFieldNumber; });
+    deghostDialog->setInOutProvider([this]() {
+        if (!exportDialog) return QPair<int, int>(1, qMax<qint32>(1, tbcSource.getNumberOfFrames()));
+        return QPair<int, int>(exportDialog->getInPoint(), exportDialog->getOutPoint());
+    });
+    connect(deghostDialog, &DeghostDialog::settingsChanged, this, &MainWindow::deghostSettingsChangedSignalHandler);
+    connect(deghostDialog, &DeghostDialog::openTbcRequested, this, [this](const QString &fileName) {
+        loadTbcFile(fileName);
+    });
+    deghostAction = new QAction(tr("Deghost..."), this);
+    deghostAction->setEnabled(false);
+    if (ui->menuTools) {
+        ui->menuTools->addSeparator();
+        ui->menuTools->addAction(deghostAction);
+    }
+    connect(deghostAction, &QAction::triggered, this, [this]() {
+        deghostDialog->show();
+        deghostDialog->raise();
+        deghostDialog->activateWindow();
+    });
+
+    setupCutButtons();
 
     notesViewerAction = new QAction(tr("Marker Viewer..."), this);
     if (ui->menuWindow) {
@@ -2453,9 +2490,9 @@ void MainWindow::resetGui()
     displayAspectRatio = true;
     updateAspectPushButton();
     updateSourcesPushButton();
-    if (this->width() > 1000)
+    if (barLabelWidth() > 1000)
 		ui->fieldOrderPushButton->setText(tr("Normal Field-order"));
-	else if (this->width() >= 930)
+	else if (barLabelWidth() >= 930)
 		ui->fieldOrderPushButton->setText(tr("Normal order"));
 	else
 		ui->fieldOrderPushButton->setText(tr("Normal"));
@@ -2556,6 +2593,9 @@ void MainWindow::updateGuiLoaded()
 void MainWindow::updateGuiUnloaded()
 {
     setPlaybackRunning(false);
+    for (QPushButton *button : {inPointPushButton, outPointPushButton, cutPushButton, discardCutPushButton}) {
+        if (button) button->setEnabled(false);
+    }
     if (idleTrimTimer) {
         idleTrimTimer->start();
     }
@@ -2597,9 +2637,9 @@ void MainWindow::updateGuiUnloaded()
     displayAspectRatio = false;
     updateAspectPushButton();
     updateSourcesPushButton();
-    if (this->width() > 1000)
+    if (barLabelWidth() > 1000)
 		ui->fieldOrderPushButton->setText(tr("Normal Field-order"));
-	else if (this->width() >= 930)
+	else if (barLabelWidth() >= 930)
 		ui->fieldOrderPushButton->setText(tr("Normal order"));
 	else
 		ui->fieldOrderPushButton->setText(tr("Normal"));
@@ -2669,7 +2709,7 @@ void MainWindow::updateAspectPushButton()
     if (!displayAspectRatio) {
         ui->aspectPushButton->setText(tr("SAR 1:1"));
     } else if (tbcSource.getIsWidescreen()) {
-        (this->width() >= 1020) ? ui->aspectPushButton->setText(tr("DAR 16:9")) : ui->aspectPushButton->setText(tr("16:9"));
+        (barLabelWidth() >= 1020) ? ui->aspectPushButton->setText(tr("DAR 16:9")) : ui->aspectPushButton->setText(tr("16:9"));
     } else {
         ui->aspectPushButton->setText(tr("DAR 4:3"));
     }
@@ -2688,7 +2728,7 @@ void MainWindow::updateSourcesPushButton()
 		return;
 	}
 	
-	if (this->width() >= 930)
+	if (barLabelWidth() >= 930)
 	{
 		switch (tbcSource.getSourceMode()) {
 		case TbcSource::ONE_SOURCE:
@@ -4185,7 +4225,7 @@ void MainWindow::setViewValues()
     qint32 currentNumber, maximum;
     QString buttonLabel, spinLabel;
 
-	if (this->width() >= 930)
+	if (barLabelWidth() >= 930)
 	{
 		if (tbcSource.getFieldViewEnabled()) {
 			currentNumber = currentFieldNumber;
@@ -8091,7 +8131,7 @@ void MainWindow::on_viewPushButton_clicked()
 // Normal/Reverse field order button clicked
 void MainWindow::on_fieldOrderPushButton_clicked()
 {
-	int width = this->width();
+	int width = barLabelWidth();
 
     if (tbcSource.getFieldOrder()) {
         tbcSource.setFieldOrder(false);
@@ -8652,6 +8692,99 @@ void MainWindow::exportBoundaryThicknessChangedSignalHandler(int thickness)
     updateImageViewer();
 }
 
+// In / Out / Cut buttons on the transport bar, grouped with the icon buttons
+void MainWindow::setupCutButtons()
+{
+    QHBoxLayout *bar = nullptr;
+    const QList<QHBoxLayout *> layouts = findChildren<QHBoxLayout *>();
+    for (QHBoxLayout *layout : layouts) {
+        if (layout->indexOf(ui->mouseModePushButton) >= 0) {
+            bar = layout;
+            break;
+        }
+    }
+    if (!bar) return;
+
+    // Icon buttons matching the zoom buttons (Tango-style SVGs)
+    auto makeButton = [this](const QString &iconPath, const QString &toolTip) {
+        auto *button = new QPushButton(this);
+        // Same square size as the neighbouring icon buttons (mouse mode)
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        button->setMinimumSize(ui->mouseModePushButton->minimumSize());
+        button->setMaximumSize(ui->mouseModePushButton->maximumSize());
+        button->setFocusPolicy(ui->mouseModePushButton->focusPolicy());
+        button->setIconSize(ui->mouseModePushButton->iconSize());
+        ensureSvgButtonIcon(button, iconPath);
+        button->setToolTip(toolTip);
+        button->setEnabled(false);
+        return button;
+    };
+    inPointPushButton = makeButton(QStringLiteral(":/icons/Graphics/mark-in.svg"),
+                                   tr("Mark In at the current frame  [ "));
+    outPointPushButton = makeButton(QStringLiteral(":/icons/Graphics/mark-out.svg"),
+                                    tr("Mark Out at the current frame  ] "));
+    cutPushButton = makeButton(QStringLiteral(":/icons/Graphics/cut.svg"),
+                               tr("Cut: write the In/Out range as a new TBC (luma, chroma and metadata), "
+                                  "with the deghost from Tools applied (Y/C delay is stored in the metadata)"));
+
+    // Right after the other icon buttons (zoom, mouse mode, selection highlight)
+    QWidget *anchor = ui->mouseModePushButton;
+    if (vectorscopeSelectionPushButton && bar->indexOf(vectorscopeSelectionPushButton) >= 0) {
+        anchor = vectorscopeSelectionPushButton;
+    }
+    qint32 index = bar->indexOf(anchor) + 1;
+    bar->insertWidget(index++, inPointPushButton);
+    bar->insertWidget(index++, outPointPushButton);
+    bar->insertWidget(index++, cutPushButton);
+    discardCutPushButton = makeButton(QStringLiteral(":/icons/Graphics/trash.svg"),
+                                      tr("Discard the cut: clear the In/Out marks (back to the whole tape)"));
+    bar->insertWidget(index++, discardCutPushButton);
+
+    connect(inPointPushButton, &QPushButton::clicked, this, &MainWindow::setInPointAtCurrentFrame);
+    connect(outPointPushButton, &QPushButton::clicked, this, &MainWindow::setOutPointAtCurrentFrame);
+    connect(discardCutPushButton, &QPushButton::clicked, this, [this]() {
+        if (exportDialog) exportDialog->resetInOutPoints();
+    });
+    connect(cutPushButton, &QPushButton::clicked, this, [this]() {
+        if (!deghostDialog) return;
+        const bool resumePlayback = playbackRunning;
+        setPlaybackRunning(false);
+        deghostDialog->writeCut();
+        if (resumePlayback && tbcSource.getIsSourceLoaded()) setPlaybackRunning(true);
+    });
+}
+
+// Window width as the transport bar's label/size thresholds see it: the In/Out/Cut
+// buttons take room the text buttons used to have, so the thresholds move up by that much
+int MainWindow::barLabelWidth() const
+{
+    int extra = 0;
+    for (const QPushButton *button : {inPointPushButton, outPointPushButton, cutPushButton, discardCutPushButton}) {
+        if (button) extra += button->minimumWidth() + 6;
+    }
+    return width() - extra;
+}
+
+void MainWindow::updateCutButtonsEnabled()
+{
+    const bool enabled = tbcSource.getIsSourceLoaded() && !tbcSource.getIsMetadataOnly();
+    for (QPushButton *button : {inPointPushButton, outPointPushButton, cutPushButton, discardCutPushButton}) {
+        if (button) button->setEnabled(enabled);
+    }
+}
+
+// Handle settings changed signal from the deghost / Y/C delay dialogue
+void MainWindow::deghostSettingsChangedSignalHandler()
+{
+    if (!deghostDialog || !tbcSource.getIsSourceLoaded()) return;
+    const bool resumePlayback = playbackRunning;
+    setPlaybackRunning(false);
+    cancelInFlightAsyncFrameRender();
+    tbcSource.setDeghostSettings(deghostDialog->settings());
+    updateImage();
+    if (resumePlayback) setPlaybackRunning(true);
+}
+
 // Handle configuration changed signal from the chroma decoder configuration dialogue
 void MainWindow::chromaDecoderConfigChangedSignalHandler()
 {
@@ -8667,6 +8800,8 @@ void MainWindow::chromaDecoderConfigChangedSignalHandler()
     TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
     videoParameters.chromaGain = palConfig.chromaGain;
     videoParameters.chromaPhase = palConfig.chromaPhase;
+    videoParameters.ycDelayX = chromaDecoderConfigDialog->getYcDelayX();
+    videoParameters.ycDelayY = chromaDecoderConfigDialog->getYcDelayY();
     videoParameters.lumaNR = (tbcSource.getSystem() == NTSC) ? ntscConfig.yNRLevel : palConfig.yNRLevel;
     videoParameters.ntscAdaptive = ntscConfig.adaptive ? 1 : 0;
     videoParameters.ntscAdaptThreshold = ntscConfig.adaptThreshold;
@@ -8752,6 +8887,21 @@ void MainWindow::on_finishedLoading(bool success)
         blackSnrAnalysisDialog->finishUpdate(currentFrameNumber);
         whiteSnrAnalysisDialog->finishUpdate(currentFrameNumber);
 
+        // A newly loaded source starts without deghost / Y/C correction
+        tbcSource.setDeghostSettings(Deghost::Chain());
+        if (deghostDialog) {
+            const bool metadataOnly = tbcSource.getIsMetadataOnly();
+            if (metadataOnly) {
+                deghostDialog->clearSource();
+            } else {
+                deghostDialog->setSource(tbcSource.getLumaTbcFilename(), tbcSource.getChromaTbcFilename(),
+                                         tbcSource.getCurrentMetadataFilename(), tbcSource.getDeghostGeometry(),
+                                         tbcSource.getNumberOfFields());
+            }
+        }
+        if (deghostAction) deghostAction->setEnabled(!tbcSource.getIsMetadataOnly());
+        updateCutButtonsEnabled();
+
         // Update the GUI
         resetGui();
         updateGuiLoaded();
@@ -8836,7 +8986,7 @@ void MainWindow::on_finishedSaving(bool success)
 void MainWindow::resizeEvent(QResizeEvent *event)
 {
     QMainWindow::resizeEvent(event);
-    int width = this->width();
+    int width = barLabelWidth();
     const auto setButtonMaxWidth = [](QPushButton *button, int maxWidth) {
         if (button) {
             button->setMaximumWidth(maxWidth);
@@ -8936,7 +9086,7 @@ void MainWindow::resizeEvent(QResizeEvent *event)
 	}
 
 	//view label
-	if (this->width() >= 930)
+	if (barLabelWidth() >= 930)
 	{
 		if (tbcSource.getFieldViewEnabled()) {
 			if (tbcSource.getStretchField()) {

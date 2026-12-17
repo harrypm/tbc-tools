@@ -317,6 +317,130 @@
     </layout>
    </item>
    <item>
+    <widget class="QLabel" name="ycDelayXLabel">
+     <property name="text">
+      <string>Y/C delay X (chroma right, samples):</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="ycDelayXRowLayout">
+     <property name="spacing">
+      <number>8</number>
+     </property>
+     <item>
+      <widget class="QLabel" name="ycDelayXValueLabel">
+       <property name="minimumSize">
+        <size>
+         <width>60</width>
+         <height>0</height>
+        </size>
+       </property>
+       <property name="text">
+        <string>0.00</string>
+       </property>
+       <property name="alignment">
+        <set>Qt::AlignRight|Qt::AlignVCenter</set>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSlider" name="ycDelayXHorizontalSlider">
+       <property name="minimumSize">
+        <size>
+         <width>300</width>
+         <height>0</height>
+        </size>
+       </property>
+       <property name="toolTip">
+        <string>Moves only the chroma left/right against the luma, in 0.25 sample steps. Double-click to reset.</string>
+       </property>
+       <property name="minimum">
+        <number>-80</number>
+       </property>
+       <property name="maximum">
+        <number>80</number>
+       </property>
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="ycDelayXResetPushButton">
+       <property name="toolTip">
+        <string>Back to 0 (chroma not moved)</string>
+       </property>
+       <property name="text">
+        <string>Reset</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QLabel" name="ycDelayYLabel">
+     <property name="text">
+      <string>Y/C delay Y (chroma down, field lines):</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="ycDelayYRowLayout">
+     <property name="spacing">
+      <number>8</number>
+     </property>
+     <item>
+      <widget class="QLabel" name="ycDelayYValueLabel">
+       <property name="minimumSize">
+        <size>
+         <width>60</width>
+         <height>0</height>
+        </size>
+       </property>
+       <property name="text">
+        <string>0.00</string>
+       </property>
+       <property name="alignment">
+        <set>Qt::AlignRight|Qt::AlignVCenter</set>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSlider" name="ycDelayYHorizontalSlider">
+       <property name="minimumSize">
+        <size>
+         <width>300</width>
+         <height>0</height>
+        </size>
+       </property>
+       <property name="toolTip">
+        <string>Moves only the chroma up/down against the luma, in 0.25 field line steps. Double-click to reset.</string>
+       </property>
+       <property name="minimum">
+        <number>-16</number>
+       </property>
+       <property name="maximum">
+        <number>16</number>
+       </property>
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="ycDelayYResetPushButton">
+       <property name="toolTip">
+        <string>Back to 0 (chroma not moved)</string>
+       </property>
+       <property name="text">
+        <string>Reset</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
     <widget class="QCheckBox" name="enableYCCombineCheckBox">
      <property name="text">
       <string>Combine Y/C -> CVBS</string>

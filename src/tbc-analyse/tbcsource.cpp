@@ -1726,6 +1726,39 @@ qint32 TbcSource::getCcData1() const
     return secondField.closedCaption.data1;
 }
 
+void TbcSource::setDeghostSettings(const Deghost::Chain &settings)
+{
+    decoders.ntscColour.requestNnTransform3DCancel();
+    deghostSettings = settings;
+    invalidateImageCache();
+}
+
+const Deghost::Chain &TbcSource::getDeghostSettings() const
+{
+    return deghostSettings;
+}
+
+Deghost::Geometry TbcSource::getDeghostGeometry() const
+{
+    const TbcMetaData::VideoParameters &vp = metaData.getVideoParameters();
+    Deghost::Geometry g;
+    g.fieldWidth = vp.fieldWidth;
+    g.fieldHeight = vp.fieldHeight;
+    g.activeVideoStart = vp.activeVideoStart;
+    g.activeVideoEnd = vp.activeVideoEnd;
+    return g;
+}
+
+QString TbcSource::getLumaTbcFilename() const
+{
+    return lumaTbcFilename;
+}
+
+QString TbcSource::getChromaTbcFilename() const
+{
+    return chromaTbcFilename;
+}
+
 void TbcSource::setChromaConfiguration(const PalColour::Configuration &_palConfiguration,
                                        const Comb::Configuration &_ntscConfiguration)
 {
@@ -2109,6 +2142,14 @@ void TbcSource::loadFrameFields(qint32 frameNumber, QVector<SourceField> &fields
                                 fields, startIndex, endIndex);
     }
 
+    // Deghost works on the luma (or composite) stream, before any combining
+    if (sourceMode != CHROMA_SOURCE && !Deghost::isIdentity(deghostSettings)) {
+        const qint32 fieldWidth = metaData.getVideoParameters().fieldWidth;
+        for (SourceField &sourceField : fields) {
+            Deghost::processField(sourceField.data, fieldWidth, deghostSettings);
+        }
+    }
+
     if (sourceMode == BOTH_SOURCES) {
         // Load chroma into chromaInputFields
         SourceField::loadFields(chromaSourceVideo, metaData,
@@ -2203,6 +2244,13 @@ void ChromaDecoders::decode(const QVector<SourceField> &inputFields, const QVect
 				// NTSC source
 				ntscColour.decodeFrames(inputFields, startIndex, endIndex, componentFrames);
 			}
+		}
+	}
+
+	// Y/C delay: move only the decoded chroma against the luma
+	if (videoParameters.ycDelayX != 0.0 || videoParameters.ycDelayY != 0.0) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.shiftChroma(videoParameters.ycDelayX, videoParameters.ycDelayY);
 		}
 	}
 }
@@ -2808,6 +2856,9 @@ bool TbcSource::startBackgroundLoad(QString sourceFilename)
 
         sourceMode = isChromaTbc ? CHROMA_SOURCE : BOTH_SOURCES;
     }
+
+    lumaTbcFilename = sourceFilename;
+    chromaTbcFilename = (sourceMode == BOTH_SOURCES || sourceMode == CHROMA_SOURCE) ? chromaSourceFilename : QString();
 
     // Both the video and metadata files are now open
     sourceReady = true;

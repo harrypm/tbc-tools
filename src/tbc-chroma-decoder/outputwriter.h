@@ -57,6 +57,9 @@ public:
         bool outputY4m = false;
         bool trimToActiveRegion = true;
         bool fullFrameDecode = false;
+        // Y/C delay applied to the decoded chroma (samples right, field lines down)
+        double chromaShiftX = 0.0;
+        double chromaShiftY = 0.0;
     };
 
     // Set the output configuration, and adjust the VideoParameters to suit.
@@ -65,6 +68,8 @@ public:
 
     // Print a qInfo message about the output format
     void printOutputInfo() const;
+
+    const Configuration &getConfiguration() const { return config; }
 
     // Get the header data to be written at the start of the stream
     QByteArray getStreamHeader() const;

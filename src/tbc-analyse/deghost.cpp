@@ -1,0 +1,781 @@
+/************************************************************************
+
+    deghost.cpp
+
+    tbc-analyse - TBC output analysis GUI
+    Multipath ghost cancellation
+
+    This file is part of tbc-tools.
+    SPDX-License-Identifier: GPL-3.0-or-later
+
+************************************************************************/
+
+#include "deghost.h"
+
+#include <QFile>
+#include <QFileInfo>
+#include <cstdio>
+
+#include <fftw3.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <mutex>
+#include <thread>
+
+namespace Deghost {
+
+namespace {
+
+constexpr qint32 SINC_BEFORE = 3;   // fractional delay interpolator: k in [-3, 4]
+constexpr qint32 SINC_AFTER = 4;
+constexpr qint32 SINC_TAPS = SINC_BEFORE + SINC_AFTER + 1;
+
+// Windowed-sinc taps for a fractional position fr in [0, 1):
+// value at (base + fr) = sum_k h[k + SINC_BEFORE] * x[base + k]
+std::array<double, SINC_TAPS> sincTaps(double fr)
+{
+    std::array<double, SINC_TAPS> h{};
+    const double half = SINC_TAPS / 2.0;
+    double sum = 0.0;
+    for (qint32 k = -SINC_BEFORE; k <= SINC_AFTER; k++) {
+        const double x = k - fr;
+        const double sinc = std::abs(x) < 1e-9 ? 1.0 : std::sin(M_PI * x) / (M_PI * x);
+        const double window = 0.5 + 0.5 * std::cos(M_PI * x / half);
+        h[k + SINC_BEFORE] = sinc * window;
+        sum += h[k + SINC_BEFORE];
+    }
+    for (double &v : h) v /= sum;
+    return h;
+}
+
+void parallelFor(qint32 count, const std::function<void(qint32)> &fn)
+{
+    const qint32 threads = std::max(1, std::min<qint32>(count, static_cast<qint32>(std::thread::hardware_concurrency())));
+    std::atomic<qint32> next{0};
+    std::vector<std::thread> pool;
+    pool.reserve(threads);
+    for (qint32 t = 0; t < threads; t++) {
+        pool.emplace_back([&]() {
+            for (qint32 i = next++; i < count; i = next++) fn(i);
+        });
+    }
+    for (auto &th : pool) th.join();
+}
+
+// IIR cancellation, in place (x becomes y; the past is already corrected)
+void applyDeghost(float *x, qint64 n, const std::vector<Kernel> &kernels, float reference)
+{
+    if (kernels.empty()) return;
+    std::vector<float> offsets;
+    qint64 first = 0;
+    for (const Kernel &k : kernels) {
+        float s = 0.0f;
+        for (float t : k.taps) s += t;
+        offsets.push_back(reference * s);
+        first = std::max<qint64>(first, k.start + static_cast<qint64>(k.taps.size()));
+    }
+    for (qint64 i = first; i < n; i++) {
+        float acc = x[i];
+        for (size_t e = 0; e < kernels.size(); e++) {
+            const Kernel &k = kernels[e];
+            const float *base = x + (i - k.start);
+            float g = 0.0f;
+            const qint32 taps = static_cast<qint32>(k.taps.size());
+            for (qint32 j = 0; j < taps; j++) g += k.taps[j] * base[-j];
+            acc -= g - offsets[e];
+        }
+        x[i] = acc;
+    }
+}
+
+double median(std::vector<double> v)
+{
+    if (v.empty()) return 0.0;
+    const size_t mid = v.size() / 2;
+    std::nth_element(v.begin(), v.begin() + mid, v.end());
+    return v[mid];
+}
+
+bool solve(std::vector<std::vector<double>> a, std::vector<double> b, std::vector<double> &x)
+{
+    const size_t n = b.size();
+    for (size_t c = 0; c < n; c++) {
+        size_t piv = c;
+        for (size_t r = c + 1; r < n; r++) {
+            if (std::abs(a[r][c]) > std::abs(a[piv][c])) piv = r;
+        }
+        if (std::abs(a[piv][c]) < 1e-12) return false;
+        std::swap(a[c], a[piv]);
+        std::swap(b[c], b[piv]);
+        for (size_t r = c + 1; r < n; r++) {
+            const double f = a[r][c] / a[c][c];
+            for (size_t k = c; k < n; k++) a[r][k] -= f * a[c][k];
+            b[r] -= f * b[c];
+        }
+    }
+    x.assign(n, 0.0);
+    for (size_t r = n; r-- > 0;) {
+        double s = b[r];
+        for (size_t k = r + 1; k < n; k++) s -= a[r][k] * x[k];
+        x[r] = s / a[r][r];
+    }
+    return true;
+}
+
+double absTapSum(const std::vector<Kernel> &ks)
+{
+    double s = 0.0;
+    for (const Kernel &k : ks) {
+        for (float t : k.taps) s += std::abs(t);
+    }
+    return s;
+}
+
+struct Template {
+    std::vector<double> line;
+    qint32 lines = 0;
+};
+
+// Median line of the blank VBI lines in the given field range
+bool buildTemplate(RawTbcReader &reader, const Geometry &g, qint32 f0, qint32 f1, qint32 samples, Template &out)
+{
+    const qint32 w = g.fieldWidth;
+    const qint32 r0 = g.activeVideoStart + 20;
+    const qint32 r1 = g.activeVideoEnd - 10;
+    if (r1 - r0 < 50) return false;
+
+    f0 = std::max(0, f0);
+    f1 = std::min(f1, reader.numberOfFields());
+    if (f1 <= f0) return false;
+    const qint32 step = std::max(1, (f1 - f0) / std::max(1, samples));
+    std::vector<qint32> ids;
+    for (qint32 f = f0; f < f1; f += step) ids.push_back(f);
+
+    struct Cand {
+        double mean;
+        std::vector<float> line;
+    };
+    std::vector<std::vector<Cand>> perField(ids.size());
+    const qint32 lastLine = std::min(22, g.fieldHeight);
+    parallelFor(static_cast<qint32>(ids.size()), [&](qint32 idx) {
+        std::vector<float> field;
+        if (!reader.readField(ids[idx], field)) return;
+        for (qint32 l = 3; l < lastLine; l++) {
+            const float *line = field.data() + static_cast<qint64>(l) * w;
+            double mean = 0.0;
+            for (qint32 i = r0; i < r1; i++) mean += line[i];
+            mean /= (r1 - r0);
+            double var = 0.0;
+            for (qint32 i = r0; i < r1; i++) var += (line[i] - mean) * (line[i] - mean);
+            var /= (r1 - r0);
+            float tip = std::numeric_limits<float>::max();
+            for (qint32 i = 0; i < std::min(60, w); i++) tip = std::min(tip, line[i]);
+            // flat active area, and a proper sync tip below it (rejects broad vsync pulses)
+            if (std::sqrt(var) < 1000.0 && mean - tip > 8000.0) {
+                perField[idx].push_back({mean, std::vector<float>(line, line + w)});
+            }
+        }
+    });
+
+    std::vector<Cand> cands;
+    for (auto &v : perField) {
+        for (auto &c : v) cands.push_back(std::move(c));
+    }
+    if (cands.size() < 20) return false;
+    std::vector<double> means;
+    for (const auto &c : cands) means.push_back(c.mean);
+    const double m = median(means);
+    cands.erase(std::remove_if(cands.begin(), cands.end(), [m](const Cand &c) { return std::abs(c.mean - m) >= 2000.0; }),
+                cands.end());
+    if (cands.size() > 6000) cands.resize(6000);
+    if (cands.size() < 20) return false;
+
+    out.line.assign(w, 0.0);
+    std::vector<double> col(cands.size());
+    for (qint32 i = 0; i < w; i++) {
+        for (size_t c = 0; c < cands.size(); c++) col[c] = cands[c].line[i];
+        out.line[i] = median(col);
+    }
+    out.lines = static_cast<qint32>(cands.size());
+    return true;
+}
+
+double templateReference(const Template &t, const Geometry &g)
+{
+    std::vector<double> reg(t.line.begin() + g.activeVideoStart + 20, t.line.begin() + g.activeVideoEnd - 10);
+    return median(reg);
+}
+
+// ---- Picture echoes
+// Some ghosts never reach the VBI: they were already in the programme material
+// (a telecine or link at the station) before the sync was regenerated. They are
+// found in the picture itself: a fixed echo shows as a stable peak in the
+// cepstrum of the line derivative, averaged over many fields of different
+// content, and its amplitude is the one that leaves no correlation at that lag.
+struct PictureData {
+    std::vector<std::vector<float>> fields;   // raw fields (whole stream)
+    qint32 w = 0, h = 0, x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+};
+
+void pictureDerivative(const PictureData &p, const std::vector<float> &f, std::vector<double> &g)
+{
+    const qint32 len = p.x1 - p.x0 - 1;
+    g.assign(static_cast<size_t>(p.y1 - p.y0) * len, 0.0);
+    for (qint32 y = p.y0; y < p.y1; y++) {
+        const float *line = f.data() + static_cast<size_t>(y) * p.w + p.x0;
+        double *out = g.data() + static_cast<size_t>(y - p.y0) * len;
+        double mean = 0.0;
+        for (qint32 x = 0; x < len; x++) mean += (out[x] = line[x + 1] - line[x]);
+        mean /= len;
+        for (qint32 x = 0; x < len; x++) out[x] -= mean;
+    }
+}
+
+// Normalised correlation of the derivative with itself delayed by tau (fractional)
+double pictureCorrelation(const PictureData &p, const std::vector<Kernel> &ks, float ref, double tau)
+{
+    const qint32 len = p.x1 - p.x0 - 1;
+    const qint32 i = static_cast<qint32>(std::floor(tau));
+    const double fr = tau - i;
+    if (i + 1 >= len) return 0.0;
+    std::vector<double> sab(p.fields.size()), saa(p.fields.size()), sbb(p.fields.size());
+    parallelFor(static_cast<qint32>(p.fields.size()), [&](qint32 fi) {
+        std::vector<float> f = p.fields[fi];
+        if (!ks.empty()) applyDeghost(f.data(), static_cast<qint64>(f.size()), ks, ref);
+        std::vector<double> g;
+        pictureDerivative(p, f, g);
+        double ab = 0, aa = 0, bb = 0;
+        for (qint32 y = 0; y < p.y1 - p.y0; y++) {
+            const double *row = g.data() + static_cast<size_t>(y) * len;
+            for (qint32 x = i + 1; x < len; x++) {
+                const double a = row[x];
+                const double b = (1.0 - fr) * row[x - i] + fr * row[x - i - 1];
+                ab += a * b; aa += a * a; bb += b * b;
+            }
+        }
+        sab[fi] = ab; saa[fi] = aa; sbb[fi] = bb;
+    });
+    double ab = 0, aa = 0, bb = 0;
+    for (size_t k = 0; k < sab.size(); k++) { ab += sab[k]; aa += saa[k]; bb += sbb[k]; }
+    return (aa > 0 && bb > 0) ? ab / std::sqrt(aa * bb) : 0.0;
+}
+
+std::vector<Echo> findPictureEchoes(const PictureData &p, const std::vector<Kernel> &known,
+                                    const std::vector<Echo> &knownEchoes, float ref, qint32 tauMin)
+{
+    std::vector<Echo> found;
+    const qint32 len = p.x1 - p.x0 - 1;
+    if (p.fields.size() < 8 || len < 128) return found;
+    qint32 n = 1;
+    while (n < len) n *= 2;
+    const qint32 bins = n / 2 + 1;
+
+    // Autocorrelation of the line derivative (after the known echoes), per field.
+    // Content correlations change from picture to picture and average out; a
+    // fixed echo keeps the same lag and sign in every field.
+    while (n < 2 * len) n *= 2;
+    const qint32 nb = n / 2 + 1;
+    std::vector<std::vector<double>> fieldPower;
+    {
+        std::vector<double> in(n);
+        fftw_complex *out = fftw_alloc_complex(nb);
+        fftw_plan plan = fftw_plan_dft_r2c_1d(n, in.data(), out, FFTW_ESTIMATE);
+        for (const std::vector<float> &raw : p.fields) {
+            std::vector<float> f = raw;
+            if (!known.empty()) applyDeghost(f.data(), static_cast<qint64>(f.size()), known, ref);
+            std::vector<double> g;
+            pictureDerivative(p, f, g);
+            std::vector<double> power(nb, 0.0);
+            for (qint32 y = 0; y < p.y1 - p.y0; y++) {
+                std::fill(in.begin(), in.end(), 0.0);
+                std::copy(g.begin() + static_cast<size_t>(y) * len, g.begin() + static_cast<size_t>(y + 1) * len, in.begin());
+                fftw_execute(plan);
+                for (qint32 k = 0; k < nb; k++) power[k] += out[k][0] * out[k][0] + out[k][1] * out[k][1];
+            }
+            fieldPower.push_back(std::move(power));
+        }
+        fftw_destroy_plan(plan);
+        fftw_free(out);
+    }
+    // Up to a third of the line, so every lag still has most of the picture to compare
+    const qint32 lagMax = len / 3;
+    if (lagMax <= tauMin + 8) return found;
+
+    auto correlation = [&](size_t from, size_t to) {
+        std::vector<double> sum(nb, 0.0);
+        for (size_t f = from; f < to; f++) {
+            for (qint32 k = 0; k < nb; k++) sum[k] += fieldPower[f][k];
+        }
+        std::vector<double> time(n);
+        fftw_complex *spec = fftw_alloc_complex(nb);
+        for (qint32 k = 0; k < nb; k++) { spec[k][0] = sum[k]; spec[k][1] = 0.0; }
+        fftw_plan inv = fftw_plan_dft_c2r_1d(n, spec, time.data(), FFTW_ESTIMATE);
+        fftw_execute(inv);
+        fftw_destroy_plan(inv);
+        fftw_free(spec);
+        std::vector<double> r(lagMax + 2, 0.0);
+        for (qint32 q = 0; q <= lagMax + 1; q++) r[q] = time[0] > 0 ? time[q] / time[0] : 0.0;
+        return r;
+    };
+    const size_t nf = fieldPower.size();
+    const std::vector<double> r = correlation(0, nf);
+    std::vector<std::vector<double>> parts;
+    for (size_t k = 0; k < 4; k++) parts.push_back(correlation(k * nf / 4, (k + 1) * nf / 4));
+
+    struct Peak { double z; qint32 lag; };
+    std::vector<Peak> peaks;
+    for (qint32 q = tauMin + 1; q <= lagMax; q++) {
+        if (std::abs(r[q]) < 0.025) continue;
+        if (std::abs(r[q]) < std::abs(r[q - 1]) || std::abs(r[q]) < std::abs(r[q + 1])) continue;
+        // Same sign and still clear in every quarter of the fields
+        auto halfOk = [&](const std::vector<double> &h) {
+            double best = 0.0;
+            for (qint32 k = q - 1; k <= q + 1; k++) {
+                if (std::abs(h[k]) > std::abs(best)) best = h[k];
+            }
+            return std::abs(best) >= 0.015 && (best > 0) == (r[q] > 0);
+        };
+        bool nearKnown = false;
+        for (const Echo &e : knownEchoes) {
+            if (std::abs(q - e.tau) < 10.0) nearKnown = true;   // the FIR kernel (±6) covers the echo's own shape
+        }
+        bool stable = true;
+        for (const std::vector<double> &part : parts) stable = stable && halfOk(part);
+        if (qEnvironmentVariableIsSet("DEGHOST_DEBUG")) {
+            fprintf(stderr, "corr peak %d r=%+.3f halves %s%s\n", q, r[q], stable ? "ok" : "no", nearKnown ? " (known)" : "");
+        }
+        if (!nearKnown && stable) peaks.push_back({r[q], q});
+    }
+    std::sort(peaks.begin(), peaks.end(), [](const Peak &a, const Peak &b) { return std::abs(a.z) > std::abs(b.z); });
+
+    std::vector<Kernel> ks = known;
+    for (const Peak &pk : peaks) {
+        if (found.size() >= 3) break;
+        // Fractional delay: where the remaining correlation is strongest
+        double bestTau = pk.lag, bestC = 0.0;
+        for (double t = pk.lag - 1.5; t <= pk.lag + 1.5; t += 0.25) {
+            const double c = pictureCorrelation(p, ks, ref, t);
+            if (std::abs(c) > std::abs(bestC)) { bestC = c; bestTau = t; }
+        }
+        if (std::abs(bestC) < 0.015) continue;
+        // Amplitude that leaves no correlation at that delay (nearly linear in a)
+        auto corrWith = [&](double a) {
+            std::vector<Kernel> e = ks;
+            e.push_back(kernelFromEcho({bestTau, a}));
+            return pictureCorrelation(p, e, ref, bestTau);
+        };
+        const double c0 = bestC;
+        const double c1 = corrWith(0.1);
+        if (std::abs(c0 - c1) < 1e-6) continue;
+        double a = 0.1 * c0 / (c0 - c1);
+        const double ca = corrWith(a);
+        if (std::abs(ca - c0) > 1e-6) a = a * c0 / (c0 - ca);   // one secant step
+        // A real echo's amplitude is close to the correlation it leaves; content
+        // that merely resembles itself at that lag needs a much larger one
+        if (std::abs(a) > 1.6 * std::abs(c0) + 0.01 || (a > 0) != (c0 > 0)) {
+            if (qEnvironmentVariableIsSet("DEGHOST_DEBUG")) fprintf(stderr, "reject %.2f: a=%+.3f vs r=%+.3f\n", bestTau, a, c0);
+            continue;
+        }
+        a = std::clamp(a, -0.5, 0.5);
+        if (std::abs(a) < 0.015) continue;
+        ks.push_back(kernelFromEcho({bestTau, a}));
+        found.push_back({bestTau, a});
+    }
+    return found;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+
+double Kernel::gain() const
+{
+    double s = 0.0;
+    for (float t : taps) s += t;
+    return s;
+}
+
+double Kernel::delay() const
+{
+    double w = 0.0, m = 0.0;
+    for (size_t j = 0; j < taps.size(); j++) {
+        w += std::abs(taps[j]);
+        m += (start + static_cast<double>(j)) * std::abs(taps[j]);
+    }
+    return w > 0.0 ? m / w : 0.0;
+}
+
+Kernel kernelFromEcho(const Echo &echo)
+{
+    const double tau = std::max<double>(echo.tau, SINC_BEFORE + 2);
+    const qint32 whole = static_cast<qint32>(std::floor(tau));
+    const auto h = sincTaps(tau - whole);
+    Kernel k;
+    // taps[j] multiplies y[n - start - j] with start = whole - SINC_BEFORE, k = j - SINC_BEFORE
+    // y[n - whole - k] sits (k - fr) away from n - tau, matching sincTaps
+    k.start = whole - SINC_BEFORE;
+    k.taps.resize(SINC_TAPS);
+    for (qint32 j = 0; j < SINC_TAPS; j++) k.taps[j] = static_cast<float>(h[j] * echo.amp);
+    return k;
+}
+
+void processField(QVector<quint16> &field, qint32 fieldWidth, const Settings &settings)
+{
+    if (!settings.deghostActive() || field.isEmpty() || fieldWidth <= 0) return;
+
+    std::vector<float> buf(field.size());
+    for (qsizetype i = 0; i < field.size(); i++) buf[i] = field[i];
+
+    applyDeghost(buf.data(), static_cast<qint64>(buf.size()), settings.kernels,
+                 static_cast<float>(settings.reference));
+    for (qsizetype i = 0; i < field.size(); i++) {
+        field[i] = static_cast<quint16>(std::clamp(std::lround(buf[i]), 0L, 65535L));
+    }
+}
+
+bool isIdentity(const Chain &chain)
+{
+    for (const Settings &s : chain) {
+        if (!s.isIdentity()) return false;
+    }
+    return true;
+}
+
+void processField(QVector<quint16> &field, qint32 fieldWidth, const Chain &chain)
+{
+    for (const Settings &s : chain) processField(field, fieldWidth, s);
+}
+
+// ---------------------------------------------------------------------------
+
+struct RawTbcReader::Impl {
+    QFile file;
+    uchar *map = nullptr;
+    qint64 fieldBytes = 0;
+    qint32 fields = 0;
+    qint32 width = 0;
+    Chain preprocess;
+};
+
+void RawTbcReader::setPreprocess(const Chain &chain)
+{
+    d->preprocess = isIdentity(chain) ? Chain() : chain;
+}
+
+RawTbcReader::RawTbcReader(const QString &fileName, qint32 fieldWidth, qint32 fieldHeight)
+    : d(new Impl)
+{
+    d->file.setFileName(fileName);
+    d->fieldBytes = static_cast<qint64>(fieldWidth) * fieldHeight * 2;
+    d->width = fieldWidth;
+    if (d->fieldBytes <= 0 || !d->file.open(QIODevice::ReadOnly)) return;
+    const qint64 size = d->file.size();
+    d->fields = static_cast<qint32>(size / d->fieldBytes);
+    if (d->fields > 0) d->map = d->file.map(0, static_cast<qint64>(d->fields) * d->fieldBytes);
+}
+
+RawTbcReader::~RawTbcReader()
+{
+    if (d->map) d->file.unmap(d->map);
+    delete d;
+}
+
+bool RawTbcReader::isOpen() const { return d->map != nullptr; }
+qint32 RawTbcReader::numberOfFields() const { return d->map ? d->fields : 0; }
+
+bool RawTbcReader::readField(qint32 index, std::vector<float> &out)
+{
+    if (!d->map || index < 0 || index >= d->fields) return false;
+    const qint64 n = d->fieldBytes / 2;
+    const uchar *p = d->map + static_cast<qint64>(index) * d->fieldBytes;
+    if (!d->preprocess.empty()) {
+        QVector<quint16> raw;
+        readFieldRaw(index, raw);
+        out.assign(raw.begin(), raw.end());
+        return true;
+    }
+    out.resize(n);
+    for (qint64 i = 0; i < n; i++) out[i] = static_cast<float>(p[2 * i] | (p[2 * i + 1] << 8));
+    return true;
+}
+
+bool RawTbcReader::readFieldRaw(qint32 index, QVector<quint16> &out)
+{
+    if (!d->map || index < 0 || index >= d->fields) return false;
+    const qint64 n = d->fieldBytes / 2;
+    const uchar *p = d->map + static_cast<qint64>(index) * d->fieldBytes;
+    out.resize(n);
+    for (qint64 i = 0; i < n; i++) out[i] = static_cast<quint16>(p[2 * i] | (p[2 * i + 1] << 8));
+    if (!d->preprocess.empty()) processField(out, d->width, d->preprocess);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+
+double measureReference(const QString &tbcFileName, const Geometry &geometry, qint32 firstField, qint32 lastField)
+{
+    RawTbcReader reader(tbcFileName, geometry.fieldWidth, geometry.fieldHeight);
+    if (!reader.isOpen()) return 0.0;
+    Template t;
+    if (!buildTemplate(reader, geometry, firstField, lastField, 60, t)) return 0.0;
+    return templateReference(t, geometry);
+}
+
+EstimateResult estimate(const QString &tbcFileName, const Geometry &g, qint32 firstField, qint32 lastField,
+                        const EstimateOptions &options)
+{
+    EstimateResult result;
+    RawTbcReader reader(tbcFileName, g.fieldWidth, g.fieldHeight);
+    reader.setPreprocess(options.before);
+    if (!reader.isOpen()) {
+        result.message = QStringLiteral("Could not open %1").arg(QFileInfo(tbcFileName).fileName());
+        return result;
+    }
+    Template t;
+    if (!buildTemplate(reader, g, firstField, lastField, options.sampleFields, t)) {
+        result.message = QStringLiteral("Not enough blank VBI lines in this range");
+        return result;
+    }
+    const qint32 w = g.fieldWidth;
+    const double reference = templateReference(t, g);
+    const float ref = static_cast<float>(reference);
+    result.reference = reference;
+    result.linesUsed = t.lines;
+
+    // End of the sync pulse: first rise above halfway between sync tip and blanking
+    const qint32 head = std::min(60, w);
+    qint32 i = static_cast<qint32>(std::min_element(t.line.begin(), t.line.begin() + head) - t.line.begin());
+    const double tip = t.line[i];
+    const double mid = (tip + reference) / 2.0;
+    while (i < g.activeVideoStart && t.line[i] < mid) i++;
+    const qint32 e0 = i + 12;
+    const qint32 e1 = g.activeVideoEnd;
+
+    // Two copies of the template so the IIR has a "past"
+    std::vector<float> stream(2 * w);
+    for (qint32 k = 0; k < w; k++) stream[k] = stream[w + k] = static_cast<float>(t.line[k]);
+
+    auto run = [&](const std::vector<Kernel> &ks) {
+        std::vector<float> s = stream;
+        applyDeghost(s.data(), static_cast<qint64>(s.size()), ks, ref);
+        return s;
+    };
+    auto err = [&](const std::vector<Kernel> &ks) {
+        const std::vector<float> s = run(ks);
+        double e = 0.0;
+        for (qint32 n = w + e0; n < w + e1; n++) e += (s[n] - reference) * (s[n] - reference);
+        return e;
+    };
+
+    const double raw = err({});
+    double cur = raw;
+    std::vector<Kernel> ks;
+    // A later stage measures a small residual, where the shape of the signal's own edges would
+    // pass for a short, strong echo: stages after the first only look from ~0.85 us (12 samples)
+    const qint32 tauMin = options.before.empty() ? SINC_BEFORE + 2 : 12;
+    const qint32 tauMax = std::max(tauMin + 1, (e1 - e0) - 40);
+
+    for (qint32 echo = 0; echo < options.maxEchoes; echo++) {
+        // Coarse grid: integer delays, amplitude in 0.01 steps
+        struct Best {
+            double e = std::numeric_limits<double>::max();
+            double tau = 0.0, amp = 0.0;
+        };
+        std::vector<Best> perTau(tauMax - tauMin);
+        parallelFor(tauMax - tauMin, [&](qint32 idx) {
+            const double tau = tauMin + idx;
+            std::vector<Kernel> e = ks;
+            e.push_back(Kernel());
+            Best b;
+            for (qint32 ai = -60; ai <= 60; ai++) {
+                const double amp = ai * 0.01;
+                e.back() = kernelFromEcho({tau, amp});
+                const double v = err(e);
+                if (v < b.e) b = {v, tau, amp};
+            }
+            perTau[idx] = b;
+        });
+        Best coarse;
+        for (const Best &b : perTau) {
+            if (b.e < coarse.e) coarse = b;
+        }
+
+        // Fine: tau ± 1.5 in 0.05, amp ± 0.02 in 0.001
+        std::vector<Best> fine(61);
+        parallelFor(61, [&](qint32 ti) {
+            const double tau = coarse.tau + (ti - 30) * 0.05;
+            Best b = coarse;
+            if (tau < tauMin) {
+                fine[ti] = b;
+                return;
+            }
+            std::vector<Kernel> e = ks;
+            e.push_back(Kernel());
+            for (qint32 ai = -20; ai <= 20; ai++) {
+                const double amp = coarse.amp + ai * 0.001;
+                e.back() = kernelFromEcho({tau, amp});
+                const double v = err(e);
+                if (v < b.e) b = {v, tau, amp};
+            }
+            fine[ti] = b;
+        });
+        Best best = coarse;
+        for (const Best &b : fine) {
+            if (b.e < best.e) best = b;
+        }
+
+        if (cur / best.e < 1.25 || std::abs(best.amp) < 0.02) break;
+        ks.push_back(kernelFromEcho({best.tau, best.amp}));
+        result.echoes.push_back({best.tau, best.amp});
+        cur = best.e;
+    }
+
+    // FIR refinement by least squares (all echoes jointly)
+    if (options.firHalfWidth > 0 && !ks.empty()) {
+        const qint32 m = options.firHalfWidth;
+        const qint32 l = 2 * m + 1;
+        std::vector<qint32> starts;
+        for (const Kernel &k : ks) starts.push_back(std::max(1, static_cast<qint32>(std::lround(k.delay())) - m));
+        const qint32 nu = static_cast<qint32>(starts.size()) * l;
+        std::vector<Kernel> fir = ks;
+        for (qint32 iter = 0; iter < 4; iter++) {
+            const std::vector<float> y = run(fir);
+            std::vector<std::vector<double>> ata(nu, std::vector<double>(nu, 0.0));
+            std::vector<double> atb(nu, 0.0), row(nu);
+            for (qint32 n = w + e0; n < w + e1; n++) {
+                for (size_t ei = 0; ei < starts.size(); ei++) {
+                    for (qint32 j = 0; j < l; j++) row[ei * l + j] = y[n - starts[ei] - j] - reference;
+                }
+                const double dv = stream[n] - reference;
+                for (qint32 a = 0; a < nu; a++) {
+                    atb[a] += row[a] * dv;
+                    for (qint32 b = a; b < nu; b++) ata[a][b] += row[a] * row[b];
+                }
+            }
+            double tr = 0.0;
+            for (qint32 a = 0; a < nu; a++) tr += ata[a][a];
+            tr /= nu;
+            for (qint32 a = 0; a < nu; a++) {
+                for (qint32 b = 0; b < a; b++) ata[a][b] = ata[b][a];
+                ata[a][a] += 1e-3 * tr;
+            }
+            std::vector<double> gsol;
+            if (!solve(ata, atb, gsol)) break;
+            std::vector<Kernel> cand;
+            for (size_t ei = 0; ei < starts.size(); ei++) {
+                Kernel k;
+                k.start = starts[ei];
+                for (qint32 j = 0; j < l; j++) k.taps.push_back(static_cast<float>(gsol[ei * l + j]));
+                cand.push_back(k);
+            }
+            const double v = err(cand);
+            if (absTapSum(cand) >= 0.95 || v >= cur) break;
+            cur = v;
+            fir = cand;
+        }
+        ks = fir;
+    }
+
+    // Echoes that are only in the picture (not in the VBI)
+    if (options.pictureFields > 0) {
+        PictureData pic;
+        pic.w = w;
+        pic.h = g.fieldHeight;
+        pic.x0 = g.activeVideoStart + 4;
+        pic.x1 = g.activeVideoEnd - 4;
+        pic.y0 = std::max(10, g.fieldHeight / 10);
+        pic.y1 = g.fieldHeight - 4;
+        const qint32 last = (lastField < 0 ? reader.numberOfFields() : std::min(lastField, reader.numberOfFields())) - 1;
+        const qint32 first = std::max(0, firstField);
+        const qint32 count = std::max(0, last - first + 1);
+        const qint32 want = std::min(options.pictureFields, count);
+        for (qint32 k = 0; k < want; k++) {
+            std::vector<float> f;
+            const qint32 index = first + static_cast<qint32>((static_cast<qint64>(k) * count) / want);
+            if (reader.readField(index, f)) pic.fields.push_back(std::move(f));
+        }
+        // Short delays are the picture's own sharpness and the VHS response (and the
+        // VBI measures short echoes well), so the picture search starts at ~3.4 µs
+        const qint32 pictureTauMin = std::max(tauMin, 48);
+        const std::vector<Echo> extra = findPictureEchoes(pic, ks, result.echoes, ref, pictureTauMin);
+        for (const Echo &e : extra) {
+            ks.push_back(kernelFromEcho(e));
+            result.echoes.push_back(e);
+            result.pictureEchoes++;
+        }
+        if (absTapSum(ks) >= 0.95) {
+            for (qint32 k = 0; k < result.pictureEchoes; k++) {
+                ks.pop_back();
+                result.echoes.pop_back();
+            }
+            result.pictureEchoes = 0;
+        }
+    }
+
+    result.kernels = ks;
+    result.residualPercent = raw > 0.0 ? 100.0 * cur / raw : 100.0;
+    result.ok = true;
+    result.message = ks.empty() ? QStringLiteral("No significant ghost found") : QStringLiteral("OK");
+    return result;
+}
+
+bool writeCorrectedTbc(const QString &inputTbc, const QString &outputTbc, const Geometry &g,
+                       const Chain &settings,
+                       const std::function<bool(qint32, qint32)> &progress, QString *errorMessage,
+                       qint32 firstField, qint32 lastField)
+{
+    auto fail = [&](const QString &msg) {
+        if (errorMessage) *errorMessage = msg;
+        return false;
+    };
+    if (QFileInfo(inputTbc).canonicalFilePath() == QFileInfo(outputTbc).absoluteFilePath()) {
+        return fail(QStringLiteral("The output file must be different from the input file"));
+    }
+    RawTbcReader reader(inputTbc, g.fieldWidth, g.fieldHeight);
+    if (!reader.isOpen()) return fail(QStringLiteral("Could not open %1").arg(inputTbc));
+    QFile out(outputTbc);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return fail(QStringLiteral("Could not create %1").arg(outputTbc));
+    }
+
+    const qint32 available = reader.numberOfFields();
+    const qint32 rangeStart = std::clamp(firstField, 0, available);
+    const qint32 rangeEnd = lastField < 0 ? available : std::clamp(lastField, rangeStart, available);
+    const qint32 total = rangeEnd - rangeStart;
+    const qint32 chunk = 64;
+    for (qint32 c0 = rangeStart; c0 < rangeEnd; c0 += chunk) {
+        const qint32 c1 = std::min(rangeEnd, c0 + chunk);
+        std::vector<QByteArray> bytes(c1 - c0);
+        parallelFor(c1 - c0, [&](qint32 idx) {
+            QVector<quint16> field;
+            reader.readFieldRaw(c0 + idx, field);
+            processField(field, g.fieldWidth, settings);
+            QByteArray &b = bytes[idx];
+            b.resize(field.size() * 2);
+            for (qsizetype i = 0; i < field.size(); i++) {
+                b[2 * i] = static_cast<char>(field[i] & 0xff);
+                b[2 * i + 1] = static_cast<char>(field[i] >> 8);
+            }
+        });
+        for (const QByteArray &b : bytes) {
+            if (out.write(b) != b.size()) {
+                out.close();
+                out.remove();
+                return fail(QStringLiteral("Write error on %1").arg(outputTbc));
+            }
+        }
+        if (progress && !progress(c1 - rangeStart, total)) {
+            out.close();
+            out.remove();
+            return fail(QStringLiteral("Cancelled"));
+        }
+    }
+    out.close();
+    return true;
+}
+
+} // namespace Deghost

@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS capture (
     chroma_decoder TEXT,
     chroma_gain REAL,
     chroma_phase REAL,
+    yc_delay_x REAL,
+    yc_delay_y REAL,
     luma_nr REAL,
     ntsc_adaptive INTEGER,
     ntsc_adapt_threshold REAL,
@@ -553,6 +555,8 @@ static bool ensureCaptureColumns(QSqlDatabase &db)
         {"chroma_decoder", "TEXT"},
         {"chroma_gain", "REAL"},
         {"chroma_phase", "REAL"},
+        {"yc_delay_x", "REAL"},
+        {"yc_delay_y", "REAL"},
         {"luma_nr", "REAL"},
         {"first_active_field_line", "INTEGER"},
         {"last_active_field_line", "INTEGER"},
@@ -625,6 +629,29 @@ static bool ensureFieldRecordColumns(QSqlDatabase &db)
     }
 
     return true;
+}
+
+void SqliteReader::readCaptureYcDelay(int captureId, double &ycDelayX, double &ycDelayY)
+{
+    ycDelayX = 0.0;
+    ycDelayY = 0.0;
+    bool hasX = false, hasY = false;
+    QSqlQuery checkQuery(db);
+    if (checkQuery.exec("PRAGMA table_info(capture)")) {
+        while (checkQuery.next()) {
+            const QString name = checkQuery.value("name").toString();
+            if (name == "yc_delay_x") hasX = true;
+            if (name == "yc_delay_y") hasY = true;
+        }
+    }
+    if (!hasX || !hasY) return;
+
+    QSqlQuery query(db);
+    query.prepare("SELECT yc_delay_x, yc_delay_y FROM capture WHERE capture_id = ?");
+    query.addBindValue(captureId);
+    if (!query.exec() || !query.next()) return;
+    if (!query.value("yc_delay_x").isNull()) ycDelayX = query.value("yc_delay_x").toDouble();
+    if (!query.value("yc_delay_y").isNull()) ycDelayY = query.value("yc_delay_y").toDouble();
 }
 
 bool SqliteReader::readPcmAudioParameters(int captureId, int &bits, bool &isSigned,
@@ -1059,6 +1086,21 @@ bool SqliteWriter::updateCaptureMetadata(int captureId, const QString &system, c
         return false;
     }
 
+    return true;
+}
+
+bool SqliteWriter::updateCaptureYcDelay(int captureId, double ycDelayX, double ycDelayY)
+{
+    if (!ensureCaptureColumns(db)) return false;
+    QSqlQuery query(db);
+    query.prepare("UPDATE capture SET yc_delay_x = ?, yc_delay_y = ? WHERE capture_id = ?");
+    query.addBindValue(ycDelayX);
+    query.addBindValue(ycDelayY);
+    query.addBindValue(captureId);
+    if (!query.exec()) {
+        tbcDebugStream() << "Failed to update Y/C delay:" << query.lastError().text();
+        return false;
+    }
     return true;
 }
 

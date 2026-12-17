@@ -83,6 +83,10 @@ public:
         QString chromaDecoder = "";
         double chromaGain = -1.0;
         double chromaPhase = -1.0;
+        // Chroma position relative to luma, applied to the decoded U/V planes:
+        // samples to the right, and field lines down
+        double ycDelayX = 0.0;
+        double ycDelayY = 0.0;
         double lumaNR = -1.0;
         qint32 ntscAdaptive = -1;
         double ntscAdaptThreshold = -1.0;

@@ -105,6 +105,8 @@ ChromaDecoderConfigDialog::ChromaDecoderConfigDialog(QWidget *parent) :
         ui->chromaGainHorizontalSlider,
         ui->chromaPhaseHorizontalSlider,
         ui->yNRHorizontalSlider,
+        ui->ycDelayXHorizontalSlider,
+        ui->ycDelayYHorizontalSlider,
         ui->thresholdHorizontalSlider,
         ui->adaptThresholdHorizontalSlider,
         ui->chromaWeightHorizontalSlider,
@@ -195,6 +197,17 @@ void ChromaDecoderConfigDialog::setVideoLevels(const TbcMetaData::VideoParameter
 
     startingBlackLevel = blackLevel;
     startingWhiteLevel = whiteLevel;
+
+    // Y/C delay comes from the metadata too (0 when absent); sliders step in quarters
+    ycDelayX = qBound(-20.0, videoParameters.ycDelayX, 20.0);
+    ycDelayY = qBound(-4.0, videoParameters.ycDelayY, 4.0);
+    {
+        QSignalBlocker xBlocker(ui->ycDelayXHorizontalSlider);
+        QSignalBlocker yBlocker(ui->ycDelayYHorizontalSlider);
+        ui->ycDelayXHorizontalSlider->setValue(qRound(ycDelayX * 4.0));
+        ui->ycDelayYHorizontalSlider->setValue(qRound(ycDelayY * 4.0));
+    }
+    updateYcDelayLabels();
 
     updatingLevels = true;
     QSignalBlocker blackSliderBlocker(ui->blackLevelHorizontalSlider);
@@ -531,6 +544,8 @@ void ChromaDecoderConfigDialog::resetSliderToDefault(QSlider *slider)
         slider->setValue(static_cast<int>(degreesToSliderPos(0.0)));
     } else if (slider == ui->yNRHorizontalSlider) {
         slider->setValue(0);
+    } else if (slider == ui->ycDelayXHorizontalSlider || slider == ui->ycDelayYHorizontalSlider) {
+        slider->setValue(0);
     } else if (slider == ui->thresholdHorizontalSlider) {
         slider->setValue(40);
     } else if (slider == ui->adaptThresholdHorizontalSlider) {
@@ -596,6 +611,36 @@ void ChromaDecoderConfigDialog::on_whiteLevelResetComboBox_activated(int index)
     if (resetValue >= 0) {
         ui->whiteLevelHorizontalSlider->setValue(whiteLevelToSlider(resetValue));
     }
+}
+
+void ChromaDecoderConfigDialog::updateYcDelayLabels()
+{
+    ui->ycDelayXValueLabel->setText(QString::asprintf("%+.2f", ycDelayX));
+    ui->ycDelayYValueLabel->setText(QString::asprintf("%+.2f", ycDelayY));
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayXHorizontalSlider_valueChanged(int value)
+{
+    ycDelayX = value / 4.0;
+    updateYcDelayLabels();
+    emit chromaDecoderConfigChanged();
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayYHorizontalSlider_valueChanged(int value)
+{
+    ycDelayY = value / 4.0;
+    updateYcDelayLabels();
+    emit chromaDecoderConfigChanged();
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayXResetPushButton_clicked()
+{
+    ui->ycDelayXHorizontalSlider->setValue(0);
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayYResetPushButton_clicked()
+{
+    ui->ycDelayYHorizontalSlider->setValue(0);
 }
 
 void ChromaDecoderConfigDialog::on_chromaGainHorizontalSlider_valueChanged(int value)

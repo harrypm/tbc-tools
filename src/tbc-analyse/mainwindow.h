@@ -68,6 +68,7 @@ namespace Ui {
 class MainWindow;
 }
 class AudioAlignmentDialog;
+class DeghostDialog;
 class EfmHandlerDialog;
 class MetadataExportDialog;
 class NotesViewerDialog;
@@ -173,6 +174,7 @@ private slots:
     void videoParametersChangedSignalHandler(const TbcMetaData::VideoParameters &videoParameters);
     void videoLevelsChangedSignalHandler(qint32 blackLevel, qint32 whiteLevel);
     void chromaDecoderConfigChangedSignalHandler();
+    void deghostSettingsChangedSignalHandler();
     void exportRangeSelectionChangedSignalHandler(int inPoint, int outPoint, bool clearMetadataValues);
     void exportBoundaryToggledSignalHandler(bool enabled);
     void exportBoundaryThicknessChangedSignalHandler(int thickness);
@@ -428,6 +430,15 @@ private:
     QAction *openRfInFlacChopGuiAction = nullptr;
     QAction *copyCurrentDisplayAction = nullptr;
     QAction *notesViewerAction = nullptr;
+    QAction *deghostAction = nullptr;
+    QPushButton *inPointPushButton = nullptr;
+    QPushButton *outPointPushButton = nullptr;
+    QPushButton *discardCutPushButton = nullptr;
+    QPushButton *cutPushButton = nullptr;
+    void setupCutButtons();
+    void updateCutButtonsEnabled();
+    int barLabelWidth() const;
+    DeghostDialog *deghostDialog = nullptr;
     QPushButton *vectorscopeSelectionPushButton = nullptr;
     TimelineMarkerSlider *timelineMarkerSlider = nullptr;
     UiStateSnapshot pendingUiStateSnapshot;
