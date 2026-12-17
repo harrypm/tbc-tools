@@ -313,6 +313,12 @@ jobs:
           curl -LJO ${{ env.APPIMAGE_PLUGIN_URL }}
           curl -LJO ${{ env.APPIMAGE_QT_URL }}
           curl -L -o appimagetool-x86_64.AppImage https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          # The static type2 runtime: AppImageKit's own runtime needs libfuse2, which Ubuntu 22.04+, Debian 13,
+          # Fedora, openSUSE, EL and Arch no longer install, so the AppImage would not start there as is
+          # (linux-distro-harness, 2026-12-17). The static one only needs fusermount/fusermount3.
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o appimage-runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          test -s appimage-runtime-x86_64
 
           chmod +x ${{ env.APPIMAGE_FILE }} ${{ env.APPIMAGE_PLUGIN_FILE }} ${{ env.APPIMAGE_QT_FILE }} appimagetool-x86_64.AppImage
           export APPIMAGE_EXTRACT_AND_RUN=1
@@ -607,7 +613,14 @@ jobs:
           ln -sf usr/share/icons/hicolor/256x256/apps/tbc-analyse.png AppDir/tbc-analyse.png
           ln -sf tbc-analyse.png AppDir/.DirIcon
 
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage AppDir release/tbc-tools-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage --runtime-file appimage-runtime-x86_64 \
+            AppDir release/tbc-tools-x86_64.AppImage
+          # The runtime is the first ~1 MB; the old one names libfuse.so.2, the static one does not.
+          head -c 1048576 release/tbc-tools-x86_64.AppImage > appimage-head.bin
+          if grep -aq 'libfuse\.so\.2' appimage-head.bin; then
+            echo "::error::the AppImage carries the libfuse2 runtime, not the static type2 runtime"
+            exit 1
+          fi
       - name: Validate x86_64 AppImage bundle
         run: |
           PYTHON_RUNTIME="$(nix build nixpkgs#python311 --no-link --print-out-paths | tail -n 1)"
