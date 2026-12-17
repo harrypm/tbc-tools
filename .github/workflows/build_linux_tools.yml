@@ -316,7 +316,7 @@ jobs:
           # The static type2 runtime: AppImageKit's own runtime needs libfuse2, which Ubuntu 22.04+, Debian 13,
           # Fedora, openSUSE, EL and Arch no longer install, so the AppImage would not start there as is
           # (linux-distro-harness, 2026-12-17). The static one only needs fusermount/fusermount3.
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o appimage-runtime-x86_64 \
+          curl -fL --retry 5 --retry-delay 5 -o appimage-runtime-x86_64 \
             https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
           test -s appimage-runtime-x86_64
 
