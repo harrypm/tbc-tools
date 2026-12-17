@@ -68,6 +68,7 @@ void DecoderThread::run()
         const OutputWriter::Configuration &outputConfig = outputWriter.getConfiguration();
         for (qint32 i = 0; i < numFrames; i++) {
             componentFrames[i].shiftChroma(outputConfig.chromaShiftX, outputConfig.chromaShiftY);
+            componentFrames[i].rotateChroma(outputConfig.chromaHue);
             outputWriter.convert(componentFrames[i], outputFrames[i]);
         }
 

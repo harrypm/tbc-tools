@@ -8802,6 +8802,7 @@ void MainWindow::chromaDecoderConfigChangedSignalHandler()
     videoParameters.chromaPhase = palConfig.chromaPhase;
     videoParameters.ycDelayX = chromaDecoderConfigDialog->getYcDelayX();
     videoParameters.ycDelayY = chromaDecoderConfigDialog->getYcDelayY();
+    videoParameters.chromaHue = chromaDecoderConfigDialog->getChromaHue();
     videoParameters.lumaNR = (tbcSource.getSystem() == NTSC) ? ntscConfig.yNRLevel : palConfig.yNRLevel;
     videoParameters.ntscAdaptive = ntscConfig.adaptive ? 1 : 0;
     videoParameters.ntscAdaptThreshold = ntscConfig.adaptThreshold;

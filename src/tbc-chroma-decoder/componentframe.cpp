@@ -103,3 +103,20 @@ void ComponentFrame::shiftChroma(double samplesRight, double fieldLinesDown)
     shiftPlane(uData);
     shiftPlane(vData);
 }
+
+void ComponentFrame::rotateChroma(double degrees)
+{
+    if (degrees == 0.0 || uData.isEmpty() || vData.isEmpty()) return;
+    const double theta = degrees * M_PI / 180.0;
+    const double c = std::cos(theta);
+    const double s = std::sin(theta);
+    const qint32 n = std::min(uData.size(), vData.size());
+    double *u = uData.data();
+    double *v = vData.data();
+    for (qint32 i = 0; i < n; i++) {
+        const double u0 = u[i];
+        const double v0 = v[i];
+        u[i] = u0 * c - v0 * s;
+        v[i] = u0 * s + v0 * c;
+    }
+}

@@ -96,6 +96,9 @@ public:
     // lines, so field parity is kept). Fractional values are interpolated.
     void shiftChroma(double samplesRight, double fieldLinesDown);
 
+    // Hue: rotate the decoded (U, V) vector by this many degrees
+    void rotateChroma(double degrees);
+
     qint32 getWidth() const {
         return width;
     }

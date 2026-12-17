@@ -107,6 +107,7 @@ ChromaDecoderConfigDialog::ChromaDecoderConfigDialog(QWidget *parent) :
         ui->yNRHorizontalSlider,
         ui->ycDelayXHorizontalSlider,
         ui->ycDelayYHorizontalSlider,
+        ui->chromaHueHorizontalSlider,
         ui->thresholdHorizontalSlider,
         ui->adaptThresholdHorizontalSlider,
         ui->chromaWeightHorizontalSlider,
@@ -208,6 +209,13 @@ void ChromaDecoderConfigDialog::setVideoLevels(const TbcMetaData::VideoParameter
         ui->ycDelayYHorizontalSlider->setValue(qRound(ycDelayY * 4.0));
     }
     updateYcDelayLabels();
+
+    chromaHue = qBound(-180.0, videoParameters.chromaHue, 180.0);
+    {
+        QSignalBlocker hueBlocker(ui->chromaHueHorizontalSlider);
+        ui->chromaHueHorizontalSlider->setValue(qRound(chromaHue * 2.0));
+    }
+    ui->chromaHueValueLabel->setText(QString::number(chromaHue, 'f', 1) + QChar(0xB0));
 
     updatingLevels = true;
     QSignalBlocker blackSliderBlocker(ui->blackLevelHorizontalSlider);
@@ -544,7 +552,8 @@ void ChromaDecoderConfigDialog::resetSliderToDefault(QSlider *slider)
         slider->setValue(static_cast<int>(degreesToSliderPos(0.0)));
     } else if (slider == ui->yNRHorizontalSlider) {
         slider->setValue(0);
-    } else if (slider == ui->ycDelayXHorizontalSlider || slider == ui->ycDelayYHorizontalSlider) {
+    } else if (slider == ui->ycDelayXHorizontalSlider || slider == ui->ycDelayYHorizontalSlider
+               || slider == ui->chromaHueHorizontalSlider) {
         slider->setValue(0);
     } else if (slider == ui->thresholdHorizontalSlider) {
         slider->setValue(40);
@@ -641,6 +650,18 @@ void ChromaDecoderConfigDialog::on_ycDelayXResetPushButton_clicked()
 void ChromaDecoderConfigDialog::on_ycDelayYResetPushButton_clicked()
 {
     ui->ycDelayYHorizontalSlider->setValue(0);
+}
+
+void ChromaDecoderConfigDialog::on_chromaHueHorizontalSlider_valueChanged(int value)
+{
+    chromaHue = value / 2.0;
+    ui->chromaHueValueLabel->setText(QString::number(chromaHue, 'f', 1) + QChar(0xB0));
+    emit chromaDecoderConfigChanged();
+}
+
+void ChromaDecoderConfigDialog::on_chromaHueResetPushButton_clicked()
+{
+    ui->chromaHueHorizontalSlider->setValue(0);
 }
 
 void ChromaDecoderConfigDialog::on_chromaGainHorizontalSlider_valueChanged(int value)

@@ -2253,6 +2253,11 @@ void ChromaDecoders::decode(const QVector<SourceField> &inputFields, const QVect
 			frame.shiftChroma(videoParameters.ycDelayX, videoParameters.ycDelayY);
 		}
 	}
+	if (videoParameters.chromaHue != 0.0) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.rotateChroma(videoParameters.chromaHue);
+		}
+	}
 }
 
 // Ensure the current frame has been decoded

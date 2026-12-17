@@ -228,6 +228,10 @@ int main(int argc, char *argv[])
                                           QCoreApplication::translate("main", "Y/C delay: move the chroma down by this many field lines (default: metadata, else 0)"),
                                           QCoreApplication::translate("main", "lines"));
     parser.addOption(chromaShiftYOption);
+    QCommandLineOption chromaHueOption(QStringList() << "chroma-hue",
+                                       QCoreApplication::translate("main", "Hue: rotate the decoded colours by this many degrees (default: metadata, else 0)"),
+                                       QCoreApplication::translate("main", "degrees"));
+    parser.addOption(chromaHueOption);
 
     // Option to specify chroma phase
     QCommandLineOption chromaPhaseOption(QStringList() << "chroma-phase",
@@ -875,6 +879,11 @@ int main(int argc, char *argv[])
                                                                  : videoParameters.ycDelayX;
     outputConfig.chromaShiftY = parser.isSet(chromaShiftYOption) ? parser.value(chromaShiftYOption).toDouble()
                                                                  : videoParameters.ycDelayY;
+    outputConfig.chromaHue = parser.isSet(chromaHueOption) ? parser.value(chromaHueOption).toDouble()
+                                                           : videoParameters.chromaHue;
+    if (outputConfig.chromaHue != 0.0) {
+        qInfo() << "Hue: colours rotated" << outputConfig.chromaHue << "degrees";
+    }
     if (outputConfig.chromaShiftX != 0.0 || outputConfig.chromaShiftY != 0.0) {
         qInfo() << "Y/C delay: chroma moved" << outputConfig.chromaShiftX << "samples right and"
                 << outputConfig.chromaShiftY << "field lines down";

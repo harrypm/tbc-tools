@@ -60,6 +60,7 @@ public:
         // Y/C delay applied to the decoded chroma (samples right, field lines down)
         double chromaShiftX = 0.0;
         double chromaShiftY = 0.0;
+        double chromaHue = 0.0;
     };
 
     // Set the output configuration, and adjust the VideoParameters to suit.

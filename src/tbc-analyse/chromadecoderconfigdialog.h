@@ -52,6 +52,7 @@ public:
     // Y/C delay: chroma moved right (samples) and down (field lines); the luma is untouched
     double getYcDelayX() const { return ycDelayX; }
     double getYcDelayY() const { return ycDelayY; }
+    double getChromaHue() const { return chromaHue; }
 
 signals:
     void chromaDecoderConfigChanged();
@@ -91,6 +92,8 @@ private slots:
     void on_ycDelayYHorizontalSlider_valueChanged(int value);
     void on_ycDelayXResetPushButton_clicked();
     void on_ycDelayYResetPushButton_clicked();
+    void on_chromaHueHorizontalSlider_valueChanged(int value);
+    void on_chromaHueResetPushButton_clicked();
 
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -112,6 +115,7 @@ private:
     bool updatingLevels = false;
     double ycDelayX = 0.0;
     double ycDelayY = 0.0;
+    double chromaHue = 0.0;
     void updateYcDelayLabels();
 
     void updateDialog();

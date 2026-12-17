@@ -274,6 +274,68 @@
     </layout>
    </item>
    <item>
+    <widget class="QLabel" name="chromaHueLabel">
+     <property name="text">
+      <string>Hue (rotates the decoded colours, degrees):</string>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="chromaHueRowLayout">
+     <property name="spacing">
+      <number>8</number>
+     </property>
+     <item>
+      <widget class="QLabel" name="chromaHueValueLabel">
+       <property name="minimumSize">
+        <size>
+         <width>60</width>
+         <height>0</height>
+        </size>
+       </property>
+       <property name="text">
+        <string>0.0°</string>
+       </property>
+       <property name="alignment">
+        <set>Qt::AlignRight|Qt::AlignVCenter</set>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QSlider" name="chromaHueHorizontalSlider">
+       <property name="minimumSize">
+        <size>
+         <width>300</width>
+         <height>0</height>
+        </size>
+       </property>
+       <property name="toolTip">
+        <string>Rotates U/V after decoding, in 0.5 degree steps; works on every system (on PAL the chroma phase control mostly changes saturation, not hue). Double-click to reset.</string>
+       </property>
+       <property name="minimum">
+        <number>-360</number>
+       </property>
+       <property name="maximum">
+        <number>360</number>
+       </property>
+       <property name="orientation">
+        <enum>Qt::Horizontal</enum>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="chromaHueResetPushButton">
+       <property name="toolTip">
+        <string>Back to 0 (colours not rotated)</string>
+       </property>
+       <property name="text">
+        <string>Reset</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
     <widget class="QLabel" name="yNRLabel">
      <property name="text">
       <string>Luma noise reduction:</string>

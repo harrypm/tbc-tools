@@ -87,6 +87,8 @@ public:
         // samples to the right, and field lines down
         double ycDelayX = 0.0;
         double ycDelayY = 0.0;
+        // Hue: rotation of the decoded U/V, in degrees
+        double chromaHue = 0.0;
         double lumaNR = -1.0;
         qint32 ntscAdaptive = -1;
         double ntscAdaptThreshold = -1.0;
