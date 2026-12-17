@@ -151,4 +151,4 @@ Prompt: "merge VBI export into main and close the branch".
 - `vbi-export` was built on the editor branch `tbc-seg-edit`, which stays off main. Main gets the VBI change only: the net difference between `tbc-seg-edit` and `vbi-export`, applied to main as one change (the rejected Type-selector step and its undo are not replayed).
 - Main has no export segments, so the Export tab's tick box writes the In/Out frames only, and the e2e case `vbi-with-segments` stays on `tbc-seg-edit`'s side (with the `gui-segments*` cases).
 - The `vbi-export` branch is closed on GitHub; `tbc-seg-edit` gets the VBI change from main when it is next rebased.
-
+- 2026-12-17: `tbc-seg-edit` rebased onto that main. On the editor branch the tick box writes the export segments again when the source has them (as tbc-video-export does), and `vbi-with-segments` is back in the e2e suite.

@@ -112,7 +112,7 @@ VBI export writes the Vertical Blanking Interval field lines of the luma TBC as 
   - The log ends with an `ffplay` command for the file, which has no header, e.g.
     `ffplay -f rawvideo -pixel_format gray16le -framerate 59.94 -video_size 910x16 -i output.y16`.
   - `Cancel` stops after the current field and keeps the part that was written. `Close` only closes the window.
-- The Export tab has an `Export VBI` tick box beside `Generate Proxy`. When ticked, a video export also writes `<output base>.y16` with the default field lines, for the same frames as the video (the In/Out range). It is written while `tbc-video-export` runs and has a row of its own in the process stats.
+- The Export tab has an `Export VBI` tick box beside `Generate Proxy`. When ticked, a video export also writes `<output base>.y16` with the default field lines, for the same frames as the video: the In/Out range, or the export segments when the source has them. It is written while `tbc-video-export` runs and has a row of its own in the process stats.
 
 ## Troubleshooting
 
