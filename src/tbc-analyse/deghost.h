@@ -75,6 +75,7 @@ struct EstimateOptions {
     qint32 sampleFields = 300;
     qint32 pictureFields = 120;  // fields searched for echoes that are only in the picture (0 = off)
     Chain before;                // stages already applied: measure what is left after them
+    bool wholePictureOnly = false;  // skip the VBI and measure on the whole picture
 };
 
 struct EstimateResult {
@@ -86,6 +87,7 @@ struct EstimateResult {
     double residualPercent = 100.0;
     qint32 linesUsed = 0;
     qint32 pictureEchoes = 0;       // how many of the echoes were found in the picture, not the VBI
+    bool wholePicture = false;      // no usable VBI: measured on the whole picture instead
 };
 
 // Reads raw fields (0-based index) of a .tbc file. Thread-safe: opens its own handle.

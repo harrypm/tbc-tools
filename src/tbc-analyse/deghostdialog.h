@@ -28,6 +28,7 @@ class QGroupBox;
 class QLabel;
 class QPushButton;
 class QSpinBox;
+class QComboBox;
 class QTabWidget;
 class QTimer;
 class QToolButton;
@@ -104,6 +105,7 @@ private:
         QPushButton *detectHere = nullptr;
         QPushButton *detectAll = nullptr;
         QSpinBox *range = nullptr;
+        QComboBox *measureOn = nullptr;
         QLabel *status = nullptr;
 
         double reference = 0.0;

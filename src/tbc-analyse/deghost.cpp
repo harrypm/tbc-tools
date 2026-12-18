@@ -138,6 +138,7 @@ double absTapSum(const std::vector<Kernel> &ks)
 struct Template {
     std::vector<double> line;
     qint32 lines = 0;
+    double noise = 0.0;     // median standard deviation of the active area of the lines used
 };
 
 // Median line of the blank VBI lines in the given field range
@@ -149,7 +150,7 @@ bool buildTemplate(RawTbcReader &reader, const Geometry &g, qint32 f0, qint32 f1
     if (r1 - r0 < 50) return false;
 
     f0 = std::max(0, f0);
-    f1 = std::min(f1, reader.numberOfFields());
+    f1 = (f1 < 0) ? reader.numberOfFields() : std::min(f1, reader.numberOfFields());
     if (f1 <= f0) return false;
     const qint32 step = std::max(1, (f1 - f0) / std::max(1, samples));
     std::vector<qint32> ids;
@@ -157,6 +158,7 @@ bool buildTemplate(RawTbcReader &reader, const Geometry &g, qint32 f0, qint32 f1
 
     struct Cand {
         double mean;
+        double sd;
         std::vector<float> line;
     };
     std::vector<std::vector<Cand>> perField(ids.size());
@@ -176,7 +178,7 @@ bool buildTemplate(RawTbcReader &reader, const Geometry &g, qint32 f0, qint32 f1
             for (qint32 i = 0; i < std::min(60, w); i++) tip = std::min(tip, line[i]);
             // flat active area, and a proper sync tip below it (rejects broad vsync pulses)
             if (std::sqrt(var) < 1000.0 && mean - tip > 8000.0) {
-                perField[idx].push_back({mean, std::vector<float>(line, line + w)});
+                perField[idx].push_back({mean, std::sqrt(var), std::vector<float>(line, line + w)});
             }
         }
     });
@@ -193,6 +195,10 @@ bool buildTemplate(RawTbcReader &reader, const Geometry &g, qint32 f0, qint32 f1
                 cands.end());
     if (cands.size() > 6000) cands.resize(6000);
     if (cands.size() < 20) return false;
+
+    std::vector<double> sds;
+    for (const auto &c : cands) sds.push_back(c.sd);
+    out.noise = median(sds);
 
     out.line.assign(w, 0.0);
     std::vector<double> col(cands.size());
@@ -388,6 +394,274 @@ std::vector<Echo> findPictureEchoes(const PictureData &p, const std::vector<Kern
     return found;
 }
 
+// ---- Whole-picture estimation (no usable VBI)
+// Some captures carry no real VBI: the decoder blanked those lines, or there are none. An echo
+// at delay tau still leaves its mark on the whole picture: it multiplies the spectrum by
+// |1 + a e^{-j w tau}|^2, a comb-shaped ripple that real pictures do not have. Averaged over
+// many lines and fields of different content, the spectrum of the line derivative is smooth;
+// the echoes are the ones whose inverse leaves it smoothest.
+class PictureSpectrum {
+public:
+    bool build(RawTbcReader &reader, const Geometry &g, qint32 f0, qint32 f1, qint32 wanted)
+    {
+        const qint32 w = g.fieldWidth;
+        const qint32 x0 = g.activeVideoStart + 4;
+        const qint32 x1 = g.activeVideoEnd - 4;
+        const qint32 len = x1 - x0 - 1;
+        if (len < 200) return false;
+        const qint32 y0 = std::max(10, g.fieldHeight / 10);
+        const qint32 y1 = g.fieldHeight - 4;
+        f0 = std::max(0, f0);
+        f1 = std::min(f1 < 0 ? reader.numberOfFields() : f1, reader.numberOfFields());
+        const qint32 count = f1 - f0;
+        if (count <= 0) return false;
+        const qint32 want = std::min(wanted, count);
+
+        n = 1024;
+        while (n < len) n *= 2;
+        const qint32 nb = n / 2 + 1;
+        power.assign(nb, 0.0);
+        std::vector<double> win(len);
+        for (qint32 i = 0; i < len; i++) win[i] = 0.5 - 0.5 * std::cos(2.0 * M_PI * (i + 0.5) / len);
+
+        std::vector<double> in(n, 0.0);
+        fftw_complex *out = fftw_alloc_complex(nb);
+        fftw_plan plan = fftw_plan_dft_r2c_1d(n, in.data(), out, FFTW_ESTIMATE);
+        std::vector<float> field;
+        averageLine.assign(w, 0.0);
+        for (qint32 k = 0; k < want; k++) {
+            const qint32 index = f0 + static_cast<qint32>((static_cast<qint64>(k) * count) / want);
+            if (!reader.readField(index, field)) continue;
+            for (qint32 y = y0; y < y1; y++) {
+                const float *whole = field.data() + static_cast<qint64>(y) * w;
+                for (qint32 i = 0; i < w; i++) averageLine[i] += whole[i];
+                const float *line = whole + x0;
+                double mean = 0.0;
+                for (qint32 i = 0; i < len; i++) mean += line[i + 1] - line[i];
+                mean /= len;
+                for (qint32 i = 0; i < len; i++) in[i] = (line[i + 1] - line[i] - mean) * win[i];
+                std::fill(in.begin() + len, in.end(), 0.0);
+                fftw_execute(plan);
+                for (qint32 b = 0; b < nb; b++) power[b] += out[b][0] * out[b][0] + out[b][1] * out[b][1];
+                lines++;
+            }
+        }
+        fftw_destroy_plan(plan);
+        fftw_free(out);
+        if (lines < 200) return false;
+        for (double &v : averageLine) v /= lines;
+
+        // Analysis band: above the lowest frequencies (picture content) and below the VHS
+        // luma roll-off, where the spectrum is mostly noise
+        const double lineRate = g.fieldHeight > 290 ? 15625.0 : 15734.0;
+        const double fs = static_cast<double>(w) * lineRate;
+        const double fLo = 0.15e6, fHi = std::min(2.6e6, 0.42 * fs);
+        for (qint32 b = 0; b < nb; b++) {
+            const double f = fs * b / n;
+            if (f >= fLo && f <= fHi && power[b] > 0.0) {
+                bins.push_back(b);
+                logPower.push_back(std::log(power[b]));
+            }
+        }
+        if (bins.size() < 40) return false;
+
+        // Least-squares cubic over the band, as a projection: residual = (I - X (X'X)^-1 X') v
+        const qint32 m = static_cast<qint32>(bins.size());
+        basis.assign(4, std::vector<double>(m));
+        for (qint32 i = 0; i < m; i++) {
+            const double x = -1.0 + 2.0 * i / (m - 1);
+            basis[0][i] = 1.0;
+            basis[1][i] = x;
+            basis[2][i] = x * x;
+            basis[3][i] = x * x * x;
+        }
+        // Orthonormalise the basis (Gram-Schmidt) so the projection is a sum of dot products
+        for (qint32 a = 0; a < 4; a++) {
+            for (qint32 b = 0; b < a; b++) {
+                double d = 0.0;
+                for (qint32 i = 0; i < m; i++) d += basis[a][i] * basis[b][i];
+                for (qint32 i = 0; i < m; i++) basis[a][i] -= d * basis[b][i];
+            }
+            double nn = 0.0;
+            for (qint32 i = 0; i < m; i++) nn += basis[a][i] * basis[a][i];
+            nn = std::sqrt(nn);
+            for (qint32 i = 0; i < m; i++) basis[a][i] /= nn;
+        }
+        return true;
+    }
+
+    // Ripple left in the spectrum after removing these echoes (lower is better)
+    double ripple(const std::vector<Echo> &echoes) const
+    {
+        const qint32 m = static_cast<qint32>(bins.size());
+        std::vector<double> v(m);
+        for (qint32 i = 0; i < m; i++) {
+            const double wv = 2.0 * M_PI * bins[i] / n;
+            double re = 1.0, im = 0.0;
+            for (const Echo &e : echoes) {
+                re += e.amp * std::cos(wv * e.tau);
+                im -= e.amp * std::sin(wv * e.tau);
+            }
+            v[i] = logPower[i] - std::log(re * re + im * im);
+        }
+        for (const auto &b : basis) {
+            double d = 0.0;
+            for (qint32 i = 0; i < m; i++) d += v[i] * b[i];
+            for (qint32 i = 0; i < m; i++) v[i] -= d * b[i];
+        }
+        double e = 0.0;
+        for (double x : v) e += x * x;
+        return e / m;
+    }
+
+    qint32 lines = 0;
+    std::vector<double> averageLine;   // mean of the picture lines: sync edge and back porch
+
+private:
+    qint32 n = 0;
+    std::vector<double> power;
+    std::vector<qint32> bins;
+    std::vector<double> logPower;
+    std::vector<std::vector<double>> basis;
+};
+
+// Blanking level from the back porch of the picture lines
+double backPorchReference(RawTbcReader &reader, const Geometry &g, qint32 f0, qint32 f1)
+{
+    f0 = std::max(0, f0);
+    f1 = std::min(f1 < 0 ? reader.numberOfFields() : f1, reader.numberOfFields());
+    const qint32 count = f1 - f0;
+    if (count <= 0) return 0.0;
+    std::vector<double> v;
+    std::vector<float> field;
+    const qint32 want = std::min(20, count);
+    const qint32 xa = std::max(0, g.activeVideoStart - 24), xb = std::max(xa + 1, g.activeVideoStart - 4);
+    for (qint32 k = 0; k < want; k++) {
+        if (!reader.readField(f0 + static_cast<qint32>((static_cast<qint64>(k) * count) / want), field)) continue;
+        for (qint32 y = g.fieldHeight / 10; y < g.fieldHeight - 4; y += 3) {
+            for (qint32 x = xa; x < xb; x += 2) v.push_back(field[static_cast<qint64>(y) * g.fieldWidth + x]);
+        }
+    }
+    return v.empty() ? 0.0 : median(v);
+}
+
+EstimateResult estimateFromPicture(RawTbcReader &reader, const Geometry &g, qint32 firstField, qint32 lastField,
+                                   const EstimateOptions &options)
+{
+    EstimateResult result;
+    result.wholePicture = true;
+    PictureSpectrum spec;
+    if (!spec.build(reader, g, firstField, lastField, std::max(60, options.pictureFields))) {
+        result.message = QStringLiteral("Not enough picture in this range");
+        return result;
+    }
+    result.reference = backPorchReference(reader, g, firstField, lastField);
+    result.linesUsed = spec.lines;
+
+    // The end of the horizontal sync is in every line, VBI or not: after it the signal should
+    // stay flat at blanking until the picture starts. A short echo and the shape of the VHS
+    // response look alike in the spectrum, so an echo also has to flatten this edge.
+    const qint32 w = g.fieldWidth;
+    const std::vector<double> &avg = spec.averageLine;
+    const float ref = static_cast<float>(result.reference);
+    qint32 i = static_cast<qint32>(std::min_element(avg.begin(), avg.begin() + std::min(60, w)) - avg.begin());
+    const double mid = (avg[i] + result.reference) / 2.0;
+    while (i < g.activeVideoStart && avg[i] < mid) i++;
+    const qint32 e0 = i + 4;
+    const qint32 e1 = g.activeVideoStart - 2;
+    std::vector<float> stream(2 * w);
+    for (qint32 k = 0; k < w; k++) stream[k] = stream[w + k] = static_cast<float>(avg[k]);
+    auto edgeError = [&](const std::vector<Echo> &echoes) {
+        std::vector<float> st = stream;
+        std::vector<Kernel> ks;
+        for (const Echo &e : echoes) ks.push_back(kernelFromEcho(e));
+        applyDeghost(st.data(), static_cast<qint64>(st.size()), ks, ref);
+        double e = 0.0;
+        for (qint32 n = w + e0; n < w + e1; n++) e += (st[n] - ref) * (st[n] - ref);
+        return e;
+    };
+    const bool haveEdge = e1 - e0 >= 16;
+    const double rawRipple = spec.ripple({});
+    const double rawEdge = haveEdge ? std::max(1.0, edgeError({})) : 1.0;
+    auto score = [&](const std::vector<Echo> &echoes) {
+        double v = spec.ripple(echoes) / rawRipple;
+        if (haveEdge) v += edgeError(echoes) / rawEdge;
+        return v;
+    };
+    const double raw = score({});
+    double cur = raw;
+    // Stages after the first measure a residual: look from ~0.85 us, as on the VBI
+    const double tauMin = options.before.empty() ? SINC_BEFORE + 2 : 12;
+    const double tauMax = 120.0;
+    std::vector<Echo> found;
+    for (qint32 echo = 0; echo < options.maxEchoes; echo++) {
+        struct Best {
+            double e = std::numeric_limits<double>::max();
+            double tau = 0.0, amp = 0.0;
+        };
+        const qint32 nt = static_cast<qint32>((tauMax - tauMin) / 0.25) + 1;
+        std::vector<Best> perTau(nt);
+        parallelFor(nt, [&](qint32 ti) {
+            std::vector<Echo> e = found;
+            e.push_back({tauMin + ti * 0.25, 0.0});
+            Best b;
+            for (qint32 ai = -30; ai <= 30; ai++) {
+                if (ai == 0) continue;
+                e.back().amp = ai * 0.02;
+                const double v = score(e);
+                if (v < b.e) b = {v, e.back().tau, e.back().amp};
+            }
+            perTau[ti] = b;
+        });
+        Best best;
+        for (const Best &b : perTau) {
+            if (b.e < best.e) best = b;
+        }
+        // Fine: tau +/- 0.5 in 0.05, amp +/- 0.03 in 0.002
+        std::vector<Best> fine(21);
+        parallelFor(21, [&](qint32 ti) {
+            Best b = best;
+            const double tau = best.tau + (ti - 10) * 0.05;
+            if (tau < tauMin) {
+                fine[ti] = b;
+                return;
+            }
+            std::vector<Echo> e = found;
+            e.push_back({tau, 0.0});
+            for (qint32 ai = -15; ai <= 15; ai++) {
+                e.back().amp = best.amp + ai * 0.002;
+                const double v = score(e);
+                if (v < b.e) b = {v, tau, e.back().amp};
+            }
+            fine[ti] = b;
+        });
+        for (const Best &b : fine) {
+            if (b.e < best.e) best = b;
+        }
+        double sumAbs = std::abs(best.amp);
+        for (const Echo &e : found) sumAbs += std::abs(e.amp);
+        // Needs to take away a clear part of the ripple, and keep the inverse stable
+        if (cur / best.e < 1.15 || std::abs(best.amp) < 0.03 || sumAbs >= 0.9) break;
+        // A short echo must also clean the sync edge, not only the spectrum
+        if (haveEdge && best.tau < e1 - e0) {
+            std::vector<Echo> with = found;
+            with.push_back({best.tau, best.amp});
+            if (edgeError(with) > 0.9 * edgeError(found)) break;
+        }
+        found.push_back({best.tau, best.amp});
+        cur = best.e;
+    }
+
+    for (const Echo &e : found) {
+        result.kernels.push_back(kernelFromEcho(e));
+        result.echoes.push_back(e);
+    }
+    result.residualPercent = raw > 0.0 ? 100.0 * cur / raw : 100.0;
+    result.ok = true;
+    result.message = found.empty() ? QStringLiteral("No significant ghost found") : QStringLiteral("OK");
+    return result;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -535,10 +809,13 @@ EstimateResult estimate(const QString &tbcFileName, const Geometry &g, qint32 fi
         result.message = QStringLiteral("Could not open %1").arg(QFileInfo(tbcFileName).fileName());
         return result;
     }
+    // No blank VBI lines, or lines the decoder blanked (no noise at all, so no signal to measure):
+    // measure on the whole picture instead
     Template t;
-    if (!buildTemplate(reader, g, firstField, lastField, options.sampleFields, t)) {
-        result.message = QStringLiteral("Not enough blank VBI lines in this range");
-        return result;
+    if (options.wholePictureOnly
+        || !buildTemplate(reader, g, firstField, lastField, options.sampleFields, t)
+        || t.noise < 15.0) {
+        return estimateFromPicture(reader, g, firstField, lastField, options);
     }
     const qint32 w = g.fieldWidth;
     const double reference = templateReference(t, g);

@@ -31,6 +31,7 @@
 #include <QPainter>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QComboBox>
 #include <QSpinBox>
 #include <QTabBar>
 #include <QTabWidget>
@@ -286,10 +287,18 @@ DeghostDialog::Stage *DeghostDialog::addStage()
     st->range->setSuffix(tr(" fields"));
     st->range->setToolTip(tr("How many fields around the current position to measure"));
     st->detectAll = new QPushButton(tr("Detect Whole Tape"), st->page);
+    st->measureOn = new QComboBox(st->page);
+    st->measureOn->addItem(tr("Measure on: VBI (picture if none)"));
+    st->measureOn->addItem(tr("Measure on: whole picture"));
+    st->measureOn->setToolTip(tr("Where Detect measures the ghost. The blank VBI lines are the cleanest "
+                                 "reference; when a capture has none (or they mislead, as with short "
+                                 "close-in echoes) the whole picture is used: the echo that leaves its "
+                                 "spectrum and the end of every sync pulse flattest."));
     detectRow->addWidget(st->detectHere);
     detectRow->addWidget(st->range);
     detectRow->addStretch(1);
     detectRow->addWidget(st->detectAll);
+    detectRow->addWidget(st->measureOn);
     dg->addLayout(detectRow);
 
     st->status = new QLabel(st->page);
@@ -530,6 +539,7 @@ void DeghostDialog::updateEnables()
     for (Stage *st : stages) {
         st->detectHere->setEnabled(haveSource && !busy);
         st->detectAll->setEnabled(haveSource && !busy);
+        st->measureOn->setEnabled(haveSource && !busy);
         st->refined->setEnabled(st->haveRefined);
     }
     writeButton->setEnabled(haveSource && !busy);
@@ -577,6 +587,7 @@ void DeghostDialog::startEstimate(Stage &st, bool wholeTape)
     Deghost::EstimateOptions options;
     if (wholeTape) options.sampleFields = 600;
     options.before = chainBefore(st);  // measure what the earlier stages left
+    options.wholePictureOnly = st.measureOn->currentIndex() == 1;
     estimating = &st;
     estimateWatcher.setFuture(QtConcurrent::run([file, geo, f0, f1, options]() {
         return Deghost::estimate(file, geo, f0, f1, options);
@@ -625,7 +636,17 @@ void DeghostDialog::applyEstimate(Stage &st, const Deghost::EstimateResult &r)
     updateEnables();
     updateStatus(st);
 
-    if (r.kernels.empty()) {
+    if (r.wholePicture) {
+        const QString where = st.measureOn->currentIndex() == 1
+                                  ? tr("measured on the whole picture (%1 lines)").arg(r.linesUsed)
+                                  : tr("no usable VBI: measured on the whole picture (%1 lines)").arg(r.linesUsed);
+        if (r.kernels.empty()) {
+            st.status->setText(tr("No significant ghost found, %1.").arg(where));
+        } else {
+            st.status->setText(st.status->text()
+                               + tr(" | %1, %2% of the echo ripple left").arg(where).arg(r.residualPercent, 0, 'f', 1));
+        }
+    } else if (r.kernels.empty()) {
         st.status->setText(tr("No significant ghost found (%1 VBI lines measured).").arg(r.linesUsed));
     } else {
         st.status->setText(st.status->text()
