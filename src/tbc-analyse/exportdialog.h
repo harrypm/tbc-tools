@@ -49,6 +49,10 @@ public:
     void setExportAdvancedOptions(const ExportAdvancedOptions &options);
     void setInPoint(int frameNumber);
     void setOutPoint(int frameNumber);
+    int getInPoint() const;
+    int getOutPoint() const;
+    // Discard the In/Out marks: back to the whole source
+    void resetInOutPoints();
     bool hasAudioTracksConfigured() const;
     void loadAudioTracksForExport(const QStringList &trackFiles,
                                   const QStringList &trackNames = QStringList());

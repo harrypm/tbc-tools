@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import os
+import subprocess
 from fractions import Fraction
 from functools import cached_property
 from pathlib import Path
@@ -25,6 +28,37 @@ if TYPE_CHECKING:
     from tbc_video_export.process.wrapper.pipe import Pipe
     from tbc_video_export.process.wrapper.wrapper import WrapperConfig
     from tbc_video_export.program_state import ProgramState
+
+
+@functools.cache
+def _ffmpeg_accepts_input_thread_queue_size(binary: tuple[str, ...]) -> bool:
+    """Whether this FFmpeg takes -thread_queue_size as an input option.
+
+    FFmpeg 9 made it a muxer (output) option only, and refuses the whole
+    command line when it is given before -i; inputs no longer need it there.
+    """
+    try:
+        result = subprocess.run(  # noqa: S603
+            [
+                *binary,
+                "-hide_banner",
+                "-nostdin",
+                "-thread_queue_size",
+                "8",
+                "-i",
+                os.devnull,
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return "thread_queue_size" not in result.stderr
 
 
 class WrapperFFmpeg(Wrapper):
@@ -139,6 +173,8 @@ class WrapperFFmpeg(Wrapper):
 
     def _get_thread_queue_size_opt(self) -> FlatList:
         """Return opts for thread queue size."""
+        if not _ffmpeg_accepts_input_thread_queue_size(tuple(self.binary.data)):
+            return FlatList()
         return FlatList(("-thread_queue_size", str(self._state.opts.thread_queue_size)))
 
     def _get_input_opts(self) -> FlatList:

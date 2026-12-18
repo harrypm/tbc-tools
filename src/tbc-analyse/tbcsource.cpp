@@ -1726,6 +1726,39 @@ qint32 TbcSource::getCcData1() const
     return secondField.closedCaption.data1;
 }
 
+void TbcSource::setDeghostSettings(const Deghost::Chain &settings)
+{
+    decoders.ntscColour.requestNnTransform3DCancel();
+    deghostSettings = settings;
+    invalidateImageCache();
+}
+
+const Deghost::Chain &TbcSource::getDeghostSettings() const
+{
+    return deghostSettings;
+}
+
+Deghost::Geometry TbcSource::getDeghostGeometry() const
+{
+    const TbcMetaData::VideoParameters &vp = metaData.getVideoParameters();
+    Deghost::Geometry g;
+    g.fieldWidth = vp.fieldWidth;
+    g.fieldHeight = vp.fieldHeight;
+    g.activeVideoStart = vp.activeVideoStart;
+    g.activeVideoEnd = vp.activeVideoEnd;
+    return g;
+}
+
+QString TbcSource::getLumaTbcFilename() const
+{
+    return lumaTbcFilename;
+}
+
+QString TbcSource::getChromaTbcFilename() const
+{
+    return chromaTbcFilename;
+}
+
 void TbcSource::setChromaConfiguration(const PalColour::Configuration &_palConfiguration,
                                        const Comb::Configuration &_ntscConfiguration)
 {
@@ -1933,6 +1966,7 @@ void TbcSource::updateDecodeRouting(ChromaDecoders &set)
     set.chromaFilter = palConfiguration.chromaFilter;
     set.ntscDimensions = ntscConfiguration.dimensions;
     set.separateChroma = !combine && sourceMode == BOTH_SOURCES;
+    set.lumaGainOnSource = (sourceMode == LUMA_SOURCE || sourceMode == BOTH_SOURCES);
     set.videoParameters = metaData.getVideoParameters();
 }
 
@@ -2109,6 +2143,36 @@ void TbcSource::loadFrameFields(qint32 frameNumber, QVector<SourceField> &fields
                                 fields, startIndex, endIndex);
     }
 
+    // Deghost works on the luma (or composite) stream, before any combining
+    if (sourceMode != CHROMA_SOURCE && !Deghost::isIdentity(deghostSettings)) {
+        const qint32 fieldWidth = metaData.getVideoParameters().fieldWidth;
+        for (SourceField &sourceField : fields) {
+            Deghost::processField(sourceField.data, fieldWidth, deghostSettings);
+        }
+    }
+
+    // Luma gain on the luma signal itself (separate Y/C sources), around the black level and
+    // only over the active picture, so the sync and blanking stay as they are. A composite
+    // source keeps it on the decoded Y instead, where it does not touch the colour.
+    const TbcMetaData::VideoParameters &gainParameters = metaData.getVideoParameters();
+    if ((sourceMode == LUMA_SOURCE || sourceMode == BOTH_SOURCES) && gainParameters.lumaGain != 1.0) {
+        const qint32 width = gainParameters.fieldWidth;
+        const qint32 x0 = std::max(0, gainParameters.activeVideoStart);
+        const qint32 x1 = std::min(width, gainParameters.activeVideoEnd);
+        const double black = gainParameters.black16bIre;
+        const double gain = gainParameters.lumaGain;
+        for (SourceField &sourceField : fields) {
+            quint16 *d = sourceField.data.data();
+            const qint32 lines = width > 0 ? static_cast<qint32>(sourceField.data.size() / width) : 0;
+            for (qint32 line = 0; line < lines; line++) {
+                quint16 *row = d + static_cast<qint64>(line) * width;
+                for (qint32 x = x0; x < x1; x++) {
+                    row[x] = static_cast<quint16>(qBound(0.0, black + (row[x] - black) * gain, 65535.0));
+                }
+            }
+        }
+    }
+
     if (sourceMode == BOTH_SOURCES) {
         // Load chroma into chromaInputFields
         SourceField::loadFields(chromaSourceVideo, metaData,
@@ -2205,6 +2269,24 @@ void ChromaDecoders::decode(const QVector<SourceField> &inputFields, const QVect
 			}
 		}
 	}
+
+	// Y/C delay: move only the decoded chroma against the luma
+	if (videoParameters.ycDelayX != 0.0 || videoParameters.ycDelayY != 0.0) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.shiftChroma(videoParameters.ycDelayX, videoParameters.ycDelayY);
+		}
+	}
+	if (videoParameters.chromaHue != 0.0) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.rotateChroma(videoParameters.chromaHue);
+		}
+	}
+	// With separate Y/C sources the gain is already on the luma signal (loadFrameFields)
+	if (videoParameters.lumaGain != 1.0 && !lumaGainOnSource) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.scaleLuma(videoParameters.lumaGain, videoParameters.black16bIre);
+		}
+	}
 }
 
 // Ensure the current frame has been decoded
@@ -2229,6 +2311,7 @@ void TbcSource::decodeFrame()
 
     if (!decoded) {
         updateDecodeRouting(decoders);
+        decoders.lumaGainOnSource = (sourceMode == LUMA_SOURCE || sourceMode == BOTH_SOURCES);
         decoders.decode(inputFields, chromaInputFields, inputStartIndex, inputEndIndex, componentFrames);
     }
 
@@ -2808,6 +2891,9 @@ bool TbcSource::startBackgroundLoad(QString sourceFilename)
 
         sourceMode = isChromaTbc ? CHROMA_SOURCE : BOTH_SOURCES;
     }
+
+    lumaTbcFilename = sourceFilename;
+    chromaTbcFilename = (sourceMode == BOTH_SOURCES || sourceMode == CHROMA_SOURCE) ? chromaSourceFilename : QString();
 
     // Both the video and metadata files are now open
     sourceReady = true;

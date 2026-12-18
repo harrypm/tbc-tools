@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS capture (
     chroma_decoder TEXT,
     chroma_gain REAL,
     chroma_phase REAL,
+    yc_delay_x REAL,
+    yc_delay_y REAL,
+    chroma_hue REAL,
+    luma_gain REAL,
     luma_nr REAL,
     ntsc_adaptive INTEGER,
     ntsc_adapt_threshold REAL,
@@ -553,6 +557,10 @@ static bool ensureCaptureColumns(QSqlDatabase &db)
         {"chroma_decoder", "TEXT"},
         {"chroma_gain", "REAL"},
         {"chroma_phase", "REAL"},
+        {"yc_delay_x", "REAL"},
+        {"yc_delay_y", "REAL"},
+        {"chroma_hue", "REAL"},
+        {"luma_gain", "REAL"},
         {"luma_nr", "REAL"},
         {"first_active_field_line", "INTEGER"},
         {"last_active_field_line", "INTEGER"},
@@ -625,6 +633,45 @@ static bool ensureFieldRecordColumns(QSqlDatabase &db)
     }
 
     return true;
+}
+
+void SqliteReader::readCaptureYcDelay(int captureId, double &ycDelayX, double &ycDelayY, double &chromaHue, double &lumaGain)
+{
+    lumaGain = 1.0;
+    ycDelayX = 0.0;
+    ycDelayY = 0.0;
+    chromaHue = 0.0;
+    bool hasX = false, hasY = false, hasHue = false, hasGain = false;
+    QSqlQuery checkQuery(db);
+    if (checkQuery.exec("PRAGMA table_info(capture)")) {
+        while (checkQuery.next()) {
+            const QString name = checkQuery.value("name").toString();
+            if (name == "yc_delay_x") hasX = true;
+            if (name == "yc_delay_y") hasY = true;
+            if (name == "chroma_hue") hasHue = true;
+            if (name == "luma_gain") hasGain = true;
+        }
+    }
+    if (!hasX || !hasY) return;
+
+    QSqlQuery query(db);
+    query.prepare("SELECT yc_delay_x, yc_delay_y FROM capture WHERE capture_id = ?");
+    query.addBindValue(captureId);
+    if (!query.exec() || !query.next()) return;
+    if (!query.value("yc_delay_x").isNull()) ycDelayX = query.value("yc_delay_x").toDouble();
+    if (!query.value("yc_delay_y").isNull()) ycDelayY = query.value("yc_delay_y").toDouble();
+
+    if (!hasHue) return;
+    QSqlQuery hueQuery(db);
+    hueQuery.prepare("SELECT chroma_hue FROM capture WHERE capture_id = ?");
+    hueQuery.addBindValue(captureId);
+    if (hueQuery.exec() && hueQuery.next() && !hueQuery.value(0).isNull()) chromaHue = hueQuery.value(0).toDouble();
+
+    if (!hasGain) return;
+    QSqlQuery gainQuery(db);
+    gainQuery.prepare("SELECT luma_gain FROM capture WHERE capture_id = ?");
+    gainQuery.addBindValue(captureId);
+    if (gainQuery.exec() && gainQuery.next() && !gainQuery.value(0).isNull()) lumaGain = gainQuery.value(0).toDouble();
 }
 
 bool SqliteReader::readPcmAudioParameters(int captureId, int &bits, bool &isSigned,
@@ -1059,6 +1106,24 @@ bool SqliteWriter::updateCaptureMetadata(int captureId, const QString &system, c
         return false;
     }
 
+    return true;
+}
+
+bool SqliteWriter::updateCaptureYcDelay(int captureId, double ycDelayX, double ycDelayY, double chromaHue,
+                                        double lumaGain)
+{
+    if (!ensureCaptureColumns(db)) return false;
+    QSqlQuery query(db);
+    query.prepare("UPDATE capture SET yc_delay_x = ?, yc_delay_y = ?, chroma_hue = ?, luma_gain = ? WHERE capture_id = ?");
+    query.addBindValue(ycDelayX);
+    query.addBindValue(ycDelayY);
+    query.addBindValue(chromaHue);
+    query.addBindValue(lumaGain);
+    query.addBindValue(captureId);
+    if (!query.exec()) {
+        tbcDebugStream() << "Failed to update Y/C delay:" << query.lastError().text();
+        return false;
+    }
     return true;
 }
 

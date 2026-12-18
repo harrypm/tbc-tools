@@ -16,6 +16,10 @@
         <file>Graphics/zoom-in.svg</file>
         <file>Graphics/zoom-original.svg</file>
         <file>Graphics/zoom-out.svg</file>
+        <file>Graphics/mark-in.svg</file>
+        <file>Graphics/mark-out.svg</file>
+        <file>Graphics/cut.svg</file>
+        <file>Graphics/trash.svg</file>
     </qresource>
     <qresource prefix="/plugins">
         <file alias="catalog.json">../../plugins/catalog.json</file>

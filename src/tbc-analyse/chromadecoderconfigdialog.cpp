@@ -105,6 +105,10 @@ ChromaDecoderConfigDialog::ChromaDecoderConfigDialog(QWidget *parent) :
         ui->chromaGainHorizontalSlider,
         ui->chromaPhaseHorizontalSlider,
         ui->yNRHorizontalSlider,
+        ui->ycDelayXHorizontalSlider,
+        ui->ycDelayYHorizontalSlider,
+        ui->chromaHueHorizontalSlider,
+        ui->lumaGainHorizontalSlider,
         ui->thresholdHorizontalSlider,
         ui->adaptThresholdHorizontalSlider,
         ui->chromaWeightHorizontalSlider,
@@ -195,6 +199,31 @@ void ChromaDecoderConfigDialog::setVideoLevels(const TbcMetaData::VideoParameter
 
     startingBlackLevel = blackLevel;
     startingWhiteLevel = whiteLevel;
+
+    // Y/C delay comes from the metadata too (0 when absent); sliders step in quarters
+    ycDelayX = qBound(-20.0, videoParameters.ycDelayX, 20.0);
+    ycDelayY = qBound(-4.0, videoParameters.ycDelayY, 4.0);
+    {
+        QSignalBlocker xBlocker(ui->ycDelayXHorizontalSlider);
+        QSignalBlocker yBlocker(ui->ycDelayYHorizontalSlider);
+        ui->ycDelayXHorizontalSlider->setValue(qRound(ycDelayX * 4.0));
+        ui->ycDelayYHorizontalSlider->setValue(qRound(ycDelayY * 4.0));
+    }
+    updateYcDelayLabels();
+
+    chromaHue = qBound(-180.0, videoParameters.chromaHue, 180.0);
+    {
+        QSignalBlocker hueBlocker(ui->chromaHueHorizontalSlider);
+        ui->chromaHueHorizontalSlider->setValue(qRound(chromaHue * 2.0));
+    }
+    ui->chromaHueValueLabel->setText(QString::number(chromaHue, 'f', 1) + QChar(0xB0));
+
+    lumaGain = qBound(0.0, videoParameters.lumaGain, 3.0);
+    {
+        QSignalBlocker gainBlocker(ui->lumaGainHorizontalSlider);
+        ui->lumaGainHorizontalSlider->setValue(qRound(lumaGain * 100.0));
+    }
+    ui->lumaGainValueLabel->setText(QString::number(lumaGain, 'f', 2));
 
     updatingLevels = true;
     QSignalBlocker blackSliderBlocker(ui->blackLevelHorizontalSlider);
@@ -531,6 +560,12 @@ void ChromaDecoderConfigDialog::resetSliderToDefault(QSlider *slider)
         slider->setValue(static_cast<int>(degreesToSliderPos(0.0)));
     } else if (slider == ui->yNRHorizontalSlider) {
         slider->setValue(0);
+    } else if (slider == ui->ycDelayXHorizontalSlider || slider == ui->ycDelayYHorizontalSlider
+               || slider == ui->chromaHueHorizontalSlider) {
+        slider->setValue(0);
+    } else if (slider == ui->lumaGainHorizontalSlider) {
+        slider->setValue(100);
+        slider->setValue(0);
     } else if (slider == ui->thresholdHorizontalSlider) {
         slider->setValue(40);
     } else if (slider == ui->adaptThresholdHorizontalSlider) {
@@ -596,6 +631,60 @@ void ChromaDecoderConfigDialog::on_whiteLevelResetComboBox_activated(int index)
     if (resetValue >= 0) {
         ui->whiteLevelHorizontalSlider->setValue(whiteLevelToSlider(resetValue));
     }
+}
+
+void ChromaDecoderConfigDialog::updateYcDelayLabels()
+{
+    ui->ycDelayXValueLabel->setText(QString::asprintf("%+.2f", ycDelayX));
+    ui->ycDelayYValueLabel->setText(QString::asprintf("%+.2f", ycDelayY));
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayXHorizontalSlider_valueChanged(int value)
+{
+    ycDelayX = value / 4.0;
+    updateYcDelayLabels();
+    emit chromaDecoderConfigChanged();
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayYHorizontalSlider_valueChanged(int value)
+{
+    ycDelayY = value / 4.0;
+    updateYcDelayLabels();
+    emit chromaDecoderConfigChanged();
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayXResetPushButton_clicked()
+{
+    ui->ycDelayXHorizontalSlider->setValue(0);
+}
+
+void ChromaDecoderConfigDialog::on_ycDelayYResetPushButton_clicked()
+{
+    ui->ycDelayYHorizontalSlider->setValue(0);
+}
+
+void ChromaDecoderConfigDialog::on_chromaHueHorizontalSlider_valueChanged(int value)
+{
+    chromaHue = value / 2.0;
+    ui->chromaHueValueLabel->setText(QString::number(chromaHue, 'f', 1) + QChar(0xB0));
+    emit chromaDecoderConfigChanged();
+}
+
+void ChromaDecoderConfigDialog::on_chromaHueResetPushButton_clicked()
+{
+    ui->chromaHueHorizontalSlider->setValue(0);
+}
+
+void ChromaDecoderConfigDialog::on_lumaGainHorizontalSlider_valueChanged(int value)
+{
+    lumaGain = value / 100.0;
+    ui->lumaGainValueLabel->setText(QString::number(lumaGain, 'f', 2));
+    emit chromaDecoderConfigChanged();
+}
+
+void ChromaDecoderConfigDialog::on_lumaGainResetPushButton_clicked()
+{
+    ui->lumaGainHorizontalSlider->setValue(100);
 }
 
 void ChromaDecoderConfigDialog::on_chromaGainHorizontalSlider_valueChanged(int value)

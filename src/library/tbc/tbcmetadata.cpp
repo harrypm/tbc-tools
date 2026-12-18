@@ -379,6 +379,10 @@ void TbcMetaData::VideoParameters::read(JsonReader &reader)
         else if (member == "chromaDecoder") reader.read(chromaDecoder);
         else if (member == "chromaGain") reader.read(chromaGain);
         else if (member == "chromaPhase") reader.read(chromaPhase);
+        else if (member == "ycDelayX") reader.read(ycDelayX);
+        else if (member == "ycDelayY") reader.read(ycDelayY);
+        else if (member == "chromaHue") reader.read(chromaHue);
+        else if (member == "lumaGain") reader.read(lumaGain);
         else if (member == "colourBurstEnd") reader.read(colourBurstEnd);
         else if (member == "colourBurstStart") reader.read(colourBurstStart);
         else if (member == "fieldHeight") reader.read(fieldHeight);
@@ -530,6 +534,18 @@ void TbcMetaData::VideoParameters::write(JsonWriter &writer) const
     }
     if (tapeFormat != "") {
         writer.writeMember("tapeFormat", tapeFormat);
+    }
+    if (ycDelayX != 0.0) {
+        writer.writeMember("ycDelayX", ycDelayX);
+    }
+    if (ycDelayY != 0.0) {
+        writer.writeMember("ycDelayY", ycDelayY);
+    }
+    if (chromaHue != 0.0) {
+        writer.writeMember("chromaHue", chromaHue);
+    }
+    if (lumaGain != 1.0) {
+        writer.writeMember("lumaGain", lumaGain);
     }
 
     writer.endObject();
@@ -976,6 +992,8 @@ bool TbcMetaData::read(QString fileName)
                 : chromaDecoder;
         videoParameters.chromaGain = chromaGain;
         videoParameters.chromaPhase = chromaPhase;
+        reader.readCaptureYcDelay(captureId, videoParameters.ycDelayX, videoParameters.ycDelayY, videoParameters.chromaHue,
+                                  videoParameters.lumaGain);
         videoParameters.lumaNR = lumaNR;
         videoParameters.ntscAdaptive = ntscAdaptive;
         videoParameters.ntscAdaptThreshold = ntscAdaptThreshold;
@@ -1186,6 +1204,12 @@ bool TbcMetaData::write(QString fileName) const
                 writer.rollbackTransaction();
                 return false;
             }
+        }
+
+        if (!writer.updateCaptureYcDelay(captureId, videoParameters.ycDelayX, videoParameters.ycDelayY,
+                                         videoParameters.chromaHue, videoParameters.lumaGain)) {
+            writer.rollbackTransaction();
+            return false;
         }
 
         // Write PCM audio parameters if they exist

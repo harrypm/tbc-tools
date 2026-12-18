@@ -12,6 +12,7 @@
 #ifndef TBCSOURCE_H
 #define TBCSOURCE_H
 
+#include "deghost.h"
 #include <QObject>
 #include <QImage>
 #include <QPainter>
@@ -58,6 +59,7 @@ struct ChromaDecoders
     TbcMetaData::VideoParameters videoParameters;
     quint64 generation = 0;
 
+    bool lumaGainOnSource = false;  // luma gain already applied to the source luma fields
     void decode(const QVector<SourceField> &inputFields, const QVector<SourceField> &chromaInputFields,
                 qint32 startIndex, qint32 endIndex, QVector<ComponentFrame> &componentFrames);
 };
@@ -211,6 +213,13 @@ public:
     qint32 getCcData1() const;
 
     void setChromaConfiguration(const PalColour::Configuration &palConfiguration, const Comb::Configuration &ntscConfiguration);
+
+    // Deghost / Y/C delay applied to the luma (or composite) fields as they load
+    void setDeghostSettings(const Deghost::Chain &settings);
+    const Deghost::Chain &getDeghostSettings() const;
+    Deghost::Geometry getDeghostGeometry() const;
+    QString getLumaTbcFilename() const;
+    QString getChromaTbcFilename() const;
     void setSecamPredemodFirstLineIsRedOverride(qint8 override);
     qint8 getSecamPredemodFirstLineIsRedOverride() const { return secamPredemodFirstLineIsRedOverride; }
     void setSecamFirstLineIsRed(qint32 fieldNumber, bool value, bool applyToAll);
@@ -255,6 +264,9 @@ private:
     TbcMetaData metaData;
     QString currentSourceFilename;
     QString currentMetadataFilename;
+    QString lumaTbcFilename;
+    QString chromaTbcFilename;
+    Deghost::Chain deghostSettings;   // deghost stages, applied in order
     QString requestedMetadataFilename;
     QString lastIOError;
 

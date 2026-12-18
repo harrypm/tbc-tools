@@ -219,6 +219,24 @@ int main(int argc, char *argv[])
                                         QCoreApplication::translate("main", "number"));
     parser.addOption(chromaGainOption);
 
+    // Options for Y/C delay (moves the decoded chroma against the luma)
+    QCommandLineOption chromaShiftXOption(QStringList() << "chroma-shift-x",
+                                          QCoreApplication::translate("main", "Y/C delay: move the chroma right by this many samples (default: metadata, else 0)"),
+                                          QCoreApplication::translate("main", "samples"));
+    parser.addOption(chromaShiftXOption);
+    QCommandLineOption chromaShiftYOption(QStringList() << "chroma-shift-y",
+                                          QCoreApplication::translate("main", "Y/C delay: move the chroma down by this many field lines (default: metadata, else 0)"),
+                                          QCoreApplication::translate("main", "lines"));
+    parser.addOption(chromaShiftYOption);
+    QCommandLineOption chromaHueOption(QStringList() << "chroma-hue",
+                                       QCoreApplication::translate("main", "Hue: rotate the decoded colours by this many degrees (default: metadata, else 0)"),
+                                       QCoreApplication::translate("main", "degrees"));
+    parser.addOption(chromaHueOption);
+    QCommandLineOption lumaGainOption(QStringList() << "luma-gain",
+                                      QCoreApplication::translate("main", "Luma gain around the black level (default: metadata, else 1.0)"),
+                                      QCoreApplication::translate("main", "gain"));
+    parser.addOption(lumaGainOption);
+
     // Option to specify chroma phase
     QCommandLineOption chromaPhaseOption(QStringList() << "chroma-phase",
                                         QCoreApplication::translate("main", "Phase rotation applied to chroma components (degrees; default 0.0)"),
@@ -860,6 +878,25 @@ int main(int argc, char *argv[])
         palConfig.chromaPhase = videoParameters.chromaPhase;
         combConfig.chromaPhase = videoParameters.chromaPhase;
         secamConfig.chromaPhase = videoParameters.chromaPhase;
+    }
+    outputConfig.chromaShiftX = parser.isSet(chromaShiftXOption) ? parser.value(chromaShiftXOption).toDouble()
+                                                                 : videoParameters.ycDelayX;
+    outputConfig.chromaShiftY = parser.isSet(chromaShiftYOption) ? parser.value(chromaShiftYOption).toDouble()
+                                                                 : videoParameters.ycDelayY;
+    outputConfig.chromaHue = parser.isSet(chromaHueOption) ? parser.value(chromaHueOption).toDouble()
+                                                           : videoParameters.chromaHue;
+    if (outputConfig.chromaHue != 0.0) {
+        qInfo() << "Hue: colours rotated" << outputConfig.chromaHue << "degrees";
+    }
+    outputConfig.lumaGain = parser.isSet(lumaGainOption) ? parser.value(lumaGainOption).toDouble()
+                                                         : videoParameters.lumaGain;
+    outputConfig.lumaBlack = videoParameters.black16bIre;
+    if (outputConfig.lumaGain != 1.0) {
+        qInfo() << "Luma gain:" << outputConfig.lumaGain;
+    }
+    if (outputConfig.chromaShiftX != 0.0 || outputConfig.chromaShiftY != 0.0) {
+        qInfo() << "Y/C delay: chroma moved" << outputConfig.chromaShiftX << "samples right and"
+                << outputConfig.chromaShiftY << "field lines down";
     }
     if (!parser.isSet(lumaNROption) && videoParameters.lumaNR >= 0.0) {
         palConfig.yNRLevel = videoParameters.lumaNR;
