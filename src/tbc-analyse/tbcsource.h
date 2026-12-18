@@ -59,6 +59,7 @@ struct ChromaDecoders
     TbcMetaData::VideoParameters videoParameters;
     quint64 generation = 0;
 
+    bool lumaGainOnSource = false;  // luma gain already applied to the source luma fields
     void decode(const QVector<SourceField> &inputFields, const QVector<SourceField> &chromaInputFields,
                 qint32 startIndex, qint32 endIndex, QVector<ComponentFrame> &componentFrames);
 };
