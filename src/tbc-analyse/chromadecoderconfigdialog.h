@@ -53,6 +53,7 @@ public:
     double getYcDelayX() const { return ycDelayX; }
     double getYcDelayY() const { return ycDelayY; }
     double getChromaHue() const { return chromaHue; }
+    double getLumaGain() const { return lumaGain; }
 
 signals:
     void chromaDecoderConfigChanged();
@@ -94,6 +95,8 @@ private slots:
     void on_ycDelayYResetPushButton_clicked();
     void on_chromaHueHorizontalSlider_valueChanged(int value);
     void on_chromaHueResetPushButton_clicked();
+    void on_lumaGainHorizontalSlider_valueChanged(int value);
+    void on_lumaGainResetPushButton_clicked();
 
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -116,6 +119,7 @@ private:
     double ycDelayX = 0.0;
     double ycDelayY = 0.0;
     double chromaHue = 0.0;
+    double lumaGain = 1.0;
     void updateYcDelayLabels();
 
     void updateDialog();

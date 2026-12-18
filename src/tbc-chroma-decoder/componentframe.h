@@ -99,6 +99,9 @@ public:
     // Hue: rotate the decoded (U, V) vector by this many degrees
     void rotateChroma(double degrees);
 
+    // Luma gain: scale Y around the black level
+    void scaleLuma(double gain, double black);
+
     qint32 getWidth() const {
         return width;
     }

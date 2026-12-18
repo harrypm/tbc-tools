@@ -382,6 +382,7 @@ void TbcMetaData::VideoParameters::read(JsonReader &reader)
         else if (member == "ycDelayX") reader.read(ycDelayX);
         else if (member == "ycDelayY") reader.read(ycDelayY);
         else if (member == "chromaHue") reader.read(chromaHue);
+        else if (member == "lumaGain") reader.read(lumaGain);
         else if (member == "colourBurstEnd") reader.read(colourBurstEnd);
         else if (member == "colourBurstStart") reader.read(colourBurstStart);
         else if (member == "fieldHeight") reader.read(fieldHeight);
@@ -542,6 +543,9 @@ void TbcMetaData::VideoParameters::write(JsonWriter &writer) const
     }
     if (chromaHue != 0.0) {
         writer.writeMember("chromaHue", chromaHue);
+    }
+    if (lumaGain != 1.0) {
+        writer.writeMember("lumaGain", lumaGain);
     }
 
     writer.endObject();
@@ -988,7 +992,8 @@ bool TbcMetaData::read(QString fileName)
                 : chromaDecoder;
         videoParameters.chromaGain = chromaGain;
         videoParameters.chromaPhase = chromaPhase;
-        reader.readCaptureYcDelay(captureId, videoParameters.ycDelayX, videoParameters.ycDelayY, videoParameters.chromaHue);
+        reader.readCaptureYcDelay(captureId, videoParameters.ycDelayX, videoParameters.ycDelayY, videoParameters.chromaHue,
+                                  videoParameters.lumaGain);
         videoParameters.lumaNR = lumaNR;
         videoParameters.ntscAdaptive = ntscAdaptive;
         videoParameters.ntscAdaptThreshold = ntscAdaptThreshold;
@@ -1202,7 +1207,7 @@ bool TbcMetaData::write(QString fileName) const
         }
 
         if (!writer.updateCaptureYcDelay(captureId, videoParameters.ycDelayX, videoParameters.ycDelayY,
-                                         videoParameters.chromaHue)) {
+                                         videoParameters.chromaHue, videoParameters.lumaGain)) {
             writer.rollbackTransaction();
             return false;
         }

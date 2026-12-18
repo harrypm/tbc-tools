@@ -89,6 +89,8 @@ public:
         double ycDelayY = 0.0;
         // Hue: rotation of the decoded U/V, in degrees
         double chromaHue = 0.0;
+        // Luma gain around the black level
+        double lumaGain = 1.0;
         double lumaNR = -1.0;
         qint32 ntscAdaptive = -1;
         double ntscAdaptThreshold = -1.0;

@@ -232,6 +232,10 @@ int main(int argc, char *argv[])
                                        QCoreApplication::translate("main", "Hue: rotate the decoded colours by this many degrees (default: metadata, else 0)"),
                                        QCoreApplication::translate("main", "degrees"));
     parser.addOption(chromaHueOption);
+    QCommandLineOption lumaGainOption(QStringList() << "luma-gain",
+                                      QCoreApplication::translate("main", "Luma gain around the black level (default: metadata, else 1.0)"),
+                                      QCoreApplication::translate("main", "gain"));
+    parser.addOption(lumaGainOption);
 
     // Option to specify chroma phase
     QCommandLineOption chromaPhaseOption(QStringList() << "chroma-phase",
@@ -883,6 +887,12 @@ int main(int argc, char *argv[])
                                                            : videoParameters.chromaHue;
     if (outputConfig.chromaHue != 0.0) {
         qInfo() << "Hue: colours rotated" << outputConfig.chromaHue << "degrees";
+    }
+    outputConfig.lumaGain = parser.isSet(lumaGainOption) ? parser.value(lumaGainOption).toDouble()
+                                                         : videoParameters.lumaGain;
+    outputConfig.lumaBlack = videoParameters.black16bIre;
+    if (outputConfig.lumaGain != 1.0) {
+        qInfo() << "Luma gain:" << outputConfig.lumaGain;
     }
     if (outputConfig.chromaShiftX != 0.0 || outputConfig.chromaShiftY != 0.0) {
         qInfo() << "Y/C delay: chroma moved" << outputConfig.chromaShiftX << "samples right and"

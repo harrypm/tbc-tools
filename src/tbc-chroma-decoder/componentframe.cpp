@@ -120,3 +120,11 @@ void ComponentFrame::rotateChroma(double degrees)
         v[i] = u0 * s + v0 * c;
     }
 }
+
+void ComponentFrame::scaleLuma(double gain, double black)
+{
+    if (gain == 1.0 || yData.isEmpty()) return;
+    double *y = yData.data();
+    const qint32 n = yData.size();
+    for (qint32 i = 0; i < n; i++) y[i] = black + (y[i] - black) * gain;
+}

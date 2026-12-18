@@ -61,6 +61,8 @@ public:
         double chromaShiftX = 0.0;
         double chromaShiftY = 0.0;
         double chromaHue = 0.0;
+        double lumaGain = 1.0;
+        double lumaBlack = 0.0;
     };
 
     // Set the output configuration, and adjust the VideoParameters to suit.
