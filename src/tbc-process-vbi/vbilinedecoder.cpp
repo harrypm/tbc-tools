@@ -24,8 +24,8 @@
 
 #include "vbilinedecoder.h"
 #include "biphasecode.h"
-#include "closedcaption.h"
 #include "decoderpool.h"
+#include "vbi/cc608_slicer.h"
 #include "fmcode.h"
 #include "videoid.h"
 #include "vitccode.h"
@@ -102,11 +102,23 @@ void VbiLineDecoder::run()
             vitcCode.decodeLines(vitcLines, videoParameters, fieldMetadata);
         }
 
-        // Get Closed Caption data from line 21 (525-line) or 22 (625-line)
+        // Get Closed Caption (CTA-608) data from line 21 (525-line) or 22 (625-line)
         if (options.closedCaptions) {
-            ClosedCaption closedCaption;
-            closedCaption.decodeLine(getFieldLine(sourceFieldData, (videoParameters.system == PAL || videoParameters.system == SECAM || videoParameters.system == MESECAM) ? 22 : 21, videoParameters),
-                                     videoParameters, fieldMetadata);
+            const bool is625 = videoParameters.system == PAL || videoParameters.system == SECAM || videoParameters.system == MESECAM;
+            const SourceVideo::Data ccLine = getFieldLine(sourceFieldData, is625 ? 22 : 21, videoParameters);
+            const tbc::vbi::Cc608LineSlice cc = tbc::vbi::slice_cc608_line(
+                ccLine.constData(), static_cast<size_t>(ccLine.size()), videoParameters.fieldWidth,
+                videoParameters.black16bIre, videoParameters.white16bIre,
+                static_cast<size_t>(qMax(0, videoParameters.colourBurstEnd)), 0);
+            fieldMetadata.closedCaption.data0 = cc.data[0];
+            fieldMetadata.closedCaption.data1 = cc.data[1];
+            fieldMetadata.closedCaption.inUse = cc.found && (cc.data[0] != -1 || cc.data[1] != -1);
+            if (cc.found) {
+                tbcDebugStream().nospace() << "VbiLineDecoder: CC start " << cc.startBitPosition
+                                           << " run-in " << cc.runInAmplitudeIre << " IRE coherence " << cc.runInCoherence
+                                           << " bytes " << cc.data[0] << (cc.repaired[0] ? "(repaired)" : "")
+                                           << " " << cc.data[1] << (cc.repaired[1] ? "(repaired)" : "");
+            }
         }
 
         // Write the result to the output metadata

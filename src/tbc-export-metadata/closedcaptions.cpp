@@ -5,6 +5,7 @@
     tbc-export-metadata - Export ld-decode metadata into other formats
     Copyright (C) 2019-2020 Adam Sampson
     Copyright (C) 2021 Simon Inns
+    Copyright (C) 2026 Harry Munday
 
     This file is part of tbc-tools.
 
@@ -25,85 +26,75 @@
 
 #include "closedcaptions.h"
 
-#include "vbidecoder.h"
-
 #include <QtGlobal>
 #include <QFile>
 #include <QTextStream>
-#include <set>
-#include <vector>
 #include "tbc/logging.h"
 
-using std::set;
-using std::vector;
-
-// Generate an SCC format timestamp based on the field index
-QString generateTimeStamp(qint32 fieldIndex, VideoSystem system)
+// Generate an SCC timestamp for a 0-based frame index. 525-line video gets
+// SMPTE drop-frame timecode (HH:MM:SS;FF), which tracks real time at 29.97
+// frames per second as SCC players expect; 625-line video gets 25 fps
+// non-drop timecode (HH:MM:SS:FF).
+QString generateTimeStamp(qint32 frameIndex, VideoSystem system)
 {
-    // Convert to a 0-based count of frames
-    double frameIndex = static_cast<double>((fieldIndex - 1) / 2);
+    const bool is625 = (system == PAL || system == SECAM || system == MESECAM);
+    qint64 frames = qMax<qint64>(0, frameIndex);
+    qint32 framesPerSecond = 25;
+    QChar separator = QLatin1Char(':');
 
-    // Set some constants for the timecode calculations.
-    // We are generating non-drop timecode (:ff not ;ff), so
-    // the clock actually counts at 29.97 FPS.
-    const double framesPerSecond = (system == PAL || system == SECAM || system == MESECAM) ? 25.0 : 29.97;
-    const double framesPerMinute = framesPerSecond * 60.0;
-    const double framesPerHour = framesPerMinute * 60.0;
+    if (!is625) {
+        // Drop frame numbers 0 and 1 of every minute except each tenth minute
+        framesPerSecond = 30;
+        separator = QLatin1Char(';');
+        const qint64 framesPer10Minutes = 17982;  // 10 * 60 * 30 - 9 * 2
+        const qint64 framesPerMinute = 1798;      // 60 * 30 - 2
+        const qint64 tens = frames / framesPer10Minutes;
+        const qint64 remainder = frames % framesPer10Minutes;
+        frames += 18 * tens;
+        if (remainder > 2) frames += 2 * ((remainder - 2) / framesPerMinute);
+    }
 
-    // Since the subtitle is relative to the video we
-    // can simply calculate the timecode from the sequential
-    // field number (which should work even in the input
-    // is a snippet from a LaserDisc sample
-    //
-    // Note: There should probably be the option to choose if the
-    // subtitle timecodes are relative to the video or the VBI
-    // frame-number/CLV timecode; as both are useful depending on
-    // the use-case?
-    //
-    const qint32 hh = static_cast<qint32>(frameIndex / framesPerHour);
-    frameIndex -= static_cast<double>(hh) * framesPerHour;
-    const qint32 mm = static_cast<qint32>(frameIndex / framesPerMinute);
-    frameIndex -= static_cast<double>(mm) * framesPerMinute;
-    const qint32 ss = static_cast<qint32>(frameIndex / framesPerSecond);
-    frameIndex -= static_cast<double>(ss) * framesPerSecond;
-    const qint32 ff = static_cast<qint32>(frameIndex);
+    const qint64 ff = frames % framesPerSecond;
+    const qint64 ss = (frames / framesPerSecond) % 60;
+    const qint64 mm = (frames / (framesPerSecond * 60)) % 60;
+    const qint64 hh = frames / (framesPerSecond * 3600);
 
-    // Create the timestamp
-    return QString("%1:%2:%3:%4").arg(hh, 2, 10, QLatin1Char('0'))
-                                 .arg(mm, 2, 10, QLatin1Char('0'))
-                                 .arg(ss, 2, 10, QLatin1Char('0'))
-                                 .arg(ff, 2, 10, QLatin1Char('0'));
+    return QString("%1:%2:%3%4%5").arg(hh, 2, 10, QLatin1Char('0'))
+                                  .arg(mm, 2, 10, QLatin1Char('0'))
+                                  .arg(ss, 2, 10, QLatin1Char('0'))
+                                  .arg(separator)
+                                  .arg(ff, 2, 10, QLatin1Char('0'));
 }
 
-// Sanity check the CC data byte and set to -1 if it probably is invalid
+// Check a 7-bit field 1 CC data byte: returns it when it can occur on field 1
+// (null 0x00, control codes 0x10-0x1F, characters 0x20-0x7F) and -1 when it
+// was not decoded or is outside that set (0x01-0x0F is XDS, field 2 only).
 qint32 sanityCheckData(qint32 dataByte)
 {
-    // Already marked as invalid?
-    if (dataByte == -1) return -1;
-
-    // Is it in the valid command byte range?
-    if (dataByte >= 0x10 && dataByte <= 0x1F) {
-        // Valid command byte
-        return dataByte;
-    }
-
-    // Valid 7-bit ASCII range?
-    if (dataByte >= 0x20 && dataByte <= 0x7E) {
-        // Valid character byte
-        return dataByte;
-    }
-
-    // Invalid byte
-    return 0;
+    if (dataByte < 0 || dataByte > 0x7F) return -1;
+    if (dataByte >= 0x01 && dataByte <= 0x0F) return -1;
+    return dataByte;
 }
 
-// Extract any available CC data and output it in Scenarist Closed Caption format (SCC) V1.0
-// Protocol description:  http://www.theneitherworld.com/mcpoodle/SCC_TOOLS/DOCS/SCC_FORMAT.HTML
+// Restore the odd parity bit (bit 7) SCC carries for every byte
+static qint32 withOddParity(qint32 dataByte)
+{
+    qint32 ones = 0;
+    for (qint32 bit = 0; bit < 7; bit++) ones += (dataByte >> bit) & 1;
+    return (ones % 2 == 0) ? (dataByte | 0x80) : dataByte;
+}
+
+// Write the field 1 caption stream (CC1/CC2, line 21 of the first field of
+// each frame) as Scenarist SCC V1.0: one byte pair per frame, parity bits
+// included, a new timestamped line wherever the stream resumes after nulls
+// or frames without a decodable pair. A pair with one failed byte keeps its
+// frame slot with that byte as null (0x80) so the following pairs in the line
+// stay on their frames.
+// Format description: http://www.theneitherworld.com/mcpoodle/SCC_TOOLS/DOCS/SCC_FORMAT.HTML
 bool writeClosedCaptions(TbcMetaData &metaData, const QString &fileName)
 {
     const auto videoParameters = metaData.getVideoParameters();
 
-    // Open the output file
     QFile file(fileName);
     if (!file.open(QFile::WriteOnly | QFile::Text)) {
         tbcDebug(QStringLiteral("writeClosedCaptions: Could not open file for output"));
@@ -114,84 +105,51 @@ bool writeClosedCaptions(TbcMetaData &metaData, const QString &fileName)
     stream.setCodec("UTF-8");
 #endif
 
-    // Output the SCC V1.0 header
     stream << "Scenarist_SCC V1.0";
 
-    // Extract the closed captions data and stream to the text file
-    bool captionInProgress = false;
+    bool lineOpen = false;
+    qint32 pairsWritten = 0;
     QString debugCaption;
-    for (qint32 fieldIndex = 1; fieldIndex <= videoParameters.numberOfSequentialFields; fieldIndex++) {
-        // Get the CC data bytes from the field
-        qint32 data0 = sanityCheckData(metaData.getFieldClosedCaption(fieldIndex).data0);
-        qint32 data1 = sanityCheckData(metaData.getFieldClosedCaption(fieldIndex).data1);
+    const qint32 numberOfFrames = metaData.getNumberOfFrames();
+    for (qint32 frame = 1; frame <= numberOfFrames; frame++) {
+        const qint32 fieldNumber = metaData.getFirstFieldNumber(frame);
+        if (fieldNumber < 1) continue;
+        const TbcMetaData::ClosedCaption &cc = metaData.getFieldClosedCaption(fieldNumber);
 
-        // Sometimes random data is passed through; so this sanity check makes sure
-        // each new caption starts with data0 = 0x14 which (according to wikipedia)
-        // should always be the case
-        if (!captionInProgress && data0 > 0) {
-            if (data0 != 0x14) {
-                data0 = 0;
-                data1 = 0;
-            }
+        const qint32 data0 = cc.inUse ? sanityCheckData(cc.data0) : -1;
+        const qint32 data1 = cc.inUse ? sanityCheckData(cc.data1) : -1;
+        const bool hasData = (data0 > 0) || (data1 > 0);
+
+        if (!hasData) {
+            // Nulls, no line 21 signal, or nothing decodable: the stream pauses
+            if (lineOpen) tbcDebugStream() << debugCaption + "]";
+            lineOpen = false;
+            continue;
         }
 
-        // Check incoming data is valid
-        if (data0 == -1 || data1 == -1) {
-            // Invalid
+        if (!lineOpen) {
+            const QString timeStamp = generateTimeStamp(frame - 1, videoParameters.system);
+            stream << "\n\n" << timeStamp << "\t";
+            debugCaption = "writeClosedCaptions(): Caption data at " + timeStamp + " : [";
+            lineOpen = true;
         } else {
-            // Valid
-            if (data0 > 0 || data1 > 0) {
-                if (captionInProgress == false) {
-                    // Start of new caption
-
-                    // Output a timecode followed by a tab character (in SCC format)
-                    QString timeStamp = generateTimeStamp(fieldIndex, videoParameters.system);
-                    stream << "\n\n" << timeStamp << "\t";
-                    debugCaption = "writeClosedCaptions(): Caption data at " + timeStamp + " : [";
-
-                    // Set the caption in progress flag
-                    captionInProgress = true;
-                }
-
-                // Output the 2 bytes of data as 2 hexadecimal values
-                // i.e. 0x12 and 0x41 would be 1241 followed by a space
-                // Hex output is padded with leading zeros
-                stream << QString("%1").arg(data0, 2, 16, QLatin1Char('0'));
-                stream << QString("%1").arg(data1, 2, 16, QLatin1Char('0'));
-                stream << " ";
-
-                // Add the 2 bytes of the data output to the debug caption too
-                if (data0 >= 0x10 && data0 <= 0x1F) {
-                    // This is a command byte, so output a space
-                    debugCaption = debugCaption + " ";
-                } else {
-                    // Normal text - display
-
-                    // Create a string from the two characters
-                    char string[3];
-                    string[0] = static_cast<char>(data0);
-                    string[1] = static_cast<char>(data1);
-                    string[2] = static_cast<char>(0);
-
-                    // Add it to the debug output
-                    debugCaption = debugCaption + QString::fromLocal8Bit(string);
-                }
-            } else {
-                // No CC data for this frame
-                if (captionInProgress) {
-                    // End of current caption
-                    debugCaption = debugCaption + "]";
-                    tbcDebugStream() << debugCaption;
-                }
-                captionInProgress = false;
-            }
+            stream << " ";
         }
+
+        const qint32 byte0 = (data0 > 0) ? withOddParity(data0) : 0x80;
+        const qint32 byte1 = (data1 > 0) ? withOddParity(data1) : 0x80;
+        stream << QString("%1%2").arg(byte0, 2, 16, QLatin1Char('0')).arg(byte1, 2, 16, QLatin1Char('0'));
+        pairsWritten++;
+
+        if (data0 >= 0x20) debugCaption += QChar(static_cast<char16_t>(data0));
+        else debugCaption += QLatin1Char(' ');
+        if (data0 >= 0x20 && data1 >= 0x20) debugCaption += QChar(static_cast<char16_t>(data1));
     }
+    if (lineOpen) tbcDebugStream() << debugCaption + "]";
 
-    // Add some trailing white space
     stream << "\n\n";
-
-    // Done!
     file.close();
+
+    tbcDebugStream() << "writeClosedCaptions(): Wrote" << pairsWritten << "byte pairs from" << numberOfFrames << "frames";
     return true;
 }

@@ -30,7 +30,7 @@
 
 #include "tbcmetadata.h"
 
-QString generateTimeStamp(qint32 fieldIndex);
+QString generateTimeStamp(qint32 frameIndex, VideoSystem system);
 qint32 sanityCheckData(qint32 dataByte);
 bool writeClosedCaptions(TbcMetaData &metaData, const QString &fileName);
 

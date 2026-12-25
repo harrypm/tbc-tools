@@ -1,6 +1,5 @@
 add_executable(tbc-process-vbi
     biphasecode.cpp
-    closedcaption.cpp
     decoderpool.cpp
     fmcode.cpp
     main.cpp

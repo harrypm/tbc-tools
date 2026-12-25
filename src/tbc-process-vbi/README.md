@@ -30,7 +30,7 @@ tbc-process-vbi extracts and decodes Vertical Blanking Interval (VBI) data from 
 - **Picture Stop**: Still frame markers
 
 #### NTSC Specific
-- **Closed Captions**: Line 21 CC data (CEA-608)
+- **Closed Captions**: Line 21 CC data (CEA-608), sliced by the shared `tbc::vbi` CTA-608 slicer (`src/library/tbc/vbi/cc608_slicer.*`): run-in I/Q clock lock, centre-integrated soft bits, single-bit parity repair
 - **Video ID**: White flag, chapter/frame codes
 - **AmigaVision**: Amiga metadata (if present)
 

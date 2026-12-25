@@ -28,6 +28,7 @@ add_library(tbc-library STATIC
     tbc/vbi/naplps_raster.cpp
     tbc/vbi/teletext_decoder.cpp
     tbc/vbi/teletext_slicer.cpp
+    tbc/vbi/cc608_slicer.cpp
 )
 if(WIN32)
     target_compile_definitions(tbc-library PRIVATE NOMINMAX)

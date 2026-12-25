@@ -1710,20 +1710,19 @@ bool TbcSource::getSecamFirstLineIsRed(qint32 fieldNumber) const
     return false;
 }
 
+// CC1/CC2 ride on line 21 of the first field. The second field carries a
+// different stream (CC3/CC4/XDS), so it is never substituted for a first-field
+// byte that failed parity (-1, which the caption window skips).
 qint32 TbcSource::getCcData0() const
 {
     if (loadedFrameNumber == -1) return 0;
-
-    if (firstField.closedCaption.data0 != -1) return firstField.closedCaption.data0;
-    return secondField.closedCaption.data0;
+    return firstField.closedCaption.data0;
 }
 
 qint32 TbcSource::getCcData1() const
 {
     if (loadedFrameNumber == -1) return 0;
-
-    if (firstField.closedCaption.data1 != -1) return firstField.closedCaption.data1;
-    return secondField.closedCaption.data1;
+    return firstField.closedCaption.data1;
 }
 
 void TbcSource::setChromaConfiguration(const PalColour::Configuration &_palConfiguration,
