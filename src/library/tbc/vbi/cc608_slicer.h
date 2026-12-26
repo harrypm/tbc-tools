@@ -43,11 +43,15 @@ constexpr int kCc608StartBits = 3;
 constexpr int kCc608PayloadBits = 16;
 
 struct Cc608SliceOptions {
-  // The gates below were set from real decodes: CC lines on VHS tape and a
-  // CVBS capture (run-in 17-35 IRE, coherence 0.86-0.99, 0 level 4-20 IRE)
-  // against picture content on line 21 of a tape without captions, which a
-  // run-in fit alone can mistake for data (6.7-12.3 IRE, coherence
-  // 0.30-0.67). Amplitude and coherence together reject all of the latter.
+  // The gates below were set from real decodes. Baseline: captioned lines
+  // from three commercial VHS tapes, a VHS LP off-air recording and two
+  // LaserDiscs (5127 lines): run-in 17-28 IRE, coherence 0.96-1.00, logic 0
+  // at -10..15 IRE, level spread <= 0.25, no parity repairs. A CVBS capture
+  // adds burst tail in the blanking (noise/amplitude 0.48). A badly worn
+  // VHS tape is the edge case the gates still pass (coherence down to 0.86,
+  // spread up to 0.35). Against that, picture content on line 21 of
+  // caption-free tapes that a run-in fit alone takes for data: run-in
+  // 6.7-34 IRE, coherence 0.30-0.77, spread mostly 0.44-1.3.
 
   // Reject a line whose run-in sine is weaker than this (half peak-to-peak,
   // IRE). The nominal run-in is 25 IRE and CTA-608 asks decoders to accept a
@@ -55,38 +59,40 @@ struct Cc608SliceOptions {
   double minRunInAmplitudeIre = 10.0;
 
   // Fraction of the run-in window's variance the fitted sine must explain.
-  // Real run-ins scored 0.86-0.99 on VHS, LaserDisc and CVBS captures;
-  // picture content that a run-in fit mistook for data scored 0.30-0.77. A
-  // real 25 IRE run-in falls to 0.45 under about 18 IRE rms noise. This
-  // gate is kept loose for noisy tapes; maxLevelSpread does the rest.
+  // Baseline run-ins score 0.96 and up; a real 25 IRE run-in only falls to
+  // 0.45 under about 18 IRE rms noise. Kept loose for noisy tapes, since
+  // picture content can reach 0.77; maxLevelSpread does the rest.
   double minRunInCoherence = 0.45;
 
   // Where the line's blanking between the burst and the run-in can be
   // measured, its noise sets the coherence a real run-in of the fitted
   // amplitude would reach, A^2/2 / (A^2/2 + noise^2); the run-in must reach
   // this fraction of it. A clean line then demands a clean sine, which
-  // picture content (coherence 0.30-0.67 on tape) does not give.
+  // picture content does not give.
   double minCoherenceFraction = 0.7;
 
   // The blanking's noise (robust sigma) may be at most this multiple of the
-  // run-in amplitude. Real CC lines measured up to 0.13 on VHS and 0.48 on a
-  // CVBS capture (burst tail, not noise); picture content on a caption-free
-  // tape measured 1.0-1.6.
+  // run-in amplitude. Baseline lines measured up to 0.18 on tape and
+  // LaserDisc, 0.45-0.48 where burst tail reaches the blanking; picture
+  // content on a caption-free tape measured 1.0-1.6.
   double maxNoiseToAmplitude = 0.9;
 
   // Data bits are binary, so all 19 sit about equally far from the slicing
   // level; this caps the spread of those distances (standard deviation over
-  // mean of |soft value|). Real CC lines measured 0.02-0.35 (p99 0.19 on
-  // VHS); picture content that passed every other gate measured 0.22-1.29,
-  // and the few below 0.4 failed parity on both bytes.
+  // mean of |soft value|). Baseline lines measured 0.02-0.25 (0.35 on the
+  // worn-tape edge case); picture content that passed every other gate
+  // measured 0.22-1.29, and the few below 0.4 failed parity on both bytes.
+  // Noise barely moves it, as each bit is a mean of ~17 samples.
   double maxLevelSpread = 0.4;
 
   // The logic 0 level is blanking (Table 2: 0 IRE nominal, decoders accept
   // -2..12 IRE). The two 0 start bits must sit within this range of 0 IRE,
   // or of the line's measured blanking level (which absorbs a field whose
-  // whole line is shifted by a clamp error). Tape decodes do not always put
-  // the back porch at the data's 0 level, hence either reference counts.
-  // Picture content's low excursions sit well above both.
+  // whole line is shifted by a clamp error). Decodes do not always put the
+  // back porch at the data's 0 level (baseline: -10..15 IRE from 0, a CVBS
+  // capture up to 25 IRE that its own blanking level accounts for), hence
+  // either reference counts. Picture content's low excursions sit well
+  // above both.
   double minZeroLevelIre = -15.0;
   double maxZeroLevelIre = 20.0;
 

@@ -13,6 +13,10 @@
 > Test on some more varied samples, then directly commit and push the update to GitHub tbc-tools main
 > after verifying builds locally.
 
+> Use more samples, stop using Crafters, it is a horrible example.
+
+> Rewrite [the figures]: a horrific edge case is useful but not the norm baseline.
+
 ## Projects reviewed
 
 - FFmpeg `vf_readeia608` (the engine SCCyou wraps; SCCyou runs it with `chp=0`, no parity check):
@@ -61,17 +65,46 @@ Synthetic (1000 lines per condition, CTA-608 Table 2 waveforms):
 OLD detects 100% of synthetic lines but reports CC on 675 of 1000 lines that carry none.
 Speed: NEW 7-10 us/line, OLD ~21, FF ~43.
 
-Real captures (line 21 NTSC, line 22 625-line):
+Real captures (line 21 NTSC, line 22 625-line). RF captures were decoded with vhs-decode / ld-decode.
 
-- With captions: NTSC VHS tape (6271 lines), NTSC CVBS capture (2166), NTSC LaserDisc (1300),
-  NTSC commercial VHS (1017): NEW and FF decode identical pairs wherever both find a line (0 differ).
-  On the commercial VHS NEW also decodes 512 second-field lines FF misses (run-in coherence 0.97-0.99,
-  XDS-like content).
-- Without captions: 15 NTSC captures (VHS, Video8, CVBS, LaserDisc, a full 26913-field tape) and 7
-  PAL/SECAM captures plus all repo fixtures: no CC written (FF also none). OLD wrote junk pairs on all.
-- The gates were set from these distributions: real lines coherence 0.86-0.99, level spread <= 0.35,
-  no parity repairs at all; picture content that a run-in fit alone accepts scored coherence 0.30-0.77,
-  spread mostly >= 0.44, and a third needed repairs in both bytes.
+Baseline, captioned (NEW and FF decode identical pairs wherever both find a line, 0 differ):
+
+| source | captioned lines | notes |
+|---|---|---|
+| commercial VHS (rental) | 197 | |
+| commercial VHS | 602 | both fields |
+| VHS LP off-air recording | 931 | CC plus XDS |
+| commercial VHS | 1017 | NEW also decodes 512 second-field lines FF misses (coherence 0.96-0.99, XDS-like) |
+| NTSC LaserDisc | 1080 | |
+| NTSC LaserDisc | 1300 | |
+
+Over those 5127 lines: run-in 17-28 IRE, coherence 0.96-1.00, logic 0 at -10..15 IRE, level spread
+<= 0.25, noise/amplitude <= 0.45, no parity repairs. Also captioned: an NTSC CVBS capture (2166 lines of
+null padding; burst tail in the blanking, noise/amplitude 0.48) and, as an edge case only, a badly worn
+VHS tape (6271 lines; coherence down to 0.86, spread up to 0.35), both identical to FF.
+
+Real-waveform noise test: the baseline lines FF and NEW agree on are the truth; Gaussian noise or
+impulses are added to those real lines and both decoders are scored (bytes, % correct / % wrong, mean
+over the six baseline sources):
+
+| added | FF ok / wrong | NEW ok / wrong |
+|---|---|---|
+| noise 12 IRE | 93 / 0.1 | 99.2 / 0 |
+| noise 16 IRE | 75 / 1.6 | 90.6 / 0 |
+| noise 20 IRE | 50 / 2.7 | 68.9 / 0 |
+| impulses 2% | 61 / 3.7 | 99.5 / 0 |
+| impulses 5% | 25 / 10 | 87.5 / 0.01 |
+
+NEW's errors are erasures (parity failures), not substituted bytes; FF substitutes up to 13%.
+Not yet measured: accuracy at the caption-text (word) level, and against an independent transcript.
+
+Without captions: 15 NTSC VHS/Video8/CVBS/LaserDisc captures (one a full 26913-field tape), 7
+PAL/SECAM captures, 44 short NTSC LaserDisc test-disc decodes and all repo fixtures: no CC written
+(FF also none). OLD wrote junk pairs on nearly all of them.
+
+The gates come from these distributions: baseline as above; picture content that a run-in fit alone
+accepts scored run-in 6.7-34 IRE, coherence 0.30-0.77, spread mostly 0.44-1.3, and a third of it
+needed repairs in both bytes.
 
 Build and tests (Linux, Nix dev shell, Release): build clean; `ctest` 47/47 passed when run serially.
 With `ctest -j 12`, 5 tests fail (`decode-pretbc-*`, which share a `testout/` folder, and
