@@ -17,6 +17,8 @@
 
 > Rewrite [the figures]: a horrific edge case is useful but not the norm baseline.
 
+> Do tests to validate working state for me. -> (after the run) It works. Commit and push also.
+
 ## Projects reviewed
 
 - FFmpeg `vf_readeia608` (the engine SCCyou wraps; SCCyou runs it with `chp=0`, no parity check):
@@ -105,6 +107,27 @@ PAL/SECAM captures, 44 short NTSC LaserDisc test-disc decodes and all repo fixtu
 The gates come from these distributions: baseline as above; picture content that a run-in fit alone
 accepts scored run-in 6.7-34 IRE, coherence 0.30-0.77, spread mostly 0.44-1.3, and a third of it
 needed repairs in both bytes.
+
+End-to-end tool run (199ed595 vs an old-decoder build of 37296bc): `tbc-process-vbi -n -t 8
+--output-metadata`, then `tbc-export-metadata --output-json --closed-captions`. Metadata was compared
+field by field with a separate slicer decode. The SCC was checked for its header, NTSC drop-frame `;`
+timecode, odd parity on every byte and increasing timestamps, and converted to SRT with ffmpeg.
+
+| source | CC fields | mismatches | SCC pairs | ffmpeg text |
+|---|---|---|---|---|
+| commercial VHS | 602 | 0 | 84 | "Jinkies, that's impressive. / And yourself? / I've been working at NASA, ..." |
+| commercial VHS | 1017 | 0 | 120 | "SHARP STEEL FOR MOBY DICK! / Crew: AYE! AYE! / GOD BLESS YE, MEN." |
+| NTSC LaserDisc | 1300 | 0 | 96 | "[ Indistinct Booming Noise ] DO YOU FEEL THAT ?" |
+| commercial VHS (rental) | 197 | 0 | 8 | control codes only |
+| NTSC LaserDisc | 1080 | 0 | 6 | control codes only |
+| VHS LP off-air | 931 | 0 (see below) | 0 | field 1 is null padding; field 2 XDS: network "YTV", program "REBOOT" |
+| 2 caption-free decodes | 0 | 0 | 0 | none (the old build wrote 491 and 1605 junk CC fields) |
+
+ffmpeg found no captions in any SCC from the old build (no parity bits, non-drop-frame timestamps).
+The off-air tape's source metadata has a seqNo break at field 543, and its metadata ends up one field
+shorter than the .tbc (1154 vs 1155). The old build does the same, so this is pre-existing and not
+related to CC; allowing for that offset, every field matches. tbc-process-vbi: ~1155 fields in 0.05 s.
+The tbc-analyse CC window was checked by hand and confirmed working.
 
 Build and tests (Linux, Nix dev shell, Release): build clean; `ctest` 47/47 passed when run serially.
 With `ctest -j 12`, 5 tests fail (`decode-pretbc-*`, which share a `testout/` folder, and
