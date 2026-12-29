@@ -48,10 +48,12 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace {
 
@@ -125,7 +127,7 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     const qint32 lineHeight = fontMetrics().lineSpacing();
 
     // --- Files ---
-    QGroupBox *filesGroup = new QGroupBox(tr("Input files (drop video files, or an .scc caption file, anywhere on this window)"), content);
+    QGroupBox *filesGroup = new QGroupBox(tr("Input files (drop video files, or a caption file: .scc, .srt, .ass, .ssa, .vtt, anywhere on this window)"), content);
     QGridLayout *filesLayout = new QGridLayout(filesGroup);
     fileList = new QListWidget(filesGroup);
     fileList->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -203,16 +205,27 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     timecodeStartEdit->setToolTip(tr("--timecode-start: timecode of the first frame, counting on from there"));
     vbiForm->addRow(tr("Start timecode:"), timecodeStartEdit);
     captionsCombo = makeChoice(vbiGroup, {QStringLiteral("auto"), QStringLiteral("on"), QStringLiteral("off")},
-                               tr("--cc: auto inserts CTA-608 captions on line 21 (NTSC) / 22 (PAL) when the input has them (A/53, a c608 track, or an .scc file beside it)"));
+                               tr("--cc: auto inserts CTA-608 captions on line 21 (NTSC) / 22 (PAL) when the input has them (A/53, a c608 track), "
+                                  "a caption file is beside it (.scc, .srt, .ass, .ssa, .vtt), or it has text subtitles"));
     vbiForm->addRow(tr("Captions:"), captionsCombo);
     QHBoxLayout *captionRow = new QHBoxLayout();
     captionFileEdit = new QLineEdit(vbiGroup);
-    captionFileEdit->setPlaceholderText(tr("From the input, or <name>.scc beside it"));
-    captionFileEdit->setToolTip(tr("--cc-file: Scenarist SCC caption file, used for every queued file"));
+    captionFileEdit->setPlaceholderText(tr("From the input, or <name>.scc/.srt beside it"));
+    captionFileEdit->setToolTip(tr("--cc-file: Scenarist SCC captions, or text subtitles (.srt, .ass, .ssa, .vtt) sent as pop-on captions; used for every queued file"));
     captionFileButton = new QPushButton(tr("Browse..."), vbiGroup);
     captionRow->addWidget(captionFileEdit, 1);
     captionRow->addWidget(captionFileButton);
-    vbiForm->addRow(tr("SCC file:"), captionRow);
+    vbiForm->addRow(tr("Caption file:"), captionRow);
+    subtitlesCombo = new QComboBox(vbiGroup);
+    subtitlesCombo->addItem(QStringLiteral("auto"), QStringLiteral("auto"));
+    subtitlesCombo->addItem(QStringLiteral("off"), QStringLiteral("off"));
+    for (qint32 track = 1; track <= 9; track++) {
+        subtitlesCombo->addItem(QString::number(track), QString::number(track));
+    }
+    subtitlesCombo->setToolTip(tr("--cc-subtitles: a text subtitle track (SRT, ASS, WebVTT, MP4 timed text) sent as pop-on captions. "
+                                  "auto: when the file has no captions and no caption file is beside it (a text track: complete rather than forced-only, then English, SDH, the default). "
+                                  "The numbers are the selected file's subtitle tracks."));
+    vbiForm->addRow(tr("Subtitles:"), subtitlesCombo);
     processVbiCheck = new QCheckBox(tr("Read the VBI back with tbc-process-vbi"), vbiGroup);
     processVbiCheck->setChecked(true);
     processVbiCheck->setToolTip(tr("--process-vbi: fill the TBC's metadata with the VITC and captions decoded from the signal"));
@@ -303,7 +316,7 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     });
     connect(captionFileButton, &QPushButton::clicked, this, [this]() {
         const QString file = QFileDialog::getOpenFileName(this, tr("Caption file"), QString(),
-                                                          tr("Scenarist SCC (*.scc);;All files (*)"));
+                                                          tr("Captions and subtitles (*.scc *.srt *.ass *.ssa *.vtt);;All files (*)"));
         if (!file.isEmpty()) {
             captionFileEdit->setText(QDir::toNativeSeparators(file));
         }
@@ -311,7 +324,7 @@ EncoderDialog::EncoderDialog(QWidget *parent)
 
     // Every option change shows in the command; those that change the plan
     // describe the selected file again
-    for (QComboBox *combo : {systemCombo, inputFormatCombo, aspectCombo, fieldOrderCombo, chromaModeCombo, vitcCombo, captionsCombo}) {
+    for (QComboBox *combo : {systemCombo, inputFormatCombo, aspectCombo, fieldOrderCombo, chromaModeCombo, vitcCombo, captionsCombo, subtitlesCombo}) {
         connect(combo, &QComboBox::currentIndexChanged, this, [this]() {
             updateCommand();
             probeTimer->start();
@@ -337,10 +350,28 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     connect(probeProcess, &QProcess::finished, this, [this]() {
         const QString output = QString::fromUtf8(probeProcess->readAll());
         QStringList lines;
+        QStringList subtitleTracks;
         for (QString line : output.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
             lines << line.remove(QRegularExpression(QStringLiteral("^(Info|Warning|Critical): ")));
+            if (line.startsWith(QStringLiteral("Subtitle tracks: "))) {
+                subtitleTracks = line.mid(17).split(QStringLiteral("; "));
+            }
         }
         infoText->setPlainText(QDir::toNativeSeparators(probedFile) + QStringLiteral("\n") + lines.join(QLatin1Char('\n')));
+
+        // Name the track numbers after the selected file's subtitle tracks,
+        // keeping the choice (a number is passed, whichever file it is for)
+        const QSignalBlocker blocker(subtitlesCombo);
+        const QString chosen = subtitlesCombo->currentData().toString();
+        while (subtitlesCombo->count() > 2) {
+            subtitlesCombo->removeItem(2);
+        }
+        const qint32 trackCount = std::max({9, static_cast<qint32>(subtitleTracks.size()), chosen.toInt()});
+        for (qint32 track = 1; track <= trackCount; track++) {
+            subtitlesCombo->addItem(track <= subtitleTracks.size() ? subtitleTracks[track - 1] : QString::number(track),
+                                    QString::number(track));
+        }
+        subtitlesCombo->setCurrentIndex(std::max(0, subtitlesCombo->findData(chosen)));
         // Options may have changed while it ran
         if (probeTimer->isActive() == false && fileList->currentItem() != nullptr
             && fileList->currentItem()->data(Qt::UserRole).toString() != probedFile) {
@@ -388,8 +419,11 @@ void EncoderDialog::addFiles(const QStringList &files)
         if (!info.isFile()) {
             continue;
         }
-        // A caption file sets the SCC file rather than joining the queue
-        if (info.suffix().compare(QStringLiteral("scc"), Qt::CaseInsensitive) == 0) {
+        // A caption or subtitle file sets the caption file rather than
+        // joining the queue
+        static const QStringList captionSuffixes {QStringLiteral("scc"), QStringLiteral("srt"), QStringLiteral("ass"),
+                                                  QStringLiteral("ssa"), QStringLiteral("vtt")};
+        if (captionSuffixes.contains(info.suffix().toLower())) {
             captionFileEdit->setText(QDir::toNativeSeparators(info.absoluteFilePath()));
             continue;
         }
@@ -513,6 +547,9 @@ QStringList EncoderDialog::argumentsFor(const QString &inputFile, bool dryRun) c
     }
     if (!captionFileEdit->text().trimmed().isEmpty()) {
         arguments << QStringLiteral("--cc-file") << QDir::fromNativeSeparators(captionFileEdit->text().trimmed());
+    }
+    if (subtitlesCombo->currentIndex() > 0) {
+        arguments << QStringLiteral("--cc-subtitles") << subtitlesCombo->currentData().toString();
     }
     if (processVbiCheck->isChecked() && !dryRun) {
         arguments << QStringLiteral("--process-vbi");

@@ -1,10 +1,10 @@
 ## tbc-chroma-encoder
 
-This application does the opposite of tbc-chroma-**de**coder. It turns video into PAL or NTSC composite video and writes it as a TBC file, with VITC timecode and CTA-608 closed captions inserted into the vertical blanking interval (VBI) when the source has them.
+This application does the opposite of tbc-chroma-**de**coder. It turns video into PAL or NTSC composite video and writes it as a TBC file, with VITC timecode and CTA-608 closed captions inserted into the vertical blanking interval (VBI) when the source has them. Text subtitles (SRT, ASS, WebVTT, MP4 timed text) can become pop-on captions.
 
 The input can be:
 
-- **Any video file the bundled ffmpeg can read** (DV, MPEG-2, H.264, ProRes, MXF, MOV, MKV, ...). The encoder converts it to the composite raster itself: no ffmpeg pipeline is needed. Timecode and captions carried by the file become VITC and line 21 (NTSC) or line 22 (PAL) data in the TBC.
+- **Any video file the bundled ffmpeg can read** (DV, MPEG-2, H.264, ProRes, MXF, MOV, MKV, ...). The encoder converts it to the composite raster itself: no ffmpeg pipeline is needed. Timecode and captions carried by the file become VITC and line 21 (NTSC) or line 22 (PAL) data in the TBC, and so can its text subtitle tracks or a subtitle file beside it.
 - **Raw RGB48 or YUV444P16 frames** of the active area (758x486 for NTSC, 928x576 for PAL), as before: from a file named `.rgb`/`.yuv`, from standard input (`-`), or with `-p`/`--input-format`.
 
 Uses include turning tape transfers, broadcast captures or edited programmes back into TBCs for the tbc-tools pipeline, generating test material with known timecode and captions, and calibrating decoders: with a separate chroma TBC (see below) you get the "ideal" output a chroma filter should produce.
@@ -14,7 +14,8 @@ Uses include turning tape transfers, broadcast captures or edited programmes bac
 
 Run `tbc-chroma-encoder` with no arguments, or with `--gui`, to open the encoder window. On Windows you can also drop video files onto `tbc-chroma-encoder.exe` in Explorer: the window opens with them queued.
 
-- Drop video files anywhere on the window (or use **Add files...**). Each is encoded in turn to `<name>.tbc` beside it, or into the chosen output folder. A dropped `.scc` file becomes the **SCC file** (`--cc-file`) instead of joining the queue.
+- Drop video files anywhere on the window (or use **Add files...**). Each is encoded in turn to `<name>.tbc` beside it, or into the chosen output folder. A dropped caption or subtitle file (`.scc`, `.srt`, `.ass`, `.ssa`, `.vtt`) becomes the **Caption file** (`--cc-file`) instead of joining the queue.
+- **Subtitles** picks the subtitle track to caption (`--cc-subtitles`): auto, off, or a track number. Once a file is selected the numbers are named after its tracks (language, format, title).
 - Every command-line option is in the window. Selecting a file shows what it holds and how it will be converted (the `--dry-run` report), and the exact command line the window will run.
 - Progress and the encoder's log are shown for each file. Existing outputs are only overwritten after you confirm.
 - **Read the VBI back with tbc-process-vbi** (on by default) fills the TBC's metadata with the VITC and captions decoded from the signal, as for a real capture.
@@ -45,8 +46,16 @@ tbc-chroma-encoder programme.mxf programme.tbc programme_chroma.tbc
 tbc-chroma-encoder --system ntsc --aspect crop --cc-file programme.scc --timecode-start "01:00:00;00" programme.mp4
 
 # See what a file holds and how it would be converted (picture, frame rate,
-# and where the VITC and captions would come from), without encoding
+# subtitle tracks, and where the VITC and captions would come from), without
+# encoding
 tbc-chroma-encoder --dry-run programme.mov
+
+# An MKV with subtitle tracks: an English text track becomes captions by
+# default; --cc-subtitles picks another (numbered as --dry-run lists them)
+tbc-chroma-encoder --process-vbi --cc-subtitles 2 film.mkv
+
+# Captions from a subtitle file
+tbc-chroma-encoder --process-vbi --cc-file film.en.srt film.mp4
 
 # Raw frames, as earlier versions required
 ffmpeg -i INPUT.mkv -an -vf "scale=758:480,pad=758:486:0:3" -pix_fmt yuv444p16 -f rawvideo - | tbc-chroma-encoder -p yuv -f ntsc - OUTPUT.tbc
@@ -100,12 +109,26 @@ VITC follows Rec. ITU-R BR.780-2: 90 bits of 1/(115 fH) with 200 ns edges, start
 
 With `--cc auto` (the default) captions are inserted when the source has them; `--cc on` always inserts the caption line (null characters if there are no captions), `--cc off` never. Sources, best first:
 
-1. `--cc-file` with a Scenarist SCC file.
-2. ATSC A/53 captions embedded in the video (MPEG-2 picture user data, H.264/HEVC SEI; ffmpeg also converts DVD line 21 user data).
-3. A QuickTime/MP4 CEA-608 track (c608).
-4. A Scenarist SCC file beside the input with the same name (`<input name>.scc`).
+1. `--cc-file`: a Scenarist SCC file, or a text subtitle file (`.srt`, `.ass`, `.ssa`, `.vtt`) sent as pop-on captions.
+2. `--cc-subtitles <n>`: subtitle track *n* of the input, as `--dry-run` numbers them (1 is the first).
+3. ATSC A/53 captions embedded in the video (MPEG-2 picture user data, H.264/HEVC SEI; ffmpeg also converts DVD line 21 user data).
+4. A QuickTime/MP4 CEA-608 track (c608).
+5. A Scenarist SCC file beside the input with the same name (`<input name>.scc`).
+6. A text subtitle file beside the input with the same name (`<input name>.srt`, `.ass`, `.ssa` or `.vtt`).
+7. With `--cc-subtitles auto` (the default), one of the input's text subtitle tracks: a complete one rather than one only for forced (foreign language) parts, then English, then one for the hard of hearing, then the default track, else the first. `--cc-subtitles off` leaves the tracks out.
 
 SCC times are taken on the video's timecode when they start at or after it, otherwise from 00:00:00:00. Both fields' data is carried (CC1/CC2/T1/T2 in field 1, CC3/CC4/T3/T4/XDS in field 2). When the frame rate changes, null padding is dropped so captions stay in time, and gaps are filled with nulls.
+
+#### Subtitles as captions
+
+Text subtitles become pop-on captions on CC1 (field 1), as a caption file would carry them:
+
+- Each subtitle is loaded into the decoder's hidden caption memory while the one before it is on screen, and shown on its first frame (End Of Caption). The screen is erased (Erase Displayed Memory) when a gap follows. Times of a subtitle track are on the video's clock; a subtitle file's count from the start of the video.
+- Rows are 32 characters, broken between words, centred on the 4-column steps the caption standard allows. Up to four rows are shown at once; a longer subtitle is shown in parts that share its time. Captions sit at the bottom (last row 15); ASS top (`\an7`-`\an9`) and middle alignment, and left and right alignment, are kept.
+- Italics are kept (`<i>` in SRT and WebVTT, `\i` and italic styles in ASS). Colours, fonts, sizes, positions, effects and drawings are not: drawing commands are left out rather than shown as text. Subtitles that overlap are shown together, the earlier first, without repeating a line.
+- Characters come from the CTA-608 sets (ASCII and the Western European accents of the special and extended sets). Typographic quotes and dashes become plain ones, an accented letter the sets lack becomes its letter, and anything else shows as `?` (the encoder says how many).
+- One byte pair goes out a frame, so a long subtitle takes up to a second to send. A subtitle that cannot be sent in time is shown late, or left out if it would be on screen for less than a third of a second (or half its time); the encoder reports both. Erase and End Of Caption codes follow an empty frame, so each starts a new line when the captions are exported as SCC, and readers that time a whole line by its first code (as ffmpeg does) time them right.
+- Bitmap subtitles (DVD, Blu-ray, DVB) are pictures and cannot become captions; `--dry-run` lists them as such.
 
 The waveform follows ANSI/CTA-608-E Table 2: a 7-cycle clock run-in starting 10.5 µs after the leading edge of sync, then the start bits and the two bytes as given (odd parity included) at 32 fH, 50 IRE for a one, with 240 ns edges, on line 21 of both fields (NTSC). PAL output carries the same waveform on line 22.
 
@@ -121,7 +144,7 @@ Raw input is the active area only, as packed RGB48 (`rgb`, the default) or plana
 - NTSC: 758x486, bottom field first, starting on frame line 39 (counting from 0).
 - PAL: 928x576, top field first, starting on frame line 44.
 
-`--system` defaults to PAL for raw input. `--timecode-start`, `--vitc on`, `--cc on` and `--cc-file` work with raw input as well.
+`--system` defaults to PAL for raw input. `--timecode-start`, `--vitc on`, `--cc on` and `--cc-file` (SCC or text subtitles) work with raw input as well.
 
 
 ## Help Commands
@@ -174,11 +197,23 @@ Options:
                                      from there instead of using the input's
                                      timecode
   --cc <mode>                        CTA-608 captions on line 21 (NTSC) or 22
-                                     (PAL) (auto: when the input has them; on;
-                                     off; default auto)
-  --cc-file <file>                   Scenarist SCC caption file (default:
-                                     <input>.scc beside the input, if the input
-                                     has no captions of its own)
+                                     (PAL) (auto: when the input has captions, a
+                                     caption file beside it, or text subtitles;
+                                     on; off; default auto)
+  --cc-file <file>                   Caption file: Scenarist SCC, or text
+                                     subtitles (.srt, .ass, .ssa, .vtt) as
+                                     pop-on captions (default: <input>.scc, then
+                                     <input>.srt/.ass/.ssa/.vtt beside the
+                                     input, if the input has no captions of its
+                                     own)
+  --cc-subtitles <track>             Text subtitle track (SRT, ASS, WebVTT, MP4
+                                     timed text) to send as pop-on captions:
+                                     auto (when the input has no captions and no
+                                     caption file is beside it, a text track:
+                                     complete rather than forced-only, then
+                                     English, SDH, the default), off, or a track
+                                     number as --dry-run lists them (1 = the
+                                     first); default auto
   --process-vbi                      Run tbc-process-vbi on the TBC afterwards,
                                      so its metadata holds the VITC and captions
                                      read back from the signal

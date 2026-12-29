@@ -82,8 +82,9 @@ static int run(int argc, char *argv[], bool guiMode)
                 "\n"
                 "Encodes video to a PAL or NTSC composite TBC. The input can be any\n"
                 "video file the bundled ffmpeg reads (timecode and CTA-608 captions it\n"
-                "carries go into the VBI as VITC and line 21/22 data), or raw RGB48 or\n"
-                "YUV444P16 frames of the active area (-p, or - for piped input).\n"
+                "carries go into the VBI as VITC and line 21/22 data; text subtitles\n"
+                "can become pop-on captions), or raw RGB48 or YUV444P16 frames of the\n"
+                "active area (-p, or - for piped input).\n"
                 "Run with no arguments, or --gui, for the drag-and-drop window.\n"
                 "\n"
                 "(c)2019-2022 Adam Sampson\n"
@@ -166,14 +167,19 @@ static int run(int argc, char *argv[], bool guiMode)
     parser.addOption(timecodeStartOption);
 
     QCommandLineOption captionsOption(QStringList() << "cc",
-                                      QCoreApplication::translate("main", "CTA-608 captions on line 21 (NTSC) or 22 (PAL) (auto: when the input has them; on; off; default auto)"),
+                                      QCoreApplication::translate("main", "CTA-608 captions on line 21 (NTSC) or 22 (PAL) (auto: when the input has captions, a caption file beside it, or text subtitles; on; off; default auto)"),
                                       QCoreApplication::translate("main", "mode"));
     parser.addOption(captionsOption);
 
     QCommandLineOption captionFileOption(QStringList() << "cc-file",
-                                         QCoreApplication::translate("main", "Scenarist SCC caption file (default: <input>.scc beside the input, if the input has no captions of its own)"),
+                                         QCoreApplication::translate("main", "Caption file: Scenarist SCC, or text subtitles (.srt, .ass, .ssa, .vtt) as pop-on captions (default: <input>.scc, then <input>.srt/.ass/.ssa/.vtt beside the input, if the input has no captions of its own)"),
                                          QCoreApplication::translate("main", "file"));
     parser.addOption(captionFileOption);
+
+    QCommandLineOption subtitlesOption(QStringList() << "cc-subtitles",
+                                       QCoreApplication::translate("main", "Text subtitle track (SRT, ASS, WebVTT, MP4 timed text) to send as pop-on captions: auto (when the input has no captions and no caption file is beside it, a text track: complete rather than forced-only, then English, SDH, the default), off, or a track number as --dry-run lists them (1 = the first); default auto"),
+                                       QCoreApplication::translate("main", "track"));
+    parser.addOption(subtitlesOption);
 
     QCommandLineOption processVbiOption(QStringList() << "process-vbi",
                                         QCoreApplication::translate("main", "Run tbc-process-vbi on the TBC afterwards, so its metadata holds the VITC and captions read back from the signal"));
@@ -296,6 +302,15 @@ static int run(int argc, char *argv[], bool guiMode)
     if (mediaOptions.aspect.isEmpty() || mediaOptions.fieldOrder.isEmpty()
         || mediaOptions.vitc.isEmpty() || mediaOptions.captions.isEmpty()) {
         return -1;
+    }
+    if (parser.isSet(subtitlesOption)) {
+        mediaOptions.subtitles = parser.value(subtitlesOption).trimmed().toLower();
+        bool isNumber = false;
+        const qint32 track = mediaOptions.subtitles.toInt(&isNumber);
+        if (mediaOptions.subtitles != "auto" && mediaOptions.subtitles != "off" && (!isNumber || track < 1)) {
+            qCritical("--cc-subtitles must be auto, off, or a subtitle track number from 1");
+            return -1;
+        }
     }
     if (parser.isSet(framesOption)) {
         mediaOptions.maxFrames = parser.value(framesOption).toLongLong();

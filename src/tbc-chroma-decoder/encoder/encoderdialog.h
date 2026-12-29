@@ -94,6 +94,7 @@ private:
     QComboBox *captionsCombo;
     QLineEdit *captionFileEdit;
     QPushButton *captionFileButton;
+    QComboBox *subtitlesCombo;      // data: the --cc-subtitles value
     QCheckBox *processVbiCheck;
 
     QSpinBox *framesSpin;

@@ -51,7 +51,8 @@ public:
         QString fieldOrder = "auto";   // auto, tff, bff, progressive
         QString vitc = "auto";         // auto, on, off
         QString captions = "auto";     // auto, on, off
-        QString captionFile;           // SCC file; empty: <input>.scc beside the input
+        QString captionFile;           // SCC or text subtitle file; empty: <input>.scc, .srt, ... beside the input
+        QString subtitles = "auto";    // text subtitle track to caption: auto, off, or its number (1: the first)
         QString timecodeStart;         // HH:MM:SS:FF (';' before FF for drop frame); empty: from the source
         qint64 maxFrames = 0;          // 0: all
     };
@@ -105,13 +106,29 @@ private:
         quint8 byte1;
     };
 
-    QByteArray runProbe(const QStringList &arguments, bool &ok) const;
+    // A subtitle stream; number counts them from 1 (CEA-608 tracks aside)
+    struct SubtitleTrack {
+        qint32 index;
+        qint32 number;
+        QString codec;
+        QString language;
+        QString title;
+        bool isText;    // text subtitles, which can become captions (not pictures)
+        bool isDefault;
+        bool forced;
+        bool hearingImpaired;
+        QString describe() const;
+    };
+
+    QByteArray runProbe(const QStringList &arguments, bool &ok, const QString &program = QString()) const;
     QJsonArray probeFrames(const QString &interval, bool &ok) const;
     bool readFrameTimecodes();
     bool readDvTimecodes();
     bool readA53Captions();
     bool readC608Captions();
     bool readSccCaptions(const QString &fileName);
+    bool readSubtitleCaptions(const QString &fileName, qint32 streamIndex, const QString &description);
+    const SubtitleTrack *requestedSubtitleTrack(QString &problem) const;
     void setStartTimecode(const QString &text, double sourceRate, const QString &origin);
 
     Options options;
@@ -134,6 +151,8 @@ private:
     QString colourSpace;
     qint32 decoderDelay = 0;    // frames the decoder holds back (ffprobe has_b_frames)
     bool hasA53 = false;
+    std::vector<SubtitleTrack> subtitleTracks;
+    qint32 autoSubtitle = -1;   // the text track --cc-subtitles auto would use (into subtitleTracks)
     QString timecodeTag;
     QString timecodeTagOrigin;
 

@@ -29,6 +29,17 @@
 #   mov-pal        a QuickTime timecode track at 25 Hz, across midnight
 #   hd-scc         1280x720p59.94 (letterboxed, one field per frame) with an
 #                  .scc file beside it, and --vitc on with no timecode
+#   mkv-subtitles  an MKV with a Spanish ASS track (the default) and an
+#                  English SRT track, which become pop-on captions: English
+#                  unless --cc-subtitles picks another; a subtitle file given
+#                  with --cc-file comes first (top and bottom rows, line
+#                  breaks, wrapping, overlapping subtitles, a drawing)
+#   mp4-text       an MP4 timed text track, and a WebVTT file beside the MP4
+#                  that is captioned rather than the track by default
+#
+# Subtitle captions are read back as a CTA-608 decoder shows them
+# (decode_608): what each caption says, its rows, its italics, and the
+# frames it is shown and cleared on.
 #
 # Exits 77 (skipped) when ffmpeg/ffprobe are not available.
 
@@ -52,13 +63,20 @@ def tool(build_dir, name, subdir):
     sys.exit('test-encoder-vbi: cannot find ' + name + ' in ' + build_dir)
 
 
-def run(cmd, **kwargs):
+def run_status(cmd):
+    """Run a command; its exit code and output (stdout and stderr)"""
     print('$', ' '.join(cmd), flush=True)
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kwargs)
-    if result.returncode != 0:
-        print(result.stdout)
-        raise RuntimeError('command failed with exit code %d' % result.returncode)
-    return result.stdout
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            encoding='utf-8', errors='replace')
+    return result.returncode, result.stdout
+
+
+def run(cmd):
+    code, output = run_status(cmd)
+    if code != 0:
+        print(output)
+        raise RuntimeError('command failed with exit code %d' % code)
+    return output
 
 
 def check(condition, what):
@@ -193,6 +211,193 @@ def read_scc(scc_file):
 
 def expected_words(pairs, first_frame):
     return {first_frame + i: '%02x%02x' % pair for i, pair in enumerate(pairs) if pair != (0x80, 0x80)}
+
+
+# CTA-608 characters beyond ASCII: the ten the standard set replaces, the
+# special characters (0x11 0x30-0x3F; 0x39 is the transparent space) and the
+# extended sets (0x12 and 0x13 0x20-0x3F, each written over the character
+# before it)
+STANDARD_608 = {0x2A: 'á', 0x5C: 'é', 0x5E: 'í', 0x5F: 'ó', 0x60: 'ú',
+                0x7B: 'ç', 0x7C: '÷', 0x7D: 'Ñ', 0x7E: 'ñ', 0x7F: '█'}
+SPECIAL_608 = '®°½¿™¢£♪à èâêîôû'
+EXTENDED_608 = {0x12: 'ÁÉÓÚÜü‘¡*’—©℠•“”ÀÂÇÈÊËëÎÏïÔÙùÛ«»',
+                0x13: 'ÃãÍÌìÒòÕõ{}\\^_|~ÄäÖöß¥¤│ÅåØø┌┐└┘'}
+# Preamble address codes: (first byte, bit 5 of the second) -> row
+PAC_ROWS = {(0x11, 0): 1, (0x11, 1): 2, (0x12, 0): 3, (0x12, 1): 4, (0x15, 0): 5, (0x15, 1): 6,
+            (0x16, 0): 7, (0x16, 1): 8, (0x17, 0): 9, (0x17, 1): 10, (0x10, 0): 11, (0x13, 0): 12,
+            (0x13, 1): 13, (0x14, 0): 14, (0x14, 1): 15}
+
+
+class Caption608:
+    """A pop-on caption as a decoder shows it: the frames it is shown and
+    cleared on, and its rows ({row: {column: (character, italic)}})"""
+
+    def __init__(self, start, rows):
+        self.start = start
+        self.end = None
+        self.rows = {row: dict(cells) for row, cells in rows.items() if cells}
+
+    def row_cells(self, row):
+        cells = self.rows[row]
+        return [cells.get(column, (' ', False)) for column in range(min(cells), max(cells) + 1)]
+
+    def text(self):
+        """The rows as one line of words"""
+        return ' '.join(' '.join(''.join(c for c, _ in self.row_cells(row)).split()) for row in sorted(self.rows))
+
+    def italic_words(self):
+        """The words shown in italics, in order"""
+        words = []
+        for row in sorted(self.rows):
+            word = []
+            for character, italic in self.row_cells(row) + [(' ', False)]:
+                if character != ' ':
+                    word.append((character, italic))
+                    continue
+                if word and all(i for _, i in word):
+                    words.append(''.join(c for c, _ in word))
+                word = []
+        return words
+
+    def centred(self):
+        """Each row starts on a multiple of 4 columns, as near the centre as that allows"""
+        for cells in self.rows.values():
+            first, last = min(cells), max(cells)
+            if first % 4 or abs(first - (32 - (last - first + 1)) / 2) > 2:
+                return False
+        return True
+
+
+def decode_608(words):
+    """The pop-on captions in field 1 CC1 words ({frame: word}, as read_scc
+    gives them) as a decoder shows them [CTA-608], and the frames with bad
+    parity or a code a pop-on caption should not use"""
+    captions = []
+    errors = []
+    displayed, hidden = {}, {}
+    shown = None
+    row, column, italic = 15, 0, False
+    previous = None
+
+    def write(character):
+        nonlocal column
+        hidden.setdefault(row, {})[column] = (character, italic)
+        column = min(column + 1, 31)
+
+    for frame in sorted(words):
+        word = int(words[frame], 16)
+        pair = (word >> 8, word & 0xFF)
+        if any(with_parity(b) != b for b in pair):
+            errors.append(frame)
+            continue
+        b0, b1 = pair[0] & 0x7F, pair[1] & 0x7F
+        if not 0x10 <= b0 <= 0x1F:
+            previous = None
+            for b in (b0, b1):
+                if b >= 0x20:
+                    write(STANDARD_608.get(b, chr(b)))
+                elif b:
+                    errors.append(frame)
+            continue
+        # A control code repeated in the next frame is acted on once
+        if previous == (frame - 1, b0, b1):
+            previous = None
+            continue
+        previous = (frame, b0, b1)
+        if (b0, b1) == (0x14, 0x20):                    # resume caption loading
+            pass
+        elif (b0, b1) == (0x14, 0x2E):                  # erase non-displayed memory
+            hidden = {}
+        elif (b0, b1) in ((0x14, 0x2C), (0x14, 0x2F)):  # erase displayed memory, end of caption
+            if shown is not None:
+                shown.end = frame
+                shown = None
+            if b1 == 0x2C:
+                displayed = {}
+            else:
+                displayed, hidden = hidden, displayed
+                if any(displayed.values()):
+                    shown = Caption608(frame, displayed)
+                    captions.append(shown)
+        elif b0 <= 0x17 and b1 >= 0x40 and (b0, (b1 >> 5) & 1) in PAC_ROWS:
+            row = PAC_ROWS[(b0, (b1 >> 5) & 1)]
+            attribute = b1 & 0x1F
+            column = (attribute & 0x0E) * 2 if attribute >= 0x10 else 0
+            italic = attribute in (0x0E, 0x0F)
+        elif b0 == 0x11 and 0x20 <= b1 <= 0x2F:         # mid-row code: shown as a space
+            italic = b1 in (0x2E, 0x2F)
+            write(' ')
+        elif b0 == 0x11 and 0x30 <= b1 <= 0x3F:         # special character
+            write(SPECIAL_608[b1 - 0x30])
+        elif b0 in EXTENDED_608 and 0x20 <= b1 <= 0x3F:  # extended character, over the one before
+            column = max(column - 1, 0)
+            write(EXTENDED_608[b0][b1 - 0x20])
+        else:
+            errors.append(frame)
+    return captions, errors
+
+
+def frame_at(seconds):
+    """The NTSC frame nearest a time"""
+    return round(seconds * 30000 / 1001)
+
+
+# Subtitles for mkv-subtitles: a Spanish ASS track with an italic style,
+# accents, and a tag that does not matter to captions; an English SRT track
+SPANISH_ASS = r'''[Script Info]
+ScriptType: v4.00+
+PlayResX: 640
+PlayResY: 480
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+Style: Radio,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,-1,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,¿Qué pasa, señor? ¡Año nuevo!
+Dialogue: 0,0:00:03.50,0:00:05.00,Radio,,0,0,0,,{\fad(300,300)}Cinco-tres-cero-cero, afirmativo.
+'''
+
+ENGLISH_SRT = '''1
+00:00:01,500 --> 00:00:03,000
+Tell me who, tell me surely,
+and the name.
+
+2
+00:00:03,500 --> 00:00:05,000
+<i>Live your fantasy.</i>
+'''
+
+# A subtitle file for --cc-file: a caption at the top in two rows, one
+# that wraps, a drawing (no text), and a subtitle over the end of another
+STYLED_ASS = r'''[Script Info]
+ScriptType: v4.00+
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an8}Top of the screen\Nsecond line
+Dialogue: 0,0:00:02.50,0:00:06.00,Default,,0,0,0,,A long line that has to wrap onto a second row here
+Dialogue: 1,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\p1}m 0 0 l 100 0 100 100 0 100{\p0}
+Dialogue: 0,0:00:04.50,0:00:06.00,Default,,0,0,0,,{\i1}Overlapping{\i0} line.
+'''
+
+# For mp4-text: the MP4's timed text track, and a WebVTT file beside it
+TRACK_SRT = '''1
+00:00:01,000 --> 00:00:02,500
+From the MP4 track
+'''
+
+SIDECAR_VTT = '''WEBVTT
+
+00:00:01.000 --> 00:00:02.500
+From the <i>sidecar</i> file
+'''
 
 
 class Runner:
@@ -330,6 +535,107 @@ class Runner:
         check(words == want, '%s: line 21 carries the %d SCC pairs from frame 5 (got %s)'
               % (name, len(want), sorted(words.items())[:4]))
 
+    def write_text(self, name, text):
+        path = self.path(name)
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+        return path
+
+    def check_captions(self, name, words, want):
+        """The line 21 words as a decoder shows them, against want: (start and
+        end in seconds, text, italic words, rows) for each caption"""
+        captions, errors = decode_608(words)
+        check(not errors, '%s: line 21 holds pop-on caption codes only, with good parity (bad on frames %s)'
+              % (name, errors[:6]))
+        got = [(c.start, c.end, c.text(), c.italic_words(), sorted(c.rows)) for c in captions]
+        expected = [(frame_at(start), frame_at(end), text, italics, rows) for start, end, text, italics, rows in want]
+        check(got == expected, '%s: %d captions with their words, italics and rows, shown and cleared on time%s'
+              % (name, len(expected), '' if got == expected else '\n    got:  %s\n    want: %s' % (got, expected)))
+        check(all(c.centred() for c in captions), name + ': every row centred, on a multiple of 4 columns')
+        # SCC readers that time a whole line by its first code (ffmpeg's)
+        # need erase and End Of Caption codes to start a line of their own
+        crowded = sorted(f for f, w in words.items() if w in ('942c', '942f') and words.get(f - 1) not in (None, w))
+        check(not crowded, '%s: each erase and End Of Caption code follows an empty frame (not on frames %s)'
+              % (name, crowded[:6]))
+
+    def mkv_subtitles(self):
+        name = 'mkv-subtitles'
+        print('== ' + name)
+        spa = self.write_text('mkv-subtitles.spa.ass', SPANISH_ASS)
+        eng = self.write_text('mkv-subtitles.eng.srt', ENGLISH_SRT)
+        source = self.path('mkv-subtitles.mkv')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=720x480:rate=30000/1001:duration=6.5', '-i', spa, '-i', eng,
+                    '-map', '0:v', '-map', '1:s', '-map', '2:s', '-c:v', 'mpeg4', '-q:v', '5', '-c:s', 'copy',
+                    '-metadata:s:s:0', 'language=spa', '-metadata:s:s:1', 'language=eng',
+                    '-disposition:s:0', 'default', '-disposition:s:1', '0', source)
+        dry = run([self.encoder, '--dry-run', source])
+        check('Subtitle tracks: 1 spa (ass) [default]; 2 eng (subrip)' in dry
+              and 'Captions: from subtitle track 2 eng (subrip), as pop-on captions' in dry,
+              name + ': --dry-run lists both tracks and picks the English one over the default')
+        output, _, words = self.encode(source, '--vitc', 'on')
+        check('subtitle track 2 eng (subrip) as pop-on captions (2 subtitles, 2 captions)' in output,
+              name + ': the English track is captioned, every subtitle on time')
+        self.check_captions(name, words, [
+            (1.5, 3.0, 'Tell me who, tell me surely, and the name.', [], [14, 15]),
+            (3.5, 5.0, 'Live your fantasy.', ['Live', 'your', 'fantasy.'], [15]),
+        ])
+
+        # Accents, inverted marks (special and extended characters) and an
+        # italic style
+        output, _, words = self.encode(source, '--vitc', 'on', '--cc-subtitles', '1')
+        check('subtitle track 1 spa (ass) [default] as pop-on captions (2 subtitles, 2 captions)' in output,
+              name + ' --cc-subtitles 1: the Spanish track is captioned')
+        self.check_captions(name + ' --cc-subtitles 1', words, [
+            (1.5, 3.0, '¿Qué pasa, señor? ¡Año nuevo!', [], [15]),
+            (3.5, 5.0, 'Cinco-tres-cero-cero, afirmativo.', ['Cinco-tres-cero-cero,', 'afirmativo.'], [14, 15]),
+        ])
+
+        _, _, words = self.encode(source, '--vitc', 'on', '--cc-subtitles', 'off')
+        check(not words, name + ' --cc-subtitles off: no captions')
+        dry = run([self.encoder, '--dry-run', '--cc-subtitles', '3', source])
+        check("Captions: cannot encode: --cc-subtitles 3: the input's subtitle tracks are 1-2" in dry,
+              name + ' --cc-subtitles 3: --dry-run says the file has tracks 1-2')
+        missing = self.path('mkv-subtitles-3.tbc')
+        code, output = run_status([self.encoder, '--cc-subtitles', '3', source, missing])
+        check(code != 0 and "the input's subtitle tracks are 1-2" in output,
+              name + ' --cc-subtitles 3: the encode stops, saying why (exit code %d)' % code)
+        for leftover in (missing, missing + '.db'):
+            if os.path.exists(leftover):
+                os.unlink(leftover)
+
+        # A subtitle file given with --cc-file comes before the tracks
+        styled = self.write_text('styled.ass', STYLED_ASS)
+        output, _, words = self.encode(source, '--vitc', 'on', '--cc-file', styled)
+        check('subtitle file styled.ass as pop-on captions (4 subtitles, 3 captions)' in output,
+              name + ' --cc-file styled.ass: the file is captioned rather than a track')
+        self.check_captions(name + ' --cc-file styled.ass', words, [
+            (1.0, 2.0, 'Top of the screen second line', [], [1, 2]),
+            (2.5, 4.5, 'A long line that has to wrap onto a second row here', [], [14, 15]),
+            (4.5, 6.0, 'A long line that has to wrap onto a second row here Overlapping line.', ['Overlapping'], [13, 14, 15]),
+        ])
+
+    def mp4_text(self):
+        name = 'mp4-text'
+        print('== ' + name)
+        track = self.write_text('mp4-text-track.srt', TRACK_SRT)
+        self.write_text('mp4-text.vtt', SIDECAR_VTT)
+        source = self.path('mp4-text.mp4')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=720x480:rate=30000/1001:duration=3', '-i', track,
+                    '-map', '0:v', '-map', '1:s', '-c:v', 'mpeg4', '-q:v', '5', '-c:s', 'mov_text',
+                    '-metadata:s:s:0', 'language=eng', source)
+        dry = run([self.encoder, '--dry-run', source])
+        check('Subtitle tracks: 1 eng (mov_text)' in dry
+              and 'Captions: from mp4-text.vtt beside the input, as pop-on captions' in dry,
+              name + ': --dry-run lists the timed text track and picks the WebVTT file beside the MP4')
+        output, _, words = self.encode(source, '--vitc', 'on')
+        check('subtitle file mp4-text.vtt beside the input as pop-on captions (1 subtitle, 1 caption)' in output,
+              name + ': the WebVTT file beside the MP4 is captioned')
+        self.check_captions(name, words, [(1.0, 2.5, 'From the sidecar file', ['sidecar'], [15])])
+        output, _, words = self.encode(source, '--vitc', 'on', '--cc-subtitles', '1')
+        check('subtitle track 1 eng (mov_text)' in output and '(1 subtitle, 1 caption)' in output,
+              name + ' --cc-subtitles 1: the timed text track is captioned')
+        self.check_captions(name + ' --cc-subtitles 1', words, [(1.0, 2.5, 'From the MP4 track', [], [15])])
+
 
 def main():
     parser = argparse.ArgumentParser(description='Test tbc-chroma-encoder VBI insertion from video files')
@@ -344,7 +650,7 @@ def main():
     os.makedirs(args.work_dir, exist_ok=True)
 
     runner = Runner(args)
-    for case in (runner.dv_ntsc, runner.mpeg2_a53, runner.mov_pal, runner.hd_scc):
+    for case in (runner.dv_ntsc, runner.mpeg2_a53, runner.mov_pal, runner.hd_scc, runner.mkv_subtitles, runner.mp4_text):
         try:
             case()
         except Exception as error:  # report every case, not just the first to fail
