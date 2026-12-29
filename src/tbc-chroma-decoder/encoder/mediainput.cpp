@@ -722,6 +722,9 @@ void MediaInput::setStartTimecode(const QString &text, double rate, const QStrin
 bool MediaInput::readVbiSources()
 {
     nominalRate = (videoSystem == NTSC) ? 30 : 25;
+    vbiRead = true;
+
+    // printSummary() describes the order below for --dry-run: keep them in step
 
     // --- Timecode ---
     if (options.vitc != QStringLiteral("off")) {
@@ -777,7 +780,7 @@ bool MediaInput::readVbiSources()
             nominalRate = (videoSystem == NTSC) ? 30 : 25;
             dropFrame = false;
             startTimecode = 0;
-            timecodeOrigin = QStringLiteral("none in the source, counting from 00:00:00:00");
+            timecodeOrigin = QStringLiteral("--vitc on (the source has no timecode)");
             vitcOn = true;
         }
     }
@@ -1316,11 +1319,55 @@ void MediaInput::printSummary() const
         }
         qInfo().noquote() << "Caption sources:" << (captionSources.isEmpty() ? QStringLiteral("none found") : captionSources.join(QStringLiteral(", ")));
         if (!firstFrameTimecode.isEmpty()) {
-            qInfo().noquote() << QString("Frame timecode: %1 from %2")
+            qInfo().noquote() << QString("Frame timecode: %1%2 from %3")
                                      .arg(firstFrameTimecode,
+                                          firstTimecodeIndex > 0 ? QString(" (frame %1)").arg(firstTimecodeIndex) : QString(),
                                           firstTimecodeIsGop ? QStringLiteral("MPEG-2 GOP headers") : QStringLiteral("SMPTE 12M side data"));
         }
         qInfo().noquote() << "Timecode tag:" << (timecodeTag.isEmpty() ? QStringLiteral("none") : timecodeTag + " (" + timecodeTagOrigin + ")");
+
+        if (!vbiRead) {
+            // --dry-run: what the encode will use, in readVbiSources()' order,
+            // without reading every frame
+            const bool sameCount = frameExact && std::lround(sourceRate) == ((videoSystem == NTSC) ? 30 : 25);
+            QString vitcPlan;
+            if (options.vitc == QStringLiteral("off")) {
+                vitcPlan = QStringLiteral("off (--vitc off)");
+            } else if (!options.timecodeStart.isEmpty()) {
+                vitcPlan = QStringLiteral("from --timecode-start, starting %1").arg(options.timecodeStart);
+            } else if (sameCount && codecName == QStringLiteral("dvvideo")) {
+                vitcPlan = QStringLiteral("from the DV subcode (read per frame when encoding)");
+            } else if (!firstFrameTimecode.isEmpty()) {
+                vitcPlan = QStringLiteral("from the %1 timecode (%2)")
+                               .arg(firstTimecodeIsGop ? QStringLiteral("MPEG-2 GOP") : QStringLiteral("SMPTE 12M"),
+                                    sameCount ? QStringLiteral("read per frame when encoding") : QStringLiteral("counted on from the start"));
+            } else if (!timecodeTag.isEmpty()) {
+                vitcPlan = QStringLiteral("from the %1, starting %2").arg(timecodeTagOrigin, timecodeTag);
+            } else if (options.vitc == QStringLiteral("on")) {
+                vitcPlan = QStringLiteral("from --vitc on (the source has no timecode), starting 00:00:00:00");
+            } else {
+                vitcPlan = QStringLiteral("none (the source has no timecode; --vitc on counts from 00:00:00:00)");
+            }
+            qInfo().noquote() << "VITC:" << vitcPlan;
+
+            QString captionPlan;
+            if (options.captions == QStringLiteral("off")) {
+                captionPlan = QStringLiteral("off (--cc off)");
+            } else if (!options.captionFile.isEmpty()) {
+                captionPlan = QStringLiteral("from %1 (--cc-file)").arg(QFileInfo(options.captionFile).fileName());
+            } else if (hasA53) {
+                captionPlan = QStringLiteral("from the A/53 user data");
+            } else if (c608Index >= 0) {
+                captionPlan = QStringLiteral("from the CEA-608 track");
+            } else if (QFileInfo::exists(QDir(inputInfo.absolutePath()).filePath(sidecar))) {
+                captionPlan = QStringLiteral("from %1 beside the input").arg(sidecar);
+            } else if (options.captions == QStringLiteral("on")) {
+                captionPlan = QStringLiteral("none found yet: the encode reads all the A/53 user data, else sends null characters");
+            } else {
+                captionPlan = QStringLiteral("none");
+            }
+            qInfo().noquote() << "Captions:" << captionPlan;
+        }
     }
     if (vitcOn) {
         qint32 hours, minutes, seconds, frames;

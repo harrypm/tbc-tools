@@ -144,6 +144,7 @@ private:
     bool firstTimecodeIsGop = false;
     qint32 firstTimecodeIndex = 0;
     bool firstGopReplaced = false;  // the first GOP timecode read is the second frame's (see probe())
+    bool vbiRead = false;           // readVbiSources() has run (not a --dry-run)
 
     // Plan
     VideoSystem videoSystem = PAL;

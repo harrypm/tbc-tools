@@ -518,10 +518,21 @@ static int run(int argc, char *argv[], bool guiMode)
         }
         qInfo() << "Running tbc-process-vbi...";
         QProcess process;
-        process.setProcessChannelMode(QProcess::ForwardedChannels);
+        process.setProcessChannelMode(QProcess::MergedChannels);
         process.start(processVbi, {"-n", outputFileName});
-        if (!process.waitForStarted(-1) || !process.waitForFinished(-1)
-            || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        const bool processed = process.waitForStarted(-1) && process.waitForFinished(-1)
+                               && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+        // Its progress lines (thousands in a long file) would bury the rest:
+        // show its warnings and how it ended, or everything if it failed
+        for (const QString &line : QString::fromUtf8(process.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+            const QString text = line.trimmed();
+            if (!text.contains(QStringLiteral("Processing field"))
+                && (!processed || !text.startsWith(QStringLiteral("Info:")) || text.contains(QStringLiteral(" fields in ")))) {
+                qInfo().noquote() << "tbc-process-vbi:"
+                                  << (text.startsWith(QStringLiteral("Info: ")) ? text.mid(6) : text);
+            }
+        }
+        if (!processed) {
             qCritical() << "tbc-process-vbi failed";
             return -1;
         }

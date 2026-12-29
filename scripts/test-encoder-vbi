@@ -266,9 +266,12 @@ class Runner:
             f.write(data)
 
         dry = run([self.encoder, '--dry-run', source])
-        check('A/53' in dry, name + ': --dry-run reports the embedded captions')
+        check('Captions: from the A/53 user data' in dry and 'VITC: from the MPEG-2 GOP timecode' in dry,
+              name + ': --dry-run says the captions and VITC come from the A/53 user data and GOP timecode')
         output, timecodes, words = self.encode(source)
         check('embedded A/53 captions' in output, name + ': captions taken from the A/53 user data')
+        check('Processing field' not in output and ' fields in ' in output,
+              name + ': tbc-process-vbi reports how it ended, without its progress lines')
         self.check_timecodes(timecodes, 40, '10:00:00;00', 30, True, name)
         want = expected_words(pairs, 0)
         check(words == want, '%s: line 21 carries the %d caption pairs on their frames (got %s, want %s)'
@@ -316,6 +319,9 @@ class Runner:
         pairs = caption_pairs('SIDECAR')
         with open(self.path('hd-scc.scc'), 'w') as f:
             f.write('Scenarist_SCC V1.0\n\n00:00:00;05\t' + ' '.join('%02x%02x' % pair for pair in pairs) + '\n\n')
+        dry = run([self.encoder, '--dry-run', '--vitc', 'on', source])
+        check('VITC: from --vitc on' in dry and 'Captions: from hd-scc.scc beside the input' in dry,
+              name + ': --dry-run says VITC counts from zero and the captions come from the sidecar')
         output, timecodes, words = self.encode(source, '--vitc', 'on')
         check('NTSC' in output and 'fitted inside' in output, name + ': NTSC, letterboxed')
         check('SCC file hd-scc.scc' in output, name + ': captions taken from the .scc beside the video')

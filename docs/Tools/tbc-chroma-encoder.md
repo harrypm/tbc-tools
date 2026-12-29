@@ -44,7 +44,8 @@ tbc-chroma-encoder programme.mxf programme.tbc programme_chroma.tbc
 # with captions from an SCC file and timecode starting at 01:00:00;00
 tbc-chroma-encoder --system ntsc --aspect crop --cc-file programme.scc --timecode-start "01:00:00;00" programme.mp4
 
-# See what a file holds and how it would be converted, without encoding
+# See what a file holds and how it would be converted (picture, frame rate,
+# and where the VITC and captions would come from), without encoding
 tbc-chroma-encoder --dry-run programme.mov
 
 # Raw frames, as earlier versions required
@@ -110,7 +111,7 @@ The waveform follows ANSI/CTA-608-E Table 2: a 7-cycle clock run-in starting 10.
 
 ### Metadata
 
-The encoder writes the TBC's `.tbc.db` with the video parameters and field list. Add `--process-vbi` (on by default in the GUI) to run tbc-process-vbi on the result, so the metadata also holds the VITC and captions decoded back from the signal; `tbc-export-metadata --timecode-csv` and `--closed-captions` then export them.
+The encoder writes the TBC's `.tbc.db` with the video parameters and field list. Add `--process-vbi` (on by default in the GUI) to run tbc-process-vbi on the result, so the metadata also holds the VITC and captions decoded back from the signal; `tbc-export-metadata --timecode-csv` and `--closed-captions` then export them. Only tbc-process-vbi's warnings and its closing line are shown (all of its output if it fails).
 
 
 ## Raw input

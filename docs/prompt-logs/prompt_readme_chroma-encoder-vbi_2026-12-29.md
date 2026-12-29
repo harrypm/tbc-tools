@@ -77,8 +77,19 @@ Two halves:
 
 Results on a local Linux build host (`nix develop`, ffmpeg 7.1.1, `-DLDCHROMA_ENABLE_CUDA=OFF`):
 ctest 6/6 passed (chroma-ntsc-rgb, chroma-ntsc-ycbcr, chroma-pal-rgb, chroma-pal-ycbcr,
-testvbigenerator, chroma-encoder-vbi), 33 end-to-end checks, 0 failures. Window checked in screenshots
+testvbigenerator, chroma-encoder-vbi), 35 end-to-end checks, 0 failures. Window checked in screenshots
 on Xvfb (1920x1080 dark theme, 1366x768 light theme).
+
+Real file: an NTSC DVD-sourced anime episode in MKV (ffprobe and MediaInfo: H.264 High 10, 4:2:0
+10-bit, 704x480, 10:11 pixel aspect, progressive 23.976 Hz, no timecode, text subtitles only). A
+28.65 s cut became 855 frames by 2:3 pulldown, placed by Rec. 601 timing; with `--vitc on`, VITC read
+back from the signal on all 855 frames (00:00:00:00 to 00:00:28:14). Frames decoded back with
+`tbc-chroma-decoder -f ntsc3d` match the source pictures and colours, and output frame 450 shows
+source frame 360 (both 15.015 s).
+
+Follow-ups from that run: `--dry-run` (and so the window's file pane) now says where the VITC and
+captions will come from, and `--process-vbi` shows only tbc-process-vbi's warnings and closing line
+(its progress lines ran to hundreds per file).
 
 Not yet validated: a Windows build, and the window in real use.
 
