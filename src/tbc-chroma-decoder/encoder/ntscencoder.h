@@ -5,6 +5,7 @@
     tbc-chroma-encoder - Composite video encoder
     Copyright (C) 2019-2022 Adam Sampson
     Copyright (C) 2022 Phillip Blucas
+    Copyright (C) 2026 Harry Munday
 
     This file is part of tbc-tools.
 
@@ -42,13 +43,14 @@ enum ChromaMode {
 class NTSCEncoder : public Encoder
 {
 public:
-    NTSCEncoder(QFile &inputFile, QFile &tbcFile, QFile &chromaFile, TbcMetaData &metaData,
+    NTSCEncoder(QIODevice &input, QFile &tbcFile, QFile &chromaFile, TbcMetaData &metaData,
                 int fieldOffset, bool isComponent, ChromaMode chromaMode, bool addSetup);
 
 protected:
-    virtual void getFieldMetadata(qint32 fieldNo, TbcMetaData::Field &fieldData);
-    virtual void encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData,
-                            std::vector<double> &outputC, std::vector<double> &outputVBS);
+    void getFieldMetadata(qint32 fieldNo, TbcMetaData::Field &fieldData) override;
+    double lineZeroH(qint32 fieldNo, qint32 frameLine) const override;
+    void encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData, bool vbiLine,
+                    std::vector<double> &outputC, std::vector<double> &outputVBS) const override;
 
     const qint32 blankingIre = 0x3C00;
     const qint32 setupIreOffset = 0x0A80; // 10.5 * 256
@@ -56,9 +58,8 @@ protected:
     ChromaMode chromaMode;
     bool addSetup;
 
-    std::vector<double> Y;
-    std::vector<double> C1;
-    std::vector<double> C2;
+    // Setup as a fraction of the blanking-to-white range
+    double setupFraction;
 };
 
 #endif

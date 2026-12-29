@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+#
+# test-encoder-vbi - video files with timecode and captions through
+# tbc-chroma-encoder, read back with tbc-process-vbi and tbc-export-metadata
+# Copyright (C) 2026 Harry Munday
+#
+# This file is part of tbc-tools.
+#
+# test-encoder-vbi is free software: you can redistribute it and/or
+# modify it under the terms of the GNU General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+# Each case makes a short video file with ffmpeg, encodes it to a TBC with
+# tbc-chroma-encoder --process-vbi, exports the VITC timecode (CSV) and
+# field 1 captions (SCC) with tbc-export-metadata, and checks them frame by
+# frame against what went into the file:
+#
+#   dv-ntsc        DV subcode timecode, drop frame across a minute boundary
+#   mpeg2-a53      MPEG-2 GOP timecode and A/53 captions in picture user data
+#   mov-pal        a QuickTime timecode track at 25 Hz, across midnight
+#   hd-scc         1280x720p59.94 (letterboxed, one field per frame) with an
+#                  .scc file beside it, and --vitc on with no timecode
+#
+# Exits 77 (skipped) when ffmpeg/ffprobe are not available.
+
+import argparse
+import csv
+import os
+import shutil
+import subprocess
+import sys
+
+SKIP = 77
+failures = []
+
+
+def tool(build_dir, name, subdir):
+    suffix = '.exe' if os.name == 'nt' else ''
+    for path in (os.path.join(build_dir, 'bin', name + suffix),
+                 os.path.join(build_dir, 'src', subdir, name + suffix)):
+        if os.path.exists(path):
+            return path
+    sys.exit('test-encoder-vbi: cannot find ' + name + ' in ' + build_dir)
+
+
+def run(cmd, **kwargs):
+    print('$', ' '.join(cmd), flush=True)
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kwargs)
+    if result.returncode != 0:
+        print(result.stdout)
+        raise RuntimeError('command failed with exit code %d' % result.returncode)
+    return result.stdout
+
+
+def check(condition, what):
+    print(('  ok: ' if condition else '  FAIL: ') + what, flush=True)
+    if not condition:
+        failures.append(what)
+
+
+def with_parity(value):
+    value &= 0x7F
+    return value if bin(value).count('1') % 2 == 1 else value | 0x80
+
+
+def caption_pairs(text):
+    """Field 1 byte pairs (parity included) for a pop-on caption of text:
+    resume caption loading, erase non-displayed memory, the characters, end
+    of caption, each control code sent twice"""
+    rcl, enm, eoc = (0x14, 0x20), (0x14, 0x2E), (0x14, 0x2F)
+    pairs = [rcl, rcl, enm, enm]
+    data = [ord(c) for c in text]
+    if len(data) % 2:
+        data.append(0)
+    pairs += [(data[i], data[i + 1]) for i in range(0, len(data), 2)]
+    pairs += [eoc, eoc]
+    return [(with_parity(a), with_parity(b)) for a, b in pairs]
+
+
+def tc_to_frame(text):
+    """Frame number of HH:MM:SS:FF (30 Hz drop frame if ';', else at the
+    rate implied by the caller)"""
+    h, m, s, f = int(text[0:2]), int(text[3:5]), int(text[6:8]), int(text[9:11])
+    minutes = 60 * h + m
+    frame = (minutes * 60 + s) * 30 + f
+    if text[8] == ';':
+        frame -= 2 * (minutes - minutes // 10)
+    return frame
+
+
+def frame_to_tc(frame, rate, drop_frame):
+    frame %= (24 * 107892) if drop_frame else (24 * 3600 * rate)
+    if drop_frame:
+        tens, remainder = divmod(frame, 17982)
+        frame += 18 * tens
+        if remainder > 2:
+            frame += 2 * ((remainder - 2) // 1798)
+    return '%02d:%02d:%02d%s%02d' % (frame // (rate * 3600), (frame // (rate * 60)) % 60,
+                                     (frame // rate) % 60, ';' if drop_frame else ':', frame % rate)
+
+
+def inject_a53(es, pairs):
+    """Put ATSC A/53 cc_data in each picture of an MPEG-2 video elementary
+    stream (user data after the picture's extensions, before its first slice):
+    picture n gets field 1 pair n (or nulls) and a null field 2 pair"""
+    out = bytearray()
+    copied = 0
+    picture = -1
+    awaiting_slice = False
+    position = 0
+    while True:
+        start = es.find(b'\x00\x00\x01', position)
+        if start < 0 or start + 3 >= len(es):
+            break
+        code = es[start + 3]
+        if code == 0x00:
+            picture += 1
+            awaiting_slice = True
+        elif awaiting_slice and 0x01 <= code <= 0xAF:
+            b1, b2 = pairs[picture] if picture < len(pairs) else (0x80, 0x80)
+            out += es[copied:start]
+            out += b'\x00\x00\x01\xb2GA94\x03' + bytes([0x40 | 2, 0xFF, 0xFC, b1, b2, 0xFD, 0x80, 0x80, 0xFF])
+            copied = start
+            awaiting_slice = False
+        position = start + 3
+    out += es[copied:]
+    return bytes(out)
+
+
+def keep_gop_headers(es, every):
+    """An MPEG-2 video elementary stream with its GOP headers kept only before
+    every <every>th picture, each picture's temporal_reference counting on
+    from its GOP's start"""
+    out = bytearray()
+    copied = 0
+    picture = -1
+    position = 0
+    while True:
+        start = es.find(b'\x00\x00\x01', position)
+        if start < 0 or start + 8 > len(es):
+            break
+        code = es[start + 3]
+        if code == 0xB8:
+            # The GOP header (4 bytes after its start code) before the next picture
+            if (picture + 1) % every:
+                out += es[copied:start]
+                copied = start + 8
+            position = start + 8
+            continue
+        if code == 0x00:
+            picture += 1
+            reference = picture % every
+            out += es[copied:start + 4]
+            out += bytes([reference >> 2, ((reference & 3) << 6) | (es[start + 5] & 0x3F)])
+            copied = start + 6
+        position = start + 3
+    out += es[copied:]
+    return bytes(out)
+
+
+def read_timecodes(csv_file):
+    with open(csv_file, newline='') as f:
+        return [(row['timecode'], row['source']) for row in csv.DictReader(f)]
+
+
+def read_scc(scc_file):
+    """{frame index: word} for every non-null pair in an SCC file whose times
+    count frames from 00:00:00;00"""
+    words = {}
+    with open(scc_file) as f:
+        lines = f.read().split('\n')
+    if not lines or not lines[0].startswith('Scenarist_SCC'):
+        raise RuntimeError(scc_file + ' is not an SCC file')
+    for line in lines[1:]:
+        fields = line.split()
+        if not fields:
+            continue
+        frame = tc_to_frame(fields[0])
+        for i, word in enumerate(fields[1:]):
+            if word.lower() != '8080':
+                words[frame + i] = word.lower()
+    return words
+
+
+def expected_words(pairs, first_frame):
+    return {first_frame + i: '%02x%02x' % pair for i, pair in enumerate(pairs) if pair != (0x80, 0x80)}
+
+
+class Runner:
+    def __init__(self, args):
+        self.work = args.work_dir
+        self.encoder = tool(args.build, 'tbc-chroma-encoder', os.path.join('tbc-chroma-decoder', 'encoder'))
+        self.export = tool(args.build, 'tbc-export-metadata', 'tbc-export-metadata')
+        tool(args.build, 'tbc-process-vbi', 'tbc-process-vbi')
+
+    def path(self, name):
+        return os.path.join(self.work, name)
+
+    def ffmpeg(self, *arguments):
+        run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y'] + list(arguments))
+
+    def encode(self, source, *options):
+        """Encode with --process-vbi; return the encoder's output and the
+        exported timecodes and caption words"""
+        base = os.path.splitext(source)[0]
+        for suffix in ('.tbc', '.tbc.db', '.csv', '.out.scc'):
+            if os.path.exists(base + suffix):
+                os.unlink(base + suffix)
+        output = run([self.encoder, '--process-vbi'] + list(options) + [source, base + '.tbc'])
+        run([self.export, '--timecode-csv', base + '.csv', '--closed-captions', base + '.out.scc', base + '.tbc.db'])
+        return output, read_timecodes(base + '.csv'), read_scc(base + '.out.scc')
+
+    def check_timecodes(self, timecodes, frames, first, rate, drop_frame, name):
+        check(len(timecodes) == frames, '%s: %d frames (got %d)' % (name, frames, len(timecodes)))
+        start = tc_to_frame(first) if drop_frame else self.frame_number(first, rate)
+        want = [frame_to_tc(start + n, rate, drop_frame) for n in range(frames)]
+        got = [tc for tc, _ in timecodes]
+        sources = {source for _, source in timecodes}
+        check(got == want, '%s: VITC reads %s..%s on every frame (got %s..%s%s)'
+              % (name, want[0], want[-1], got[0] if got else '-', got[-1] if got else '-',
+                 '' if got == want else ', first difference at frame %d'
+                 % next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))))
+        check(sources == {'vitc'}, '%s: every timecode was read from VITC (sources: %s)' % (name, sorted(sources)))
+
+    @staticmethod
+    def frame_number(text, rate):
+        h, m, s, f = int(text[0:2]), int(text[3:5]), int(text[6:8]), int(text[9:11])
+        return ((h * 60 + m) * 60 + s) * rate + f
+
+    def dv_ntsc(self):
+        name = 'dv-ntsc'
+        print('== ' + name)
+        source = self.path('dv-ntsc.dv')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=720x480:rate=30000/1001', '-frames:v', '12',
+                    '-pix_fmt', 'yuv411p', '-c:v', 'dvvideo', '-timecode', '00:00:59;24', '-f', 'dv', source)
+        output, timecodes, words = self.encode(source)
+        check('DV subcode' in output, name + ': timecode taken from the DV subcode')
+        self.check_timecodes(timecodes, 12, '00:00:59;24', 30, True, name)
+        check(not words, name + ': no captions')
+
+        # --frames stops early, and --timecode-start replaces the source's
+        output, timecodes, _ = self.encode(source, '--frames', '5', '--timecode-start', '09:59:59;29', '--cc', 'off')
+        self.check_timecodes(timecodes, 5, '09:59:59;29', 30, True, name + ' --frames 5 --timecode-start')
+
+    def mpeg2_a53(self):
+        name = 'mpeg2-a53'
+        print('== ' + name)
+        es = self.path('mpeg2-a53.plain.m2v')
+        source = self.path('mpeg2-a53.m2v')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=720x480:rate=30000/1001', '-frames:v', '40',
+                    '-vf', 'setfield=bff', '-c:v', 'mpeg2video', '-b:v', '6M', '-bf', '0', '-g', '12',
+                    '-flags', '+ilme+ildct', '-timecode', '10:00:00;00', '-f', 'mpeg2video', es)
+        pairs = [(0x80, 0x80)] * 3 + caption_pairs('TBC VBI TEST')
+        with open(es, 'rb') as f:
+            data = inject_a53(f.read(), pairs)
+        with open(source, 'wb') as f:
+            f.write(data)
+
+        dry = run([self.encoder, '--dry-run', source])
+        check('A/53' in dry, name + ': --dry-run reports the embedded captions')
+        output, timecodes, words = self.encode(source)
+        check('embedded A/53 captions' in output, name + ': captions taken from the A/53 user data')
+        self.check_timecodes(timecodes, 40, '10:00:00;00', 30, True, name)
+        want = expected_words(pairs, 0)
+        check(words == want, '%s: line 21 carries the %d caption pairs on their frames (got %s, want %s)'
+              % (name, len(want), sorted(words.items())[:4], sorted(want.items())[:4]))
+
+        # Intra-only MPEG-2 (as IMX/D10): a GOP header on every frame, which
+        # the decoder reports a frame early, the first one included
+        intra = self.path('mpeg2-intra.m2v')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=720x480:rate=30000/1001', '-frames:v', '30',
+                    '-c:v', 'mpeg2video', '-q:v', '4', '-g', '1', '-bf', '0', '-timecode', '01:00:00;00',
+                    '-f', 'mpeg2video', intra)
+        output, timecodes, _ = self.encode(intra)
+        check('MPEG-2 GOP timecode' in output, name + ' intra-only: timecode taken from the GOP headers')
+        self.check_timecodes(timecodes, 30, '01:00:00;00', 30, True, name + ' intra-only')
+
+        # Every frame intra, but a GOP header only every 12 frames: the first
+        # GOP's timecode is the first frame's, as in long-GOP video
+        sparse = self.path('mpeg2-intra-gop12.m2v')
+        with open(intra, 'rb') as f:
+            data = keep_gop_headers(f.read(), 12)
+        with open(sparse, 'wb') as f:
+            f.write(data)
+        output, timecodes, _ = self.encode(sparse)
+        check('MPEG-2 GOP timecode' in output, name + ' intra-only, GOP every 12: timecode taken from the GOP headers')
+        self.check_timecodes(timecodes, 30, '01:00:00;00', 30, True, name + ' intra-only, GOP every 12')
+
+    def mov_pal(self):
+        name = 'mov-pal'
+        print('== ' + name)
+        source = self.path('mov-pal.mov')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=720x576:rate=25', '-frames:v', '10',
+                    '-c:v', 'mjpeg', '-q:v', '3', '-timecode', '23:59:59:20', source)
+        dry = run([self.encoder, '--dry-run', source])
+        check('Output: PAL' in dry and '23:59:59:20' in dry, name + ': --dry-run picks PAL and finds the timecode track')
+        output, timecodes, words = self.encode(source)
+        self.check_timecodes(timecodes, 10, '23:59:59:20', 25, False, name)
+        check(not words, name + ': no captions')
+
+    def hd_scc(self):
+        name = 'hd-scc'
+        print('== ' + name)
+        source = self.path('hd-scc.mkv')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=60000/1001', '-frames:v', '40',
+                    '-c:v', 'mpeg4', '-q:v', '5', source)
+        pairs = caption_pairs('SIDECAR')
+        with open(self.path('hd-scc.scc'), 'w') as f:
+            f.write('Scenarist_SCC V1.0\n\n00:00:00;05\t' + ' '.join('%02x%02x' % pair for pair in pairs) + '\n\n')
+        output, timecodes, words = self.encode(source, '--vitc', 'on')
+        check('NTSC' in output and 'fitted inside' in output, name + ': NTSC, letterboxed')
+        check('SCC file hd-scc.scc' in output, name + ': captions taken from the .scc beside the video')
+        self.check_timecodes(timecodes, 20, '00:00:00:00', 30, False, name)
+        want = expected_words(pairs, 5)
+        check(words == want, '%s: line 21 carries the %d SCC pairs from frame 5 (got %s)'
+              % (name, len(want), sorted(words.items())[:4]))
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Test tbc-chroma-encoder VBI insertion from video files')
+    parser.add_argument('--build', metavar='DIR', default='build', help='build directory (default: build)')
+    parser.add_argument('--work-dir', metavar='DIR', default='test-artifacts/encoder-vbi',
+                        help='directory for the test files')
+    args = parser.parse_args()
+
+    if shutil.which('ffmpeg') is None or shutil.which('ffprobe') is None:
+        print('test-encoder-vbi: ffmpeg/ffprobe not found; skipping')
+        return SKIP
+    os.makedirs(args.work_dir, exist_ok=True)
+
+    runner = Runner(args)
+    for case in (runner.dv_ntsc, runner.mpeg2_a53, runner.mov_pal, runner.hd_scc):
+        try:
+            case()
+        except Exception as error:  # report every case, not just the first to fail
+            check(False, '%s raised %s' % (case.__name__, error))
+
+    if failures:
+        print('\ntest-encoder-vbi: %d check(s) failed' % len(failures))
+        return 1
+    print('\ntest-encoder-vbi: all checks passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

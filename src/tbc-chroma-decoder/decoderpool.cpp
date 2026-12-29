@@ -32,8 +32,17 @@ void applyFullFrameDecodeBounds(TbcMetaData::VideoParameters &videoParameters)
     const qint32 frameHeight = (videoParameters.fieldHeight * 2) - 1;
     constexpr qint32 horizontalMargin = 16;
 
+    // The whole line less a margin at each end, but never narrower than the
+    // active area: tbc-chroma-encoder NTSC TBCs made before its line origin
+    // moved carry active video up to sample 905 of 910, which a fixed
+    // fieldWidth - 16 end left undecoded (issue #31). Normal decodes already
+    // reach activeVideoEnd, so decoding up to it here is no riskier.
     qint32 decodeStart = horizontalMargin;
     qint32 decodeEnd = videoParameters.fieldWidth - horizontalMargin;
+    if (videoParameters.activeVideoStart >= 0 && videoParameters.activeVideoEnd > videoParameters.activeVideoStart) {
+        decodeStart = qMax(0, qMin(decodeStart, videoParameters.activeVideoStart));
+        decodeEnd = qMin(videoParameters.fieldWidth, qMax(decodeEnd, videoParameters.activeVideoEnd));
+    }
     if (decodeEnd <= decodeStart) {
         decodeStart = 0;
         decodeEnd = videoParameters.fieldWidth;

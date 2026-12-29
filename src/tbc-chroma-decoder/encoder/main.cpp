@@ -5,6 +5,7 @@
     tbc-chroma-encoder - Composite video encoder
     Copyright (C) 2019-2022 Adam Sampson
     Copyright (C) 2025 Simon Inns
+    Copyright (C) 2026 Harry Munday
 
     This file is part of tbc-tools.
 
@@ -23,29 +24,51 @@
 
 ************************************************************************/
 
+// Single binary with two modes:
+//  - CLI: encode one file (any video file ffmpeg reads, or raw RGB48/YUV444P16
+//    frames) to a TBC, with VITC and CTA-608 captions in its VBI.
+//  - GUI: a window to queue files (drag and drop) and choose every option,
+//    used when the binary is launched bare or with --gui (or, on Windows, when
+//    files are dropped on it in Explorer). The GUI runs this same binary in
+//    CLI mode for each file, so both always behave the same.
+
 #include <QCoreApplication>
-#include <QDebug>
-#include <QFile>
-#include <QtGlobal>
 #include <QCommandLineParser>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QtGlobal>
 #include <cstdio>
+#include <memory>
 
 #include "tbcmetadata.h"
 #include "tbc/logging.h"
+#include "tbc/uistyle.h"
 
+#include "encoderdialog.h"
+#include "mediainput.h"
 #include "ntscencoder.h"
 #include "palencoder.h"
 
-int main(int argc, char *argv[])
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
+
+static int run(int argc, char *argv[], bool guiMode)
 {
-    // Set 'binary mode' for stdin and stdout on Windows
-    setBinaryMode();
-
-    // Install the local debug message handler
-    setDebug(true);
-    qInstallMessageHandler(debugOutputHandler);
-
-    QCoreApplication a(argc, argv);
+    std::unique_ptr<QCoreApplication> app;
+    if (guiMode) {
+        tbc::ui::prepareStockThemeEnvironment();
+        app.reset(new tbc::ui::ThemedApplication(argc, argv));
+    } else {
+        app.reset(new QCoreApplication(argc, argv));
+    }
 
     // Set application name and version
     QCoreApplication::setApplicationName("tbc-chroma-encoder");
@@ -57,9 +80,16 @@ int main(int argc, char *argv[])
     parser.setApplicationDescription(
                 "tbc-chroma-encoder - Composite video encoder\n"
                 "\n"
+                "Encodes video to a PAL or NTSC composite TBC. The input can be any\n"
+                "video file the bundled ffmpeg reads (timecode and CTA-608 captions it\n"
+                "carries go into the VBI as VITC and line 21/22 data), or raw RGB48 or\n"
+                "YUV444P16 frames of the active area (-p, or - for piped input).\n"
+                "Run with no arguments, or --gui, for the drag-and-drop window.\n"
+                "\n"
                 "(c)2019-2022 Adam Sampson\n"
                 "(c)2022 Phillip Blucas\n"
-                "GPLv3 Open-Source - github: https://github.com/happycube/ld-decode");
+                "(c)2026 Harry Munday\n"
+                "GPLv3 Open-Source - github: https://github.com/harrypm/tbc-tools");
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -68,15 +98,25 @@ int main(int argc, char *argv[])
     // Add the standard debug options --debug and --quiet
     addStandardDebugOptions(parser);
 
+    QCommandLineOption guiOption(QStringList() << "gui",
+                                 QCoreApplication::translate("main", "Open the encoder window (input files given are queued; other options are set in the window)"));
+    parser.addOption(guiOption);
+    QCommandLineOption forceDarkThemeOption(QStringList() << "force-dark-theme",
+                                            QCoreApplication::translate("main", "GUI: pin the dark theme instead of following the system setting"));
+    parser.addOption(forceDarkThemeOption);
+    QCommandLineOption lightThemeOption(QStringList() << "light-theme",
+                                        QCoreApplication::translate("main", "GUI: pin the light theme instead of following the system setting"));
+    parser.addOption(lightThemeOption);
+
     // Option to select video system (-f)
     QCommandLineOption systemOption(QStringList() << "f" << "system",
-                                    QCoreApplication::translate("main", "Video system (PAL, NTSC; default PAL)"),
+                                    QCoreApplication::translate("main", "Video system (auto, PAL, NTSC; default auto: from the frame rate of a video file, PAL for raw input)"),
                                     QCoreApplication::translate("main", "system"));
     parser.addOption(systemOption);
 
     // Option to select the input format (-p)
     QCommandLineOption inputFormatOption(QStringList() << "p" << "input-format",
-                                       QCoreApplication::translate("main", "Input format (rgb, yuv; default rgb); RGB48, YUV444P16 formats are supported"),
+                                       QCoreApplication::translate("main", "Raw input format (rgb, yuv): RGB48 or YUV444P16 frames of the active area. Without it, any video file ffmpeg reads is converted; .rgb/.yuv files and - are raw RGB48/YUV444P16"),
                                        QCoreApplication::translate("main", "input-format"));
     parser.addOption(inputFormatOption);
 
@@ -85,6 +125,63 @@ int main(int argc, char *argv[])
                                          QCoreApplication::translate("main", "Offset of the first output field within the field sequence (0, 2 for NTSC; 0, 2, 4, 6 for PAL; default: 0)"),
                                          QCoreApplication::translate("main", "offset"));
     parser.addOption(fieldOffsetOption);
+
+    QCommandLineOption threadsOption(QStringList() << "t" << "threads",
+                                     QCoreApplication::translate("main", "Number of encoding threads (default: one per logical CPU)"),
+                                     QCoreApplication::translate("main", "number"));
+    parser.addOption(threadsOption);
+
+    QCommandLineOption framesOption(QStringList() << "frames",
+                                    QCoreApplication::translate("main", "Encode at most this many frames (default: all)"),
+                                    QCoreApplication::translate("main", "number"));
+    parser.addOption(framesOption);
+
+    // -- Video file options --
+
+    QCommandLineOption aspectOption(QStringList() << "aspect",
+                                    QCoreApplication::translate("main", "Non-4:3 video: auto (fit, or keep anamorphic 16:9 SD as it is), fit (letterbox/pillarbox), crop (fill), stretch (anamorphic); default auto"),
+                                    QCoreApplication::translate("main", "mode"));
+    parser.addOption(aspectOption);
+
+    QCommandLineOption fieldOrderOption(QStringList() << "field-order",
+                                        QCoreApplication::translate("main", "Field order of the input video (auto, tff, bff, progressive; default auto: as flagged)"),
+                                        QCoreApplication::translate("main", "order"));
+    parser.addOption(fieldOrderOption);
+
+    // -- VBI options --
+
+    QCommandLineOption vitcOption(QStringList() << "vitc",
+                                  QCoreApplication::translate("main", "VITC timecode (auto: when the input has timecode or --timecode-start is given; on; off; default auto)"),
+                                  QCoreApplication::translate("main", "mode"));
+    parser.addOption(vitcOption);
+
+    QCommandLineOption vitcLinesOption(QStringList() << "vitc-lines",
+                                       QCoreApplication::translate("main", "Field lines to carry VITC, comma-separated (default 14,16 for NTSC; 19,21 for PAL)"),
+                                       QCoreApplication::translate("main", "lines"));
+    parser.addOption(vitcLinesOption);
+
+    QCommandLineOption timecodeStartOption(QStringList() << "timecode-start",
+                                           QCoreApplication::translate("main", "Timecode of the first frame, HH:MM:SS:FF (HH:MM:SS;FF for drop frame), counting on from there instead of using the input's timecode"),
+                                           QCoreApplication::translate("main", "timecode"));
+    parser.addOption(timecodeStartOption);
+
+    QCommandLineOption captionsOption(QStringList() << "cc",
+                                      QCoreApplication::translate("main", "CTA-608 captions on line 21 (NTSC) or 22 (PAL) (auto: when the input has them; on; off; default auto)"),
+                                      QCoreApplication::translate("main", "mode"));
+    parser.addOption(captionsOption);
+
+    QCommandLineOption captionFileOption(QStringList() << "cc-file",
+                                         QCoreApplication::translate("main", "Scenarist SCC caption file (default: <input>.scc beside the input, if the input has no captions of its own)"),
+                                         QCoreApplication::translate("main", "file"));
+    parser.addOption(captionFileOption);
+
+    QCommandLineOption processVbiOption(QStringList() << "process-vbi",
+                                        QCoreApplication::translate("main", "Run tbc-process-vbi on the TBC afterwards, so its metadata holds the VITC and captions read back from the signal"));
+    parser.addOption(processVbiOption);
+
+    QCommandLineOption dryRunOption(QStringList() << "dry-run",
+                                    QCoreApplication::translate("main", "Describe the input and how it would be converted, without encoding"));
+    parser.addOption(dryRunOption);
 
     // -- NTSC options --
 
@@ -109,30 +206,131 @@ int main(int argc, char *argv[])
     // -- Positional arguments --
 
     // Positional argument to specify input video file
-    parser.addPositionalArgument("input", QCoreApplication::translate("main", "Specify input RGB/YCbCr file (- for piped input)"));
+    parser.addPositionalArgument("input", QCoreApplication::translate("main", "Specify input video file, or raw RGB/YCbCr file (- for piped input)"));
 
     // Positional argument to specify output video file
-    parser.addPositionalArgument("output", QCoreApplication::translate("main", "Specify output TBC file"));
+    parser.addPositionalArgument("output", QCoreApplication::translate("main", "Specify output TBC file (default for a video file: <input>.tbc)"),
+                                 "[output]");
 
     // Positional argument to specify chroma output video file
     parser.addPositionalArgument("chroma", QCoreApplication::translate("main", "Specify chroma output TBC file (optional)"),
                                  "[chroma]");
 
     // Process the command line options and arguments given by the user
-    parser.process(a);
+    parser.process(*app);
 
     // Standard logging options
     processStandardDebugOptions(parser);
 
+    if (guiMode) {
+        auto *themedApp = static_cast<tbc::ui::ThemedApplication *>(app.get());
+        // Follow the OS light/dark colour scheme by default (dark when
+        // unknown), or pin light/dark via the explicit flags
+        if (parser.isSet(lightThemeOption)) {
+            themedApp->applyStockLightTheme();
+        } else if (parser.isSet(forceDarkThemeOption)) {
+            themedApp->applyStockDarkTheme();
+        } else {
+            themedApp->applyStockThemeFollowingSystem();
+        }
+        tbc::ui::enforceInputWidgetContrast(*themedApp);
+
+        EncoderDialog dialog;
+        dialog.addFiles(parser.positionalArguments());
+        dialog.show();
+        return app->exec();
+    }
+
+    // Get the arguments from the parser
+    QString inputFileName;
+    QString outputFileName;
+    QString chromaFileName;
+    const QStringList positionalArguments = parser.positionalArguments();
+    if (positionalArguments.count() >= 1 && positionalArguments.count() <= 3) {
+        inputFileName = positionalArguments.at(0);
+        if (positionalArguments.count() > 1) {
+            outputFileName = positionalArguments.at(1);
+        }
+        if (positionalArguments.count() > 2) {
+            chromaFileName = positionalArguments.at(2);
+        }
+    } else {
+        // Quit with error
+        qCritical("You must specify the input file (and optionally the output TBC file)");
+        return -1;
+    }
+
+    // Raw frames: asked for, piped, or named as such. Anything else is
+    // a video file for ffmpeg.
+    const QString inputSuffix = QFileInfo(inputFileName).suffix().toLower();
+    bool rawInput = parser.isSet(inputFormatOption) || inputFileName == "-"
+                    || inputSuffix == "rgb" || inputSuffix == "yuv" || inputSuffix == "raw";
+
+    QString systemName = parser.isSet(systemOption) ? parser.value(systemOption) : QString("auto");
     VideoSystem system = PAL;
-    QString systemName;
-    if (parser.isSet(systemOption)) {
-        systemName = parser.value(systemOption);
-        if (!parseVideoSystemName(systemName.toUpper(), system)
-            || (system != NTSC && system != PAL)) {
-            // Quit with error
-            qCritical("Unsupported color system");
+    const bool systemAuto = (systemName.toLower() == "auto");
+    if (!systemAuto && (!parseVideoSystemName(systemName.toUpper(), system) || (system != NTSC && system != PAL))) {
+        // Quit with error
+        qCritical("Unsupported color system");
+        return -1;
+    }
+
+    const auto checkChoice = [&parser](const QCommandLineOption &option, const QStringList &choices) {
+        const QString value = parser.isSet(option) ? parser.value(option).toLower() : choices.first();
+        if (!choices.contains(value)) {
+            qCritical().noquote() << QString("--%1 must be one of: %2").arg(option.names().last(), choices.join(", "));
+            return QString();
+        }
+        return value;
+    };
+    MediaInput::Options mediaOptions;
+    mediaOptions.fileName = inputFileName;
+    mediaOptions.systemAuto = systemAuto;
+    mediaOptions.system = system;
+    mediaOptions.aspect = checkChoice(aspectOption, {"auto", "fit", "crop", "stretch"});
+    mediaOptions.fieldOrder = checkChoice(fieldOrderOption, {"auto", "tff", "bff", "progressive"});
+    mediaOptions.vitc = checkChoice(vitcOption, {"auto", "on", "off"});
+    mediaOptions.captions = checkChoice(captionsOption, {"auto", "on", "off"});
+    mediaOptions.captionFile = parser.value(captionFileOption);
+    mediaOptions.timecodeStart = parser.value(timecodeStartOption);
+    if (mediaOptions.aspect.isEmpty() || mediaOptions.fieldOrder.isEmpty()
+        || mediaOptions.vitc.isEmpty() || mediaOptions.captions.isEmpty()) {
+        return -1;
+    }
+    if (parser.isSet(framesOption)) {
+        mediaOptions.maxFrames = parser.value(framesOption).toLongLong();
+        if (mediaOptions.maxFrames < 1) {
+            qCritical("--frames must be at least 1");
             return -1;
+        }
+    }
+    qint32 threads = 0;
+    if (parser.isSet(threadsOption)) {
+        threads = parser.value(threadsOption).toInt();
+        if (threads < 1) {
+            qCritical("Specified number of threads must be greater than zero");
+            return -1;
+        }
+    }
+
+    // Probe a video file; one ffprobe cannot read is taken as raw frames, as
+    // this tool always used to
+    MediaInput media(mediaOptions);
+    if (!rawInput) {
+        bool toolsMissing = false;
+        if (!media.probe(toolsMissing)) {
+            if (toolsMissing) {
+                qCritical() << "ffmpeg/ffprobe not found: they are bundled with tbc-tools (use -p rgb|yuv for raw input)";
+                return -1;
+            }
+            if (!QFileInfo::exists(inputFileName)) {
+                qCritical() << "Cannot open input file:" << inputFileName;
+                return -1;
+            }
+            qWarning().noquote() << inputFileName << "is not a video file ffprobe can read; encoding it as raw RGB48 frames";
+            rawInput = true;
+        } else {
+            system = media.system();
         }
     }
 
@@ -151,27 +349,22 @@ int main(int argc, char *argv[])
 
     bool addSetup = !parser.isSet(setupOption);
 
-    // Select the input format
-    bool isComponent = false;
-    QString inputFormatName;
-    if (parser.isSet(inputFormatOption)) {
-        inputFormatName = parser.value(inputFormatOption);
-    } else {
-        inputFormatName = "rgb";
-    }
-    if (inputFormatName == "yuv") {
-        isComponent = true;
-    } else if (inputFormatName == "rgb") {
-        isComponent = false;
-    } else {
-        qCritical() << "Unknown input format" << inputFormatName;
-        return -1;
+    // Select the input format: the converted video is always YUV444P16
+    bool isComponent = !rawInput;
+    if (rawInput) {
+        const QString inputFormatName = parser.isSet(inputFormatOption) ? parser.value(inputFormatOption)
+                                        : (inputSuffix == "yuv" ? QString("yuv") : QString("rgb"));
+        if (inputFormatName == "yuv") {
+            isComponent = true;
+        } else if (inputFormatName != "rgb") {
+            qCritical() << "Unknown input format" << inputFormatName;
+            return -1;
+        }
     }
 
     ChromaMode chromaMode = WIDEBAND_YUV;
-    QString chromaName;
     if (parser.isSet(chromaOption)) {
-        chromaName = parser.value(chromaOption);
+        const QString chromaName = parser.value(chromaOption);
         if (chromaName == "wideband-yiq") {
             chromaMode = WIDEBAND_YIQ;
         } else if (chromaName == "narrowband-q") {
@@ -187,76 +380,197 @@ int main(int argc, char *argv[])
 
     const bool scLocked = parser.isSet(scLockedOption);
 
-    // Get the arguments from the parser
-    QString inputFileName;
-    QString outputFileName;
-    QString chromaFileName;
-    QStringList positionalArguments = parser.positionalArguments();
-    if (positionalArguments.count() == 2 || positionalArguments.count() == 3) {
-        inputFileName = positionalArguments.at(0);
-        outputFileName = positionalArguments.at(1);
-        if (positionalArguments.count() > 2) {
-            chromaFileName = positionalArguments.at(2);
+    // VBI lines: VITC where the standards recommend [ITU-R BR.780-2 6.20],
+    // captions on line 21 [CTA-608-E], or 22 for 625-line systems
+    const qint32 captionLine = (system == NTSC) ? 21 : 22;
+    std::vector<qint32> vitcLines = (system == NTSC) ? std::vector<qint32> {14, 16} : std::vector<qint32> {19, 21};
+    if (parser.isSet(vitcLinesOption)) {
+        vitcLines.clear();
+        const qint32 lowest = (system == NTSC) ? 10 : 6;
+        const qint32 highest = (system == NTSC) ? 20 : 22;
+        for (const QString &field : parser.value(vitcLinesOption).split(',', Qt::SkipEmptyParts)) {
+            bool ok = false;
+            const qint32 line = field.trimmed().toInt(&ok);
+            if (!ok || line < lowest || line > highest || line == captionLine) {
+                qCritical().noquote() << QString("VITC lines must be %1-%2 for %3, and not the caption line (%4)")
+                                             .arg(lowest).arg(highest).arg(system == NTSC ? "NTSC" : "PAL").arg(captionLine);
+                return -1;
+            }
+            vitcLines.push_back(line);
         }
-    } else {
-        // Quit with error
-        qCritical("You must specify the input RGB/YCbCr and output TBC files");
-        return -1;
+        if (vitcLines.empty()) {
+            qCritical("No VITC lines given");
+            return -1;
+        }
     }
 
-    if (inputFileName == outputFileName) {
+    // A video file's output defaults to beside it
+    if (outputFileName.isEmpty()) {
+        if (rawInput) {
+            qCritical("You must specify the output TBC file for raw input");
+            return -1;
+        }
+        const QFileInfo inputInfo(inputFileName);
+        outputFileName = QDir(inputInfo.absolutePath()).filePath(inputInfo.completeBaseName() + ".tbc");
+    }
+    if (QFileInfo(inputFileName).absoluteFilePath() == QFileInfo(outputFileName).absoluteFilePath()) {
         // Quit with error
         qCritical("Input and output files cannot be the same");
         return -1;
     }
 
+    const bool dryRun = parser.isSet(dryRunOption);
+
     // Open the input file
     QFile inputFile(inputFileName);
-    if (inputFileName == "-") {
-        if (!inputFile.open(stdin, QFile::ReadOnly)) {
-            qCritical("Cannot open stdin");
-            return -1;
-        }
-    } else {
-        if (!inputFile.open(QFile::ReadOnly)) {
-            qCritical() << "Cannot open input file:" << inputFileName;
-            return -1;
+    if (rawInput && !dryRun) {
+        if (inputFileName == "-") {
+            if (!inputFile.open(stdin, QFile::ReadOnly)) {
+                qCritical("Cannot open stdin");
+                return -1;
+            }
+        } else {
+            if (!inputFile.open(QFile::ReadOnly)) {
+                qCritical() << "Cannot open input file:" << inputFileName;
+                return -1;
+            }
         }
     }
 
     // Open the main output file
     QFile tbcFile(outputFileName);
-    if (!tbcFile.open(QFile::WriteOnly)) {
+    if (!dryRun && !tbcFile.open(QFile::WriteOnly)) {
         qCritical() << "Cannot open output file:" << outputFileName;
         return -1;
     }
 
     // Open the chroma output file, if specified
     QFile chromaFile(chromaFileName);
-    if (chromaFileName != "" && !chromaFile.open(QFile::WriteOnly)) {
+    if (!dryRun && chromaFileName != "" && !chromaFile.open(QFile::WriteOnly)) {
         qCritical() << "Cannot open chroma output file:" << chromaFileName;
         return -1;
     }
 
-    // Encode the data
+    // Set up the encoder
+    QIODevice &input = rawInput ? static_cast<QIODevice &>(inputFile) : media.device();
     TbcMetaData metaData;
+    std::unique_ptr<Encoder> encoder;
     if (system == NTSC) {
-        NTSCEncoder encoder(inputFile, tbcFile, chromaFile, metaData, fieldOffset, isComponent, chromaMode, addSetup);
-        if (!encoder.encode()) {
-            return -1;
-        }
+        encoder.reset(new NTSCEncoder(input, tbcFile, chromaFile, metaData, fieldOffset, isComponent, chromaMode, addSetup));
     } else {
-        PALEncoder encoder(inputFile, tbcFile, chromaFile, metaData, fieldOffset, isComponent, scLocked);
-        if (!encoder.encode()) {
-            return -1;
+        encoder.reset(new PALEncoder(input, tbcFile, chromaFile, metaData, fieldOffset, isComponent, scLocked));
+    }
+    if (rawInput) {
+        media.planRaw(system);
+    } else {
+        media.plan(*encoder);
+        encoder->setRaster(media.rasterTop(), media.rasterHeight());
+        encoder->setWidescreen(media.isWidescreen());
+    }
+
+    if (dryRun) {
+        if (rawInput) {
+            qInfo().noquote() << "Source: raw" << (isComponent ? "YUV444P16" : "RGB48") << "frames,"
+                              << (system == NTSC ? "NTSC 758x486" : "PAL 928x576");
         }
+        media.printSummary();
+        return 0;
+    }
+
+    // Timecode and captions for the VBI
+    if (!media.readVbiSources()) {
+        return -1;
+    }
+    encoder->setVbi(media.vitcEnabled() ? vitcLines : std::vector<qint32> {},
+                    media.captionsEnabled() ? captionLine : -1,
+                    [&media](qint32 frameNo, FrameVbi &vbi) { media.frameVbi(frameNo, vbi); });
+    encoder->setThreads(threads);
+    encoder->setExpectedFrames(media.expectedFrames());
+    encoder->setFrameLimit(mediaOptions.maxFrames);
+    media.printSummary();
+
+    // Encode the data
+    if (!rawInput && !media.start()) {
+        return -1;
+    }
+    const bool encoded = encoder->encode();
+    if (!rawInput && !media.finish(encoder->framesEncoded())) {
+        return -1;
+    }
+    if (!encoded) {
+        return -1;
     }
 
     // Write the metadata
+    tbcFile.close();
+    chromaFile.close();
     if (!metaData.write(outputFileName + ".db")) {
         return -1;
+    }
+    qInfo().noquote() << "Wrote" << encoder->framesEncoded() << "frames to" << QDir::toNativeSeparators(outputFileName);
+
+    // Read the VBI back into the metadata
+    if (parser.isSet(processVbiOption)) {
+        const QString processVbi = MediaInput::findTool("tbc-process-vbi");
+        if (processVbi.isEmpty()) {
+            qCritical() << "tbc-process-vbi not found";
+            return -1;
+        }
+        qInfo() << "Running tbc-process-vbi...";
+        QProcess process;
+        process.setProcessChannelMode(QProcess::ForwardedChannels);
+        process.start(processVbi, {"-n", outputFileName});
+        if (!process.waitForStarted(-1) || !process.waitForFinished(-1)
+            || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+            qCritical() << "tbc-process-vbi failed";
+            return -1;
+        }
     }
 
     // Quit with success
     return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    // Set 'binary mode' for stdin and stdout on Windows
+    setBinaryMode();
+
+    // Install the local debug message handler
+    setDebug(true);
+    qInstallMessageHandler(debugOutputHandler);
+
+    // GUI when launched bare or with --gui
+    bool guiMode = (argc <= 1);
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) == QLatin1String("--gui")) {
+            guiMode = true;
+            break;
+        }
+    }
+
+#if defined(Q_OS_WIN)
+    // Started from Explorer (by double-clicking, or by dropping files on the
+    // program), the console window belongs to this process alone. Files
+    // dropped on it, and nothing else, open the GUI with them queued, and the
+    // console window is closed.
+    DWORD consoleProcesses[2];
+    const bool ownConsole = GetConsoleProcessList(consoleProcesses, 2) == 1;
+    if (ownConsole && !guiMode) {
+        int wideCount = 0;
+        LPWSTR *wideArguments = CommandLineToArgvW(GetCommandLineW(), &wideCount);
+        bool onlyFiles = wideArguments != nullptr && wideCount > 1;
+        for (int i = 1; onlyFiles && i < wideCount; ++i) {
+            const QString argument = QString::fromWCharArray(wideArguments[i]);
+            onlyFiles = !argument.startsWith('-') && QFileInfo(argument).isFile();
+        }
+        LocalFree(wideArguments);
+        guiMode = onlyFiles;
+    }
+    if (guiMode && ownConsole) {
+        FreeConsole();
+    }
+#endif
+
+    return run(argc, argv, guiMode);
 }

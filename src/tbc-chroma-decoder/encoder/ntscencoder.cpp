@@ -5,6 +5,7 @@
     tbc-chroma-encoder - Composite video encoder
     Copyright (C) 2019-2022 Adam Sampson
     Copyright (C) 2022 Phillip Blucas
+    Copyright (C) 2026 Harry Munday
 
     This file is part of tbc-tools.
 
@@ -40,9 +41,23 @@
 #include <array>
 #include <cmath>
 
-NTSCEncoder::NTSCEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile, TbcMetaData &_metaData,
+// 0H, in samples from the start of each line.
+//
+// Each line in the output TBC starts at sample 784 of 910 in [SMPTE p4]'s
+// numbering, and 0H occurs 33/90 of the way from sample 784 to 785. Like
+// ld-decode's output, each line then starts with the leading edge of the
+// horizontal sync pulse, and the whole active line fits before its end.
+//
+// (Lines used to start 16 samples earlier, at the first blanking sample,
+// 768. Active video then ran to sample 905 of 910, past the 16-sample
+// margin that full-frame decoding leaves at the end of the line: issue #31.
+// 16 samples is exactly four subcarrier cycles, so every sample keeps its
+// subcarrier phase.)
+static constexpr double ZERO_H_SAMPLES = 33.0 / 90.0;
+
+NTSCEncoder::NTSCEncoder(QIODevice &_input, QFile &_tbcFile, QFile &_chromaFile, TbcMetaData &_metaData,
                          int _fieldOffset, bool _isComponent, ChromaMode _chromaMode, bool _addSetup)
-    : Encoder(_inputFile, _tbcFile, _chromaFile, _metaData, _fieldOffset, _isComponent),
+    : Encoder(_input, _tbcFile, _chromaFile, _metaData, _fieldOffset, _isComponent),
       chromaMode(_chromaMode), addSetup(_addSetup)
 {
     // NTSC subcarrier frequency [Poynton p511]
@@ -57,20 +72,10 @@ NTSCEncoder::NTSCEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile,
     //
     // Each 63.555 usec line is 910 samples long. The values
     // in this struct represent the sample numbers *on the first line*.
-    //
-    // Each line in the output TBC consists of a series of blanking samples
-    // followed by a series of active samples [SMPTE p4] -- different from
-    // ld-decode, which starts each line with the leading edge of the
-    // horizontal sync pulse (0H).
-    //
-    // The first sample in the TBC frame is the first blanking sample of
-    // field 1 line 1, sample 768 of 910. 0H occurs 33/90 between samples
-    // 784 and 785. [SMPTE p4]
-    const double zeroH = 784 + 33.0 / 90.0 - 768;
 
     // Burst gate opens 19 cycles after 0H, and closes 9 cycles later.
     // [Poynton p512]
-    const double burstStartPos = zeroH + (19 * 4);
+    const double burstStartPos = ZERO_H_SAMPLES + (19 * 4);
     const double burstEndPos = burstStartPos + (9 * 4);
     videoParameters.colourBurstStart = static_cast<qint32>(lrint(burstStartPos));
     videoParameters.colourBurstEnd = static_cast<qint32>(lrint(burstEndPos));
@@ -78,8 +83,9 @@ NTSCEncoder::NTSCEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile,
     // sample values are [46, 83, 74, 37] * 0x100. [Poynton p517]
 
     // Center the 757+ analog active samples in the 768-sample digital active
-    // area. [Poynton p517-518]
-    videoParameters.activeVideoStart = (910 - 768) + ((768 - 758) / 2);
+    // area [Poynton p517-518], which starts 142 samples after the start of
+    // blanking -- 126 samples into each line here.
+    videoParameters.activeVideoStart = (910 - 768) - 16 + ((768 - 758) / 2);
     videoParameters.activeVideoEnd = videoParameters.activeVideoStart + 758;
 
     videoParameters.numberOfSequentialFields = 0;
@@ -89,10 +95,14 @@ NTSCEncoder::NTSCEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile,
     // White level, black level, and blanking level, extended to 16 bits
     // [SMPTE p2, Poynton p517]
     videoParameters.white16bIre = 0xC800;
+    videoParameters.blanking16bIre = blankingIre;
     videoParameters.black16bIre = blankingIre + (addSetup ? setupIreOffset : 0);
     videoParameters.fieldWidth = 910;
     videoParameters.fieldHeight = 263;
     videoParameters.isMapped = false;
+
+    setupFraction = static_cast<double>(videoParameters.black16bIre - videoParameters.blanking16bIre)
+                    / (videoParameters.white16bIre - videoParameters.blanking16bIre);
 
     // Compute the location of the input image within the NTSC frame, based on
     // the parameters above.
@@ -103,11 +113,6 @@ NTSCEncoder::NTSCEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile,
 
     // Resize the RGB48/YUV444P16 input buffer.
     inputFrame.resize(activeWidth * activeHeight * 3 * 2);
-
-    // Resize the output buffers.
-    Y.resize(videoParameters.fieldWidth);
-    C1.resize(videoParameters.fieldWidth);
-    C2.resize(videoParameters.fieldWidth);
 }
 
 void NTSCEncoder::getFieldMetadata(qint32 fieldNo, TbcMetaData::Field &fieldData)
@@ -118,6 +123,11 @@ void NTSCEncoder::getFieldMetadata(qint32 fieldNo, TbcMetaData::Field &fieldData
     fieldData.medianBurstIRE = 20;
     fieldData.fieldPhaseID = ((fieldNo + fieldOffset) % 4) + 1;
     fieldData.audioSamples = 0;
+}
+
+double NTSCEncoder::lineZeroH(qint32, qint32) const
+{
+    return ZERO_H_SAMPLES / videoParameters.sampleRate;
 }
 
 // Generate a gate waveform for a sync pulse in one half of a line
@@ -166,16 +176,13 @@ static constexpr auto qFilter = makeFIRFilter(qFilterCoeffs);
 static const double SIN_33 = sin(33.0 * M_PI / 180.0);
 static const double COS_33 = cos(33.0 * M_PI / 180.0);
 
-void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData,
-                             std::vector<double> &outputC, std::vector<double> &outputVBS)
+void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData, bool vbiLine,
+                             std::vector<double> &outputC, std::vector<double> &outputVBS) const
 {
     if (frameLine == 525) {
         // Dummy last line, filled with blanking
         std::fill(outputC.begin(), outputC.end(), 0.0);
-        const double blanking = (static_cast<double>(blankingIre) - videoParameters.black16bIre)
-                                / (videoParameters.white16bIre - videoParameters.black16bIre);
-        std::fill(outputVBS.begin(), outputVBS.end(), blanking);
-
+        std::fill(outputVBS.begin(), outputVBS.end(), 0.0);
         return;
     }
 
@@ -185,7 +192,7 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
     const qint32 prevLines = ((fieldID / 2) * 525) + ((fieldID % 2) * 263) + (frameLine / 2);
 
     // Compute the time at which 0H occurs within the line (see above).
-    const double zeroH = (784 + 33.0 / 90.0 - 768) / videoParameters.sampleRate;
+    const double zeroH = lineZeroH(fieldNo, frameLine);
 
     // How many cycles of the subcarrier have gone by at 0H?
     // There are 227.5 cycles per line (910/4). [Poynton p511]
@@ -196,9 +203,9 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
     // The colorburst is inverted from subcarrier [SMPTE p4] [Poynton p512]
     const double burstOffset = 180.0 * M_PI / 180.0;
 
-    // Burst peak-to-peak amplitude is 2/5 of black-white range
-    // [Poynton p516 eq 42.6]
-    double burstAmplitude = 2.0 / 5.0;
+    // Burst is 40 IRE peak-to-peak [Poynton p512], and everything here is in
+    // units of the 100 IRE blanking-to-white range
+    double burstAmplitude = 0.4;
 
     // Compute colorburst gating times, relative to 0H [Poynton p512]
     const double halfBurstRiseTime = 300.0e-9 / 2.0;
@@ -223,8 +230,8 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
     }
 
     // Compute sync pulse times and pattern, relative to 0H [Poynton p520]
-    // Sync level is -285.7mV, or 0x1000 [SMPTE p2]
-    const double syncLevel = -285.7 / 714.3;
+    // Sync level is -40 IRE, or 0x1000 [SMPTE p2]
+    const double syncLevel = -0.4;
     const double leftSyncStartTime = 0.0;
     const double rightSyncStartTime = (63 + 5.0/9.0) / 2.0 * 1e-6;
     SyncPulseType leftSyncType = NORMAL;
@@ -251,11 +258,17 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
         burstAmplitude = 0.0;
     }
 
-    // Clear output buffers. Values in these are scaled so that 0.0 is black and
-    // 1.0 is white.
-    std::fill(Y.begin(), Y.end(), 0.0);
-    std::fill(C1.begin(), C1.end(), 0.0);
-    std::fill(C2.begin(), C2.end(), 0.0);
+    // The picture (lines 283 and 21-263 [Poynton p506]) sits on the setup
+    // pedestal; the vertical interval, and any line in it carrying data, is
+    // at blanking
+    const double pedestal = (!vbiLine && frameLine >= 39 && frameLine <= 524) ? setupFraction : 0.0;
+    const double pictureScale = 1.0 - setupFraction;
+
+    // Picture buffers, scaled so that 0.0 is black and 1.0 is white
+    const qint32 fieldWidth = videoParameters.fieldWidth;
+    std::vector<double> Y(fieldWidth, 0.0);
+    std::vector<double> C1(fieldWidth, 0.0);
+    std::vector<double> C2(fieldWidth, 0.0);
 
     if (inputData != nullptr) {
         if (isComponent) {
@@ -304,7 +317,7 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
         }
     }
 
-    for (qint32 x = 0; x < videoParameters.fieldWidth; x++) {
+    for (qint32 x = 0; x < fieldWidth; x++) {
         // For this sample, compute time relative to 0H, and subcarrier phase
         const double t = (x / videoParameters.sampleRate) - zeroH;
         const double a = 2.0 * M_PI * ((videoParameters.fSC * t) + prevCycles);
@@ -312,7 +325,8 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
         // Generate colorburst
         const double burst = sin(a + burstOffset) * burstAmplitude / 2.0;
 
-        // Encode the chroma signal
+        // Encode the chroma signal, scaled down with the picture when it
+        // sits on the setup pedestal
         double chroma;
         if (chromaMode == WIDEBAND_YUV) {
             // Y'UV [Poynton p338]
@@ -321,6 +335,7 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
             // Y'IQ [Poynton p368]
             chroma = C2[x] * sin(a + 33.0 * M_PI / 180.0) + C1[x] * cos(a + 33.0 * M_PI / 180.0);
         }
+        chroma *= pictureScale;
 
         // Generate C output
         const double burstGate = raisedCosineGate(t, burstStartTime, burstEndTime, halfBurstRiseTime);
@@ -332,7 +347,7 @@ void NTSCEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *in
         const double lumaGate = raisedCosineGate(t, activeStartTime, activeEndTime, halfLumaRiseTime);
         const double leftSyncGate = syncPulseGate(t, leftSyncStartTime, leftSyncType);
         const double rightSyncGate = syncPulseGate(t, rightSyncStartTime, rightSyncType);
-        outputVBS[x] = qBound(-lumaGate, Y[x], lumaGate)
+        outputVBS[x] = qBound(-lumaGate, pedestal + (Y[x] * pictureScale), lumaGate)
                        + (syncLevel * (leftSyncGate + rightSyncGate));
     }
 }

@@ -4,6 +4,7 @@
 
     tbc-chroma-encoder - Composite video encoder
     Copyright (C) 2019-2022 Adam Sampson
+    Copyright (C) 2026 Harry Munday
 
     This file is part of tbc-tools.
 
@@ -35,19 +36,19 @@
 class PALEncoder : public Encoder
 {
 public:
-    PALEncoder(QFile &inputFile, QFile &tbcFile, QFile &chromaFile, TbcMetaData &metaData,
+    PALEncoder(QIODevice &input, QFile &tbcFile, QFile &chromaFile, TbcMetaData &metaData,
                int fieldOffset, bool isComponent, bool scLocked);
 
 private:
-    virtual void getFieldMetadata(qint32 fieldNo, TbcMetaData::Field &fieldData);
-    virtual void encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData,
-                            std::vector<double> &outputC, std::vector<double> &outputVBS);
+    void getFieldMetadata(qint32 fieldNo, TbcMetaData::Field &fieldData) override;
+    double lineZeroH(qint32 fieldNo, qint32 frameLine) const override;
+    void encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData, bool vbiLine,
+                    std::vector<double> &outputC, std::vector<double> &outputVBS) const override;
+
+    // Complete lines since the start of the 8-field sequence
+    qint32 previousLines(qint32 fieldNo, qint32 frameLine) const;
 
     bool scLocked;
-
-    std::vector<double> Y;
-    std::vector<double> U;
-    std::vector<double> V;
 };
 
 #endif

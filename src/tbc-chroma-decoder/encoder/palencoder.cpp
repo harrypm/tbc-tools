@@ -4,6 +4,7 @@
 
     tbc-chroma-encoder - Composite video encoder
     Copyright (C) 2019-2022 Adam Sampson
+    Copyright (C) 2026 Harry Munday
 
     This file is part of tbc-tools.
 
@@ -39,9 +40,9 @@
 #include <array>
 #include <cmath>
 
-PALEncoder::PALEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile, TbcMetaData &_metaData,
+PALEncoder::PALEncoder(QIODevice &_input, QFile &_tbcFile, QFile &_chromaFile, TbcMetaData &_metaData,
                        int _fieldOffset, bool _isComponent, bool _scLocked)
-    : Encoder(_inputFile, _tbcFile, _chromaFile, _metaData, _fieldOffset, _isComponent), scLocked(_scLocked)
+    : Encoder(_input, _tbcFile, _chromaFile, _metaData, _fieldOffset, _isComponent), scLocked(_scLocked)
 {
     // PAL subcarrier frequency [Poynton p529] [EBU p5]
     videoParameters.fSC = 4433618.75;
@@ -99,9 +100,11 @@ PALEncoder::PALEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile, T
     videoParameters.numberOfSequentialFields = 0;
     videoParameters.system = PAL;
     videoParameters.isSubcarrierLocked = scLocked;
-    // White level and blanking level, extended to 16 bits [EBU p6]
+    // White level and blanking level, extended to 16 bits [EBU p6]. PAL has
+    // no setup, so black is at blanking.
     videoParameters.white16bIre = 0xD300;
     videoParameters.black16bIre = 0x4000;
+    videoParameters.blanking16bIre = 0x4000;
     videoParameters.fieldWidth = 1135;
     videoParameters.fieldHeight = 313;
     videoParameters.isMapped = false;
@@ -118,11 +121,22 @@ PALEncoder::PALEncoder(QFile &_inputFile, QFile &_tbcFile, QFile &_chromaFile, T
 
     // Resize the RGB48/YUV444P16 input buffer.
     inputFrame.resize(activeWidth * activeHeight * 3 * 2);
+}
 
-    // Resize the output buffers.
-    Y.resize(videoParameters.fieldWidth);
-    U.resize(videoParameters.fieldWidth);
-    V.resize(videoParameters.fieldWidth);
+qint32 PALEncoder::previousLines(qint32 fieldNo, qint32 frameLine) const
+{
+    const qint32 fieldID = (fieldNo + fieldOffset) % 8;
+    return ((fieldID / 2) * 625) + ((fieldID % 2) * 313) + (frameLine / 2);
+}
+
+double PALEncoder::lineZeroH(qint32 fieldNo, qint32 frameLine) const
+{
+    // Subcarrier-locked lines are 1135 + (4 / 625) samples long, so 0H moves
+    // right on each line (see above); line-locked lines start at 0H
+    if (videoParameters.isSubcarrierLocked) {
+        return ((957.5 - 948) + ((previousLines(fieldNo, frameLine) % 625) * (4.0 / 625))) / videoParameters.sampleRate;
+    }
+    return 0.0;
 }
 
 void PALEncoder::getFieldMetadata(qint32 fieldNo, TbcMetaData::Field &fieldData)
@@ -170,8 +184,8 @@ static constexpr std::array<double, 13> uvFilterCoeffs {
 };
 static constexpr auto uvFilter = makeFIRFilter(uvFilterCoeffs);
 
-void PALEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData,
-                            std::vector<double> &outputC, std::vector<double> &outputVBS)
+void PALEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inputData, bool,
+                            std::vector<double> &outputC, std::vector<double> &outputVBS) const
 {
     if (frameLine == 625) {
         // Dummy last line, filled with black
@@ -181,16 +195,10 @@ void PALEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inp
     }
 
     // How many complete lines have gone by since the start of the 4-frame sequence?
-    const qint32 fieldID = (fieldNo + fieldOffset) % 8;
-    const qint32 prevLines = ((fieldID / 2) * 625) + ((fieldID % 2) * 313) + (frameLine / 2);
+    const qint32 prevLines = previousLines(fieldNo, frameLine);
 
     // Compute the time at which 0H occurs within the line (see above)
-    double zeroH;
-    if (videoParameters.isSubcarrierLocked) {
-        zeroH = ((957.5 - 948) + ((prevLines % 625) * (4.0 / 625))) / videoParameters.sampleRate;
-    } else {
-        zeroH = 0.0;
-    }
+    const double zeroH = lineZeroH(fieldNo, frameLine);
 
     // How many cycles of the subcarrier have gone by at 0H? [Poynton p529]
     const double prevCycles = prevLines * 283.7516;
@@ -257,11 +265,11 @@ void PALEncoder::encodeLine(qint32 fieldNo, qint32 frameLine, const quint16 *inp
         burstAmplitude = 0.0;
     }
 
-    // Clear Y'UV buffers. Values in these are scaled so that 0.0 is black and
+    // Y'UV buffers. Values in these are scaled so that 0.0 is black and
     // 1.0 is white.
-    std::fill(Y.begin(), Y.end(), 0.0);
-    std::fill(U.begin(), U.end(), 0.0);
-    std::fill(V.begin(), V.end(), 0.0);
+    std::vector<double> Y(videoParameters.fieldWidth, 0.0);
+    std::vector<double> U(videoParameters.fieldWidth, 0.0);
+    std::vector<double> V(videoParameters.fieldWidth, 0.0);
 
     if (inputData != nullptr) {
         if (isComponent) {

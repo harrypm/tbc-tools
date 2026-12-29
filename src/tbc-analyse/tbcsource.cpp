@@ -103,8 +103,14 @@ void applyFullFrameDecodeBounds(TbcMetaData::VideoParameters &videoParameters)
     const qint32 frameHeight = (videoParameters.fieldHeight * 2) - 1;
     constexpr qint32 horizontalMargin = 16;
 
+    // Never narrower than the active area (see the tbc-chroma-decoder copy of
+    // this function, issue #31)
     qint32 decodeStart = horizontalMargin;
     qint32 decodeEnd = videoParameters.fieldWidth - horizontalMargin;
+    if (videoParameters.activeVideoStart >= 0 && videoParameters.activeVideoEnd > videoParameters.activeVideoStart) {
+        decodeStart = qMax(0, qMin(decodeStart, videoParameters.activeVideoStart));
+        decodeEnd = qMin(videoParameters.fieldWidth, qMax(decodeEnd, videoParameters.activeVideoEnd));
+    }
     if (decodeEnd <= decodeStart) {
         decodeStart = 0;
         decodeEnd = videoParameters.fieldWidth;
