@@ -469,6 +469,9 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
 
     // Under it: where the timeline is in the source when zoomed in, and the zoom
     auto *zoomRow = new QHBoxLayout();
+    // (clear of the window's edge at the right, as the rows under it are)
+    zoomRow->setContentsMargins(0, 0, 10, 0);
+    zoomRow->setSpacing(6);
     timelineScroll = new QScrollBar(Qt::Horizontal, this);
     timelineScroll->setObjectName(QStringLiteral("timelineScrollBar"));
     timelineScroll->setToolTip(tr("The part of the source the timeline shows"));
@@ -483,6 +486,7 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
         button->setObjectName(name);
         button->setToolTip(tip);
         button->setAutoRepeat(true);
+        button->setMinimumWidth(button->fontMetrics().horizontalAdvance(text) + 16);  // room around its text
         zoomRow->addWidget(button);
         return button;
     };
@@ -505,7 +509,7 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     // for at the left, its buttons, its settings, and what it has to say at
     // the right.
     auto *controls = new QGridLayout();
-    controls->setContentsMargins(6, 2, 6, 6);
+    controls->setContentsMargins(6, 2, 10, 6);
     controls->setHorizontalSpacing(6);
     controls->setVerticalSpacing(4);
     enum Column { TitleColumn, FirstButtonColumn, MoveColumn = FirstButtonColumn + 3, SettingsColumn, StatusColumn };
