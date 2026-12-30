@@ -62,6 +62,13 @@ void testOutputPathFormatting()
         QStringLiteral("captures/input.unknown"),
         MetadataConversionDirection::Unknown);
     assert(unknownDirectionOutput.isEmpty());
+
+    // A file at a drive or file-system root ("U:/", "/") must not get a
+    // doubled separator ("U:\\input.json")
+    const QString rootOutput = MetadataConverterUtil::defaultMetadataOutputPath(
+        QDir::rootPath() + QStringLiteral("input.db"),
+        MetadataConversionDirection::SqliteToJson);
+    assert(rootOutput == QDir::toNativeSeparators(QDir::rootPath() + QStringLiteral("input.json")));
 }
 
 void testPathNormalization()

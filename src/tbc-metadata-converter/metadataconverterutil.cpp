@@ -36,7 +36,9 @@ QString outputPathWithSuffix(const QFileInfo &info, const QString &fallbackInput
     if (path.isEmpty() || path == QLatin1String(".")) {
         return baseName + suffix;
     }
-    return path + QLatin1Char('/') + baseName + suffix;
+    // QDir::filePath: at a drive or file-system root path() already ends in
+    // '/' ("U:/", "/"), and adding another gave "U://name.json"
+    return QDir(path).filePath(baseName + suffix);
 }
 } // namespace
 
