@@ -80,7 +80,7 @@ With **Read the VBI back with tbc-process-vbi** ticked (the default), the metada
 
 - Open the TBC in **tbc-analyse**. The VITC readout shows the timecode, and **Closed Captions...** the decoded captions.
 - tbc-analyse's export (tbc-video-export) carries the captions and the timecode into the video file it makes.
-- To export the captions as an SCC file: `tbc-export-metadata --closed-captions holiday-1994.scc holiday-1994.tbc.json`. See [Working with subtitles](Working-with-subtitles.md).
+- To export the captions as an SCC file: `tbc-export-metadata --closed-captions holiday-1994_captions.scc holiday-1994.tbc.json`. See [Working with subtitles](Working-with-subtitles.md). Do not name it `holiday-1994.scc` beside the video: an `.scc` with the video's name is a caption source (step 4), and would be used instead of the subtitles the next time the video is encoded.
 - To export the timecode of every frame as CSV: `tbc-export-metadata --timecode-csv holiday-1994.csv holiday-1994.tbc.json`.
 
 
