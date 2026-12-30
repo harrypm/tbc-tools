@@ -167,21 +167,19 @@ inline bool systemPrefersDarkTheme()
 //
 // On Linux it also has file dialogs come from the desktop itself. Left alone,
 // Qt shows the GTK file chooser of the GTK it was built with (the bundled
-// one), which is not the desktop's: on Linux Mint it lacks Mint's own picker,
-// its theme and its bookmarks. The "xdgdesktopportal" platform theme asks the
-// desktop's portal service for the dialog instead, and is otherwise the theme
-// Qt would have picked (where there is no portal, so is the dialog). A
-// desktop default that Qt 6 has no theme for ("gtk2", set by Mint for Qt 5)
-// counts as no choice; any other QT_QPA_PLATFORMTHEME the user set is kept.
+// one), or its own dialog when the desktop names a theme Qt 6 has no plugin
+// for ("qt5ct" and "gtk2", which Linux Mint sets for Qt 5): neither is the
+// desktop's picker, with its theme and bookmarks. The "xdgdesktopportal"
+// platform theme asks the desktop's portal service for the dialog instead;
+// where there is no portal, Qt's own dialog shows as before. It is set
+// whatever QT_QPA_PLATFORMTHEME holds: the tools keep their own palette and
+// style, so a platform theme has nothing else to give them.
 inline void prepareStockThemeEnvironment()
 {
     QGuiApplication::setDesktopSettingsAware(false);
     normalizeUnsupportedStyleOverrideToFusion();
 #if defined(Q_OS_LINUX)
-    const QByteArray platformTheme = qgetenv("QT_QPA_PLATFORMTHEME").trimmed().toLower();
-    if (platformTheme.isEmpty() || platformTheme == "gtk2" || platformTheme == "gtk3") {
-        qputenv("QT_QPA_PLATFORMTHEME", QByteArrayLiteral("xdgdesktopportal"));
-    }
+    qputenv("QT_QPA_PLATFORMTHEME", QByteArrayLiteral("xdgdesktopportal"));
 #endif
 }
 
