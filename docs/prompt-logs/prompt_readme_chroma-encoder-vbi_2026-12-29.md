@@ -6,6 +6,8 @@
   timing, and writes the source's timecode as VITC and its CTA-608 captions on line 21 (NTSC) / 22 (PAL).
   A drag-and-drop window in the same binary has every option, and runs the CLI for each file.
   Text subtitles (a track of the file, or a subtitle file) become CTA-608 pop-on captions.
+  Output is a composite or an S-Video (luma + `_chroma.tbc`) TBC, with JSON (default) or SQLite
+  metadata.
   Fixes #31.
 
 ## User input (prompts)
@@ -19,6 +21,13 @@
 
 Later, asked whether text subtitle tracks (SRT, ASS, MP4 timed text, WebVTT) should become CTA-608
 pop-on captions, with a GUI/CLI option to pick the track: "Yes, add it".
+
+2026-12-30, after trying the Windows build:
+
+> also make metadata export mode JSON by stock and also have a .DB option and have S-Video and
+> CVBS/Composite output modes in defined boxes
+>
+> also my closed captions conversion for a range limited export is not embedding
 
 ## Issue #31 (undecoded colour at the right edge of encoder TBCs)
 
@@ -148,7 +157,54 @@ exactly as the subtitles on screen, every one on its first frame; the Spanish tr
 accents carried. Whole tracks: English 233 subtitles, 233 captions (1 shown 7 frames late); Spanish
 213 subtitles, 214 captions.
 
-Not yet validated: a Windows build, and the window in real use.
+Windows x86_64 build (the repo's Windows workflow on a local runner): the end-to-end suite run
+against the packaged release folder, with its bundled ffmpeg 8.0.1, passed 65/65 checks; the window
+opens.
+
+Not yet validated: the window in real use.
+
+## Output mode, metadata format, and a frame-limited encode without captions (2026-12-30)
+
+The frame-limited encode with no captions: an upscaled 23.976 Hz ProRes .mov (one video stream, per
+ffprobe and MediaInfo: no subtitle, caption or timecode track) encoded to PAL with 1000 frames. Its
+TBC had no captions and no VITC in any of its 2000 fields (tbc-process-vbi run on it again into a
+scratch copy of its metadata), as `--dry-run` predicts for that file: "Caption sources: none found".
+The subtitles were in the original MKV, not the upscale. The same file with a caption file and
+`--frames` captions correctly: every caption inside the range on its frame, the 4% PAL speed-up
+applied, italics kept, the caption after the range left out. That holds whether the caption file is an
+SRT or an MKV whose first subtitle track is used. Changes from it:
+
+- `--dry-run` (the window's Selected file pane) says, when nothing can be captioned, that `--cc-file`
+  takes an SCC or subtitle file, or a video file with text subtitles. The window's caption file dialog
+  offers video files.
+- With `--frames`, the subtitle caption report says how many captions are shown within the frames
+  encoded, or the frame the first is shown on when none are.
+
+Output mode and metadata format:
+
+- `--output-mode cvbs|svideo` (also `composite`, `yc`): S-Video writes luma with syncs and VBI to the
+  TBC and chroma to `<output>_chroma.tbc` (as vhs-decode names it); naming a chroma file still
+  selects it, and naming one with `cvbs` is an error. The window has an **Output mode** box (CVBS /
+  Composite, S-Video (Y/C)) in place of the separate-chroma checkbox.
+- `--metadata-format json|db`, JSON by default: `<output>.json` or `<output>.db` (both through
+  `TbcMetaData::write`, which picks by extension). The window has a **Metadata** box. tbc-process-vbi
+  is given the metadata file (`--input-metadata`) rather than finding it.
+- Tools that find metadata themselves try both `.db` and `.json`, in different orders, and take a
+  `<name>_chroma.tbc` beside `<name>.tbc` as its chroma. The encoder therefore removes, after writing
+  the new metadata, what an earlier encode to the same TBC left: the other format's metadata, and a
+  `<stem>_chroma.tbc` it did not write. It reports each; `--dry-run` names them ("Output files: ...;
+  removes ..."), first in its report; the window asks before encoding.
+- `scripts/test-chroma` also cleans `.tbc.json`.
+
+Tests: new `output-files` case (PAL, an SRT beside the video, so also the first PAL caption test, on
+line 22): the defaults (one composite TBC, JSON metadata with numberOfSequentialFields = 100 fields),
+S-Video (VITC and captions read back from the luma TBC; luma + chroma - 0x7FFF equal to the
+composite TBC, or 1 below from each being truncated, on all 643048 compared samples of the first frame
+(the rest sit at the 0x0100 floor: syncs); the chroma TBC carries the colour), a composite encode
+removing the chroma TBC left over, SQLite metadata removing the JSON left over, `--frames 20` before
+the first caption, and the `cvbs` + chroma file error. The other cases now read JSON metadata.
+Results: ctest 6/6 (the chroma round-trips decode through the JSON metadata), 98 end-to-end checks,
+0 failures. Window checked on screenshots (dark 1920x1080, light 1366x768).
 
 ## Commands
 

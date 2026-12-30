@@ -7,17 +7,18 @@ The input can be:
 - **Any video file the bundled ffmpeg can read** (DV, MPEG-2, H.264, ProRes, MXF, MOV, MKV, ...). The encoder converts it to the composite raster itself: no ffmpeg pipeline is needed. Timecode and captions carried by the file become VITC and line 21 (NTSC) or line 22 (PAL) data in the TBC, and so can its text subtitle tracks or a subtitle file beside it.
 - **Raw RGB48 or YUV444P16 frames** of the active area (758x486 for NTSC, 928x576 for PAL), as before: from a file named `.rgb`/`.yuv`, from standard input (`-`), or with `-p`/`--input-format`.
 
-Uses include turning tape transfers, broadcast captures or edited programmes back into TBCs for the tbc-tools pipeline, generating test material with known timecode and captions, and calibrating decoders: with a separate chroma TBC (see below) you get the "ideal" output a chroma filter should produce.
+Uses include turning tape transfers, broadcast captures or edited programmes back into TBCs for the tbc-tools pipeline, generating test material with known timecode and captions, and calibrating decoders: S-Video output (see below) gives the "ideal" output a chroma filter should produce.
 
 
 ## GUI
 
 Run `tbc-chroma-encoder` with no arguments, or with `--gui`, to open the encoder window. On Windows you can also drop video files onto `tbc-chroma-encoder.exe` in Explorer: the window opens with them queued.
 
-- Drop video files anywhere on the window (or use **Add files...**). Each is encoded in turn to `<name>.tbc` beside it, or into the chosen output folder. A dropped caption or subtitle file (`.scc`, `.srt`, `.ass`, `.ssa`, `.vtt`) becomes the **Caption file** (`--cc-file`) instead of joining the queue.
+- Drop video files anywhere on the window (or use **Add files...**). Each is encoded in turn to `<name>.tbc` beside it, or into the chosen output folder. A dropped caption or subtitle file (`.scc`, `.srt`, `.ass`, `.ssa`, `.vtt`) becomes the **Caption file** (`--cc-file`) instead of joining the queue; **Browse...** beside it also takes a video file, whose first subtitle track is used (for example the original of an upscaled copy that lost its subtitles).
+- **Output mode**: **CVBS / Composite** writes one composite `<name>.tbc`; **S-Video (Y/C)** writes the luma, with the syncs and VBI, to `<name>.tbc` and the chroma to `<name>_chroma.tbc`, as vhs-decode does (`--output-mode`). **Metadata**: **JSON** (`<name>.tbc.json`, the default) or **SQLite** (`<name>.tbc.db`) (`--metadata-format`).
 - **Subtitles** picks the subtitle track to caption (`--cc-subtitles`): auto, off, or a track number. Once a file is selected the numbers are named after its tracks (language, format, title).
 - Every command-line option is in the window. Selecting a file shows what it holds and how it will be converted (the `--dry-run` report), and the exact command line the window will run.
-- Progress and the encoder's log are shown for each file. Existing outputs are only overwritten after you confirm.
+- Progress and the encoder's log are shown for each file. Existing outputs are only overwritten, and files an earlier encode left (see [Metadata](#metadata)) only removed, after you confirm.
 - **Read the VBI back with tbc-process-vbi** (on by default) fills the TBC's metadata with the VITC and captions decoded from the signal, as for a real capture.
 
 The window runs the same binary's command-line mode for each file, so a GUI encode and a command-line encode with the same options produce the same TBC.
@@ -29,7 +30,7 @@ The window runs the same binary's command-line mode for each file, so a GUI enco
 tbc-chroma-encoder [options] <input> [<output TBC>] [<output chroma TBC>]
 ```
 
-For a video file the output defaults to `<input name>.tbc` beside it. Raw input needs an output name. If you give a chroma TBC name, the output is split the way vhs-decode does: syncs, luma and VBI data go in the main TBC and chroma in the chroma TBC.
+For a video file the output defaults to `<input name>.tbc` beside it. Raw input needs an output name. `--output-mode svideo` splits the output the way vhs-decode does: syncs, luma and VBI data go in the main TBC and chroma in `<output name>_chroma.tbc` (or in the chroma TBC named, which also selects S-Video). The metadata goes beside the TBC as JSON (`<output>.json`), or as SQLite (`<output>.db`) with `--metadata-format db`.
 
 Examples:
 
@@ -38,8 +39,11 @@ Examples:
 # from the frame rate, VITC and captions are inserted automatically
 tbc-chroma-encoder --process-vbi tape01.dv
 
-# S-Video (separate luma and chroma TBCs)
-tbc-chroma-encoder programme.mxf programme.tbc programme_chroma.tbc
+# S-Video: programme.tbc (luma, syncs and VBI) and programme_chroma.tbc
+tbc-chroma-encoder --output-mode svideo programme.mxf
+
+# SQLite metadata (programme.tbc.db) instead of JSON (programme.tbc.json)
+tbc-chroma-encoder --metadata-format db programme.mxf
 
 # 16:9 HD to a 4:3 NTSC picture, cropped to fill rather than letterboxed,
 # with captions from an SCC file and timecode starting at 01:00:00;00
@@ -56,6 +60,10 @@ tbc-chroma-encoder --process-vbi --cc-subtitles 2 film.mkv
 
 # Captions from a subtitle file
 tbc-chroma-encoder --process-vbi --cc-file film.en.srt film.mp4
+
+# An upscaled copy that lost its subtitles: captions from the original's
+# first subtitle track
+tbc-chroma-encoder --process-vbi --cc-file episode01.mkv episode01_upscaled.mov
 
 # Raw frames, as earlier versions required
 ffmpeg -i INPUT.mkv -an -vf "scale=758:480,pad=758:486:0:3" -pix_fmt yuv444p16 -f rawvideo - | tbc-chroma-encoder -p yuv -f ntsc - OUTPUT.tbc
@@ -109,7 +117,7 @@ VITC follows Rec. ITU-R BR.780-2: 90 bits of 1/(115 fH) with 200 ns edges, start
 
 With `--cc auto` (the default) captions are inserted when the source has them; `--cc on` always inserts the caption line (null characters if there are no captions), `--cc off` never. Sources, best first:
 
-1. `--cc-file`: a Scenarist SCC file, or a text subtitle file (`.srt`, `.ass`, `.ssa`, `.vtt`) sent as pop-on captions.
+1. `--cc-file`: a Scenarist SCC file, a text subtitle file (`.srt`, `.ass`, `.ssa`, `.vtt`) sent as pop-on captions, or a video file whose first subtitle track is sent as pop-on captions.
 2. `--cc-subtitles <n>`: subtitle track *n* of the input, as `--dry-run` numbers them (1 is the first).
 3. ATSC A/53 captions embedded in the video (MPEG-2 picture user data, H.264/HEVC SEI; ffmpeg also converts DVD line 21 user data).
 4. A QuickTime/MP4 CEA-608 track (c608).
@@ -128,13 +136,18 @@ Text subtitles become pop-on captions on CC1 (field 1), as a caption file would 
 - Italics are kept (`<i>` in SRT and WebVTT, `\i` and italic styles in ASS). Colours, fonts, sizes, positions, effects and drawings are not: drawing commands are left out rather than shown as text. Subtitles that overlap are shown together, the earlier first, without repeating a line.
 - Characters come from the CTA-608 sets (ASCII and the Western European accents of the special and extended sets). Typographic quotes and dashes become plain ones, an accented letter the sets lack becomes its letter, and anything else shows as `?` (the encoder says how many).
 - One byte pair goes out a frame, so a long subtitle takes up to a second to send. A subtitle that cannot be sent in time is shown late, or left out if it would be on screen for less than a third of a second (or half its time); the encoder reports both. Erase and End Of Caption codes follow an empty frame, so each starts a new line when the captions are exported as SCC, and readers that time a whole line by its first code (as ffmpeg does) time them right.
+- With `--frames`, the encoder says how many captions are shown within the frames encoded, and when none are, the frame the first is shown on.
 - Bitmap subtitles (DVD, Blu-ray, DVB) are pictures and cannot become captions; `--dry-run` lists them as such.
 
 The waveform follows ANSI/CTA-608-E Table 2: a 7-cycle clock run-in starting 10.5 µs after the leading edge of sync, then the start bits and the two bytes as given (odd parity included) at 32 fH, 50 IRE for a one, with 240 ns edges, on line 21 of both fields (NTSC). PAL output carries the same waveform on line 22.
 
 ### Metadata
 
-The encoder writes the TBC's `.tbc.db` with the video parameters and field list. Add `--process-vbi` (on by default in the GUI) to run tbc-process-vbi on the result, so the metadata also holds the VITC and captions decoded back from the signal; `tbc-export-metadata --timecode-csv` and `--closed-captions` then export them. Only tbc-process-vbi's warnings and its closing line are shown (all of its output if it fails).
+The encoder writes the TBC's metadata (the video parameters and field list) beside it: `<output>.json`, in the JSON format ld-decode and vhs-decode write (the default), or with `--metadata-format db` `<output>.db`, an SQLite database. tbc-tools reads both.
+
+Tools that find the metadata themselves look for both files, not all in the same order, and take `<name>_chroma.tbc` beside `<name>.tbc` for its chroma. So the encoder removes what an earlier encode to the same TBC left that would be read with the new one: metadata in the other format, and a `<output name>_chroma.tbc` it did not write (beside a composite TBC it would be decoded as S-Video). It says what it removed; `--dry-run` names those files, and the window asks before encoding.
+
+Add `--process-vbi` (on by default in the GUI) to run tbc-process-vbi on the result, given the metadata file, so the metadata also holds the VITC and captions decoded back from the signal; `tbc-export-metadata --timecode-csv` and `--closed-captions` then export them. Only tbc-process-vbi's warnings and its closing line are shown (all of its output if it fails).
 
 
 ## Raw input
@@ -151,6 +164,19 @@ Raw input is the active area only, as packed RGB48 (`rgb`, the default) or plana
 
 ```
 Usage: tbc-chroma-encoder [options] input [output] [chroma]
+tbc-chroma-encoder - Composite video encoder
+
+Encodes video to a PAL or NTSC composite TBC. The input can be any
+video file the bundled ffmpeg reads (timecode and CTA-608 captions it
+carries go into the VBI as VITC and line 21/22 data; text subtitles
+can become pop-on captions), or raw RGB48 or YUV444P16 frames of the
+active area (-p, or - for piped input).
+Run with no arguments, or --gui, for the drag-and-drop window.
+
+(c)2019-2022 Adam Sampson
+(c)2022 Phillip Blucas
+(c)2026 Harry Munday
+GPLv3 Open-Source - github: https://github.com/harrypm/tbc-tools
 
 Options:
   -h, --help                         Displays help on commandline options.
@@ -181,6 +207,15 @@ Options:
                                      per logical CPU)
   --frames <number>                  Encode at most this many frames (default:
                                      all)
+  --output-mode <mode>               Output signal: cvbs (or composite), one
+                                     composite TBC; svideo (or yc), luma with
+                                     syncs and VBI in the TBC and chroma in
+                                     <output>_chroma.tbc or the chroma file
+                                     given (default cvbs, or svideo when a
+                                     chroma file is given)
+  --metadata-format <format>         Metadata written beside the TBC: json
+                                     (<output>.json) or db (<output>.db,
+                                     SQLite); default json
   --aspect <mode>                    Non-4:3 video: auto (fit, or keep
                                      anamorphic 16:9 SD as it is), fit
                                      (letterbox/pillarbox), crop (fill), stretch
@@ -201,8 +236,9 @@ Options:
                                      caption file beside it, or text subtitles;
                                      on; off; default auto)
   --cc-file <file>                   Caption file: Scenarist SCC, or text
-                                     subtitles (.srt, .ass, .ssa, .vtt) as
-                                     pop-on captions (default: <input>.scc, then
+                                     subtitles as pop-on captions (.srt, .ass,
+                                     .ssa, .vtt, or a video file's first
+                                     subtitle track) (default: <input>.scc, then
                                      <input>.srt/.ass/.ssa/.vtt beside the
                                      input, if the input has no captions of its
                                      own)
@@ -231,5 +267,7 @@ Arguments:
                                      file (- for piped input)
   output                             Specify output TBC file (default for a
                                      video file: <input>.tbc)
-  chroma                             Specify chroma output TBC file (optional)
+  chroma                             Specify chroma output TBC file (S-Video;
+                                     default for --output-mode svideo:
+                                     <output>_chroma.tbc)
 ```

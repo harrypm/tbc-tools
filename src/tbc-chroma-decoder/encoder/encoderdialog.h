@@ -37,6 +37,7 @@ class QListWidget;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
+class QRadioButton;
 class QSpinBox;
 class QTimer;
 
@@ -86,7 +87,11 @@ private:
     QCheckBox *setupCheck;
     QCheckBox *scLockedCheck;
     QSpinBox *fieldOffsetSpin;
-    QCheckBox *separateChromaCheck;
+
+    QRadioButton *cvbsRadio;        // --output-mode
+    QRadioButton *svideoRadio;
+    QRadioButton *jsonRadio;        // --metadata-format
+    QRadioButton *dbRadio;
 
     QComboBox *vitcCombo;
     QLineEdit *vitcLinesEdit;

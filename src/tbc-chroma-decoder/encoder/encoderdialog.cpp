@@ -45,6 +45,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QScrollArea>
@@ -145,13 +146,39 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     QHBoxLayout *outputRow = new QHBoxLayout();
     outputDirEdit = new QLineEdit(filesGroup);
     outputDirEdit->setPlaceholderText(tr("Beside each input file"));
-    outputDirEdit->setToolTip(tr("Folder for the .tbc and .tbc.db files (each named after its input)"));
+    outputDirEdit->setToolTip(tr("Folder for the TBC and metadata files (each named after its input)"));
     outputDirButton = new QPushButton(tr("Browse..."), filesGroup);
     outputRow->addWidget(new QLabel(tr("Output folder:"), filesGroup));
     outputRow->addWidget(outputDirEdit, 1);
     outputRow->addWidget(outputDirButton);
     filesLayout->addLayout(outputRow, 4, 0, 1, 2);
     mainLayout->addWidget(filesGroup, 1);
+
+    // --- Output mode and metadata format ---
+    QHBoxLayout *outputBoxesRow = new QHBoxLayout();
+    QGroupBox *outputModeGroup = new QGroupBox(tr("Output mode"), content);
+    QHBoxLayout *outputModeLayout = new QHBoxLayout(outputModeGroup);
+    cvbsRadio = new QRadioButton(tr("CVBS / Composite"), outputModeGroup);
+    cvbsRadio->setToolTip(tr("--output-mode cvbs: one composite TBC, <name>.tbc"));
+    cvbsRadio->setChecked(true);
+    svideoRadio = new QRadioButton(tr("S-Video (Y/C)"), outputModeGroup);
+    svideoRadio->setToolTip(tr("--output-mode svideo: luma with syncs and VBI in <name>.tbc, chroma in <name>_chroma.tbc, as vhs-decode writes them"));
+    outputModeLayout->addWidget(cvbsRadio);
+    outputModeLayout->addWidget(svideoRadio);
+    outputModeLayout->addStretch(1);
+    outputBoxesRow->addWidget(outputModeGroup, 1);
+    QGroupBox *metadataGroup = new QGroupBox(tr("Metadata"), content);
+    QHBoxLayout *metadataLayout = new QHBoxLayout(metadataGroup);
+    jsonRadio = new QRadioButton(tr("JSON (.tbc.json)"), metadataGroup);
+    jsonRadio->setToolTip(tr("--metadata-format json: <name>.tbc.json, the format ld-decode and vhs-decode write"));
+    jsonRadio->setChecked(true);
+    dbRadio = new QRadioButton(tr("SQLite (.tbc.db)"), metadataGroup);
+    dbRadio->setToolTip(tr("--metadata-format db: <name>.tbc.db, an SQLite database"));
+    metadataLayout->addWidget(jsonRadio);
+    metadataLayout->addWidget(dbRadio);
+    metadataLayout->addStretch(1);
+    outputBoxesRow->addWidget(metadataGroup, 1);
+    mainLayout->addLayout(outputBoxesRow);
 
     QHBoxLayout *optionsRow = new QHBoxLayout();
 
@@ -185,9 +212,6 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     fieldOffsetSpin->setSingleStep(2);
     fieldOffsetSpin->setToolTip(tr("--field-offset: first field's place in the colour sequence (0 or 2 for NTSC; 0, 2, 4 or 6 for PAL)"));
     videoForm->addRow(tr("Field offset:"), fieldOffsetSpin);
-    separateChromaCheck = new QCheckBox(tr("Separate chroma TBC (<name>_chroma.tbc)"), videoGroup);
-    separateChromaCheck->setToolTip(tr("Write luma (with syncs and VBI) and chroma to separate files"));
-    videoForm->addRow(QString(), separateChromaCheck);
     optionsRow->addWidget(videoGroup);
 
     // --- VBI options ---
@@ -211,7 +235,8 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     QHBoxLayout *captionRow = new QHBoxLayout();
     captionFileEdit = new QLineEdit(vbiGroup);
     captionFileEdit->setPlaceholderText(tr("From the input, or <name>.scc/.srt beside it"));
-    captionFileEdit->setToolTip(tr("--cc-file: Scenarist SCC captions, or text subtitles (.srt, .ass, .ssa, .vtt) sent as pop-on captions; used for every queued file"));
+    captionFileEdit->setToolTip(tr("--cc-file: Scenarist SCC captions, or text subtitles sent as pop-on captions (.srt, .ass, .ssa, .vtt, "
+                                   "or a video file's first subtitle track, such as the original of an upscaled file); used for every queued file"));
     captionFileButton = new QPushButton(tr("Browse..."), vbiGroup);
     captionRow->addWidget(captionFileEdit, 1);
     captionRow->addWidget(captionFileButton);
@@ -316,7 +341,8 @@ EncoderDialog::EncoderDialog(QWidget *parent)
     });
     connect(captionFileButton, &QPushButton::clicked, this, [this]() {
         const QString file = QFileDialog::getOpenFileName(this, tr("Caption file"), QString(),
-                                                          tr("Captions and subtitles (*.scc *.srt *.ass *.ssa *.vtt);;All files (*)"));
+                                                          tr("Captions and subtitles (*.scc *.srt *.ass *.ssa *.vtt);;"
+                                                             "Video files with subtitles (*.mkv *.mp4 *.m4v *.mov *.webm *.ts *.m2ts);;All files (*)"));
         if (!file.isEmpty()) {
             captionFileEdit->setText(QDir::toNativeSeparators(file));
         }
@@ -330,8 +356,15 @@ EncoderDialog::EncoderDialog(QWidget *parent)
             probeTimer->start();
         });
     }
-    for (QCheckBox *check : {setupCheck, scLockedCheck, separateChromaCheck, processVbiCheck}) {
+    for (QCheckBox *check : {setupCheck, scLockedCheck, processVbiCheck}) {
         connect(check, &QCheckBox::toggled, this, [this]() { updateCommand(); });
+    }
+    // (each pair toggles together: one of each is enough)
+    for (QRadioButton *radio : {svideoRadio, dbRadio}) {
+        connect(radio, &QRadioButton::toggled, this, [this]() {
+            updateCommand();
+            probeTimer->start();
+        });
     }
     for (QSpinBox *spin : {fieldOffsetSpin, framesSpin, threadsSpin}) {
         connect(spin, &QSpinBox::valueChanged, this, [this]() { updateCommand(); });
@@ -509,6 +542,12 @@ QStringList EncoderDialog::argumentsFor(const QString &inputFile, bool dryRun) c
     if (dryRun) {
         arguments << QStringLiteral("--dry-run");
     }
+    if (svideoRadio->isChecked()) {
+        arguments << QStringLiteral("--output-mode") << QStringLiteral("svideo");
+    }
+    if (dbRadio->isChecked()) {
+        arguments << QStringLiteral("--metadata-format") << QStringLiteral("db");
+    }
     if (systemCombo->currentIndex() > 0) {
         arguments << QStringLiteral("--system") << systemCombo->currentText();
     }
@@ -561,9 +600,6 @@ QStringList EncoderDialog::argumentsFor(const QString &inputFile, bool dryRun) c
         arguments << QStringLiteral("--threads") << QString::number(threadsSpin->value());
     }
     arguments << inputFile << outputFor(inputFile, QStringLiteral(".tbc"));
-    if (separateChromaCheck->isChecked()) {
-        arguments << outputFor(inputFile, QStringLiteral("_chroma.tbc"));
-    }
     return arguments;
 }
 
@@ -605,8 +641,8 @@ void EncoderDialog::setRunning(bool running)
     for (QWidget *widget : std::initializer_list<QWidget *> {
              addButton, removeButton, clearButton, outputDirEdit, outputDirButton, systemCombo, inputFormatCombo,
              aspectCombo, fieldOrderCombo, chromaModeCombo, setupCheck, scLockedCheck, fieldOffsetSpin,
-             separateChromaCheck, vitcCombo, vitcLinesEdit, timecodeStartEdit, captionsCombo, captionFileEdit,
-             captionFileButton, processVbiCheck, framesSpin, threadsSpin, encodeButton}) {
+             cvbsRadio, svideoRadio, jsonRadio, dbRadio, vitcCombo, vitcLinesEdit, timecodeStartEdit, captionsCombo,
+             captionFileEdit, captionFileButton, subtitlesCombo, processVbiCheck, framesSpin, threadsSpin, encodeButton}) {
         widget->setEnabled(!running);
     }
     cancelButton->setEnabled(running);
@@ -619,19 +655,40 @@ void EncoderDialog::startEncoding()
         return;
     }
 
-    // Ask once about overwriting
+    // Ask once about overwriting, and about removing what an earlier encode
+    // to the same TBC left that other tools would read with the new one (as
+    // the encoder does): metadata in the other format, a chroma TBC beside a
+    // composite one
+    QStringList overwrittenSuffixes {QStringLiteral(".tbc")};
+    QStringList removedSuffixes {dbRadio->isChecked() ? QStringLiteral(".tbc.json") : QStringLiteral(".tbc.db")};
+    (svideoRadio->isChecked() ? overwrittenSuffixes : removedSuffixes) << QStringLiteral("_chroma.tbc");
     QStringList existing;
+    QStringList removed;
     for (qint32 row = 0; row < fileList->count(); row++) {
-        const QString output = outputFor(fileList->item(row)->data(Qt::UserRole).toString(), QStringLiteral(".tbc"));
-        if (QFileInfo::exists(output)) {
-            existing << QDir::toNativeSeparators(output);
+        const QString inputFile = fileList->item(row)->data(Qt::UserRole).toString();
+        for (const QString &suffix : overwrittenSuffixes) {
+            if (QFileInfo::exists(outputFor(inputFile, suffix))) {
+                existing << QDir::toNativeSeparators(outputFor(inputFile, suffix));
+            }
+        }
+        for (const QString &suffix : removedSuffixes) {
+            if (QFileInfo::exists(outputFor(inputFile, suffix))) {
+                removed << QDir::toNativeSeparators(outputFor(inputFile, suffix));
+            }
         }
     }
-    if (!existing.isEmpty()
-        && QMessageBox::question(this, windowTitle(),
-                                 tr("These files already exist and will be overwritten:\n\n%1\n\nContinue?")
-                                     .arg(existing.join(QLatin1Char('\n')))) != QMessageBox::Yes) {
-        return;
+    if (!existing.isEmpty() || !removed.isEmpty()) {
+        QString question;
+        if (!existing.isEmpty()) {
+            question += tr("These files already exist and will be overwritten:\n\n%1\n\n").arg(existing.join(QLatin1Char('\n')));
+        }
+        if (!removed.isEmpty()) {
+            question += tr("These files from an earlier encode would be read with the new TBC, and will be removed:\n\n%1\n\n")
+                            .arg(removed.join(QLatin1Char('\n')));
+        }
+        if (QMessageBox::question(this, windowTitle(), question + tr("Continue?")) != QMessageBox::Yes) {
+            return;
+        }
     }
 
     for (qint32 row = 0; row < fileList->count(); row++) {

@@ -2009,6 +2009,8 @@ bool MediaInput::readSubtitleCaptions(const QString &fileName, qint32 streamInde
     qint64 latest = 0;
     qint64 leftOut = 0;
     qint64 shown = 0;
+    qint64 shownInRange = 0;    // within --frames
+    qint64 firstShown = -1;
     for (const Caption &caption : captions) {
         // Erase the screen at the end of the caption before, unless this one
         // replaces it within a few frames
@@ -2056,6 +2058,12 @@ bool MediaInput::readSubtitleCaptions(const QString &fileName, qint32 streamInde
             latest = std::max(latest, endOfCaption - caption.start);
         }
         shown++;
+        if (firstShown < 0) {
+            firstShown = endOfCaption;
+        }
+        if (endOfCaption < options.maxFrames) {
+            shownInRange++;
+        }
         cursor = endOfCaption + 2;
         eraseAt = std::max(caption.end, cursor);
     }
@@ -2079,6 +2087,12 @@ bool MediaInput::readSubtitleCaptions(const QString &fileName, qint32 streamInde
     }
     if (leftOut > 0) {
         notes << QStringLiteral("%1 left out, too short to send in time").arg(leftOut);
+    }
+    if (options.maxFrames > 0 && shownInRange < shown) {
+        notes << (shownInRange > 0
+                      ? QStringLiteral("%1 within the %2 frames encoded").arg(shownInRange).arg(options.maxFrames)
+                      : QStringLiteral("none within the %1 frames encoded: the first is shown at frame %2 (%3 s)")
+                            .arg(options.maxFrames).arg(firstShown).arg(firstShown / outputRate, 0, 'f', 1));
     }
     const auto count = [](qint64 n, const char *singular, const char *plural) {
         return QStringLiteral("%1 %2").arg(n).arg(QLatin1String(n == 1 ? singular : plural));
@@ -2245,6 +2259,9 @@ void MediaInput::printSummary() const
                     captionPlan += QStringLiteral(" (the subtitle tracks are pictures, which cannot become captions)");
                 } else if (autoSubtitle >= 0) {
                     captionPlan += QStringLiteral(" (--cc-subtitles off)");
+                } else if (subtitleTracks.empty()) {
+                    captionPlan += QStringLiteral(" (nothing in or beside the input; --cc-file takes an SCC or subtitle file, "
+                                                  "or a video file with text subtitles)");
                 }
             }
             qInfo().noquote() << "Captions:" << captionPlan;

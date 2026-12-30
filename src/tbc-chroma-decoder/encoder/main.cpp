@@ -137,6 +137,18 @@ static int run(int argc, char *argv[], bool guiMode)
                                     QCoreApplication::translate("main", "number"));
     parser.addOption(framesOption);
 
+    // -- Output options --
+
+    QCommandLineOption outputModeOption(QStringList() << "output-mode",
+                                        QCoreApplication::translate("main", "Output signal: cvbs (or composite), one composite TBC; svideo (or yc), luma with syncs and VBI in the TBC and chroma in <output>_chroma.tbc or the chroma file given (default cvbs, or svideo when a chroma file is given)"),
+                                        QCoreApplication::translate("main", "mode"));
+    parser.addOption(outputModeOption);
+
+    QCommandLineOption metadataFormatOption(QStringList() << "metadata-format",
+                                            QCoreApplication::translate("main", "Metadata written beside the TBC: json (<output>.json) or db (<output>.db, SQLite); default json"),
+                                            QCoreApplication::translate("main", "format"));
+    parser.addOption(metadataFormatOption);
+
     // -- Video file options --
 
     QCommandLineOption aspectOption(QStringList() << "aspect",
@@ -172,7 +184,7 @@ static int run(int argc, char *argv[], bool guiMode)
     parser.addOption(captionsOption);
 
     QCommandLineOption captionFileOption(QStringList() << "cc-file",
-                                         QCoreApplication::translate("main", "Caption file: Scenarist SCC, or text subtitles (.srt, .ass, .ssa, .vtt) as pop-on captions (default: <input>.scc, then <input>.srt/.ass/.ssa/.vtt beside the input, if the input has no captions of its own)"),
+                                         QCoreApplication::translate("main", "Caption file: Scenarist SCC, or text subtitles as pop-on captions (.srt, .ass, .ssa, .vtt, or a video file's first subtitle track) (default: <input>.scc, then <input>.srt/.ass/.ssa/.vtt beside the input, if the input has no captions of its own)"),
                                          QCoreApplication::translate("main", "file"));
     parser.addOption(captionFileOption);
 
@@ -219,7 +231,7 @@ static int run(int argc, char *argv[], bool guiMode)
                                  "[output]");
 
     // Positional argument to specify chroma output video file
-    parser.addPositionalArgument("chroma", QCoreApplication::translate("main", "Specify chroma output TBC file (optional)"),
+    parser.addPositionalArgument("chroma", QCoreApplication::translate("main", "Specify chroma output TBC file (S-Video; default for --output-mode svideo: <output>_chroma.tbc)"),
                                  "[chroma]");
 
     // Process the command line options and arguments given by the user
@@ -303,6 +315,18 @@ static int run(int argc, char *argv[], bool guiMode)
         || mediaOptions.vitc.isEmpty() || mediaOptions.captions.isEmpty()) {
         return -1;
     }
+    const QString outputMode = checkChoice(outputModeOption, {"cvbs", "composite", "svideo", "yc"});
+    const QString metadataFormat = checkChoice(metadataFormatOption, {"json", "db"});
+    if (outputMode.isEmpty() || metadataFormat.isEmpty()) {
+        return -1;
+    }
+    // S-Video when asked for, or when a chroma file is named
+    const bool sVideo = parser.isSet(outputModeOption) ? (outputMode == "svideo" || outputMode == "yc") : !chromaFileName.isEmpty();
+    if (!sVideo && !chromaFileName.isEmpty()) {
+        qCritical("A chroma TBC is written in S-Video mode only (--output-mode svideo)");
+        return -1;
+    }
+    const bool jsonMetadata = (metadataFormat == "json");
     if (parser.isSet(subtitlesOption)) {
         mediaOptions.subtitles = parser.value(subtitlesOption).trimmed().toLower();
         bool isNumber = false;
@@ -434,6 +458,41 @@ static int run(int argc, char *argv[], bool guiMode)
         return -1;
     }
 
+    // S-Video: the chroma TBC goes beside the luma one, named as vhs-decode
+    // names it. Files an earlier encode to this TBC left, which other tools
+    // would read with the new one: metadata in the other format, and a chroma
+    // TBC this encode does not write.
+    const QString outputStem = outputFileName.endsWith(".tbc", Qt::CaseInsensitive) ? outputFileName.chopped(4) : outputFileName;
+    const QString pairedChromaFileName = outputStem + "_chroma.tbc";
+    if (sVideo && chromaFileName.isEmpty()) {
+        chromaFileName = pairedChromaFileName;
+    }
+    if (sVideo && (QFileInfo(chromaFileName).absoluteFilePath() == QFileInfo(outputFileName).absoluteFilePath()
+                   || QFileInfo(chromaFileName).absoluteFilePath() == QFileInfo(inputFileName).absoluteFilePath())) {
+        qCritical("The chroma TBC cannot be the input or the output TBC");
+        return -1;
+    }
+    const QString metadataFileName = outputFileName + (jsonMetadata ? ".json" : ".db");
+    QStringList staleFileNames {outputFileName + (jsonMetadata ? ".db" : ".json")};
+    if (!sVideo || QFileInfo(chromaFileName).absoluteFilePath() != QFileInfo(pairedChromaFileName).absoluteFilePath()) {
+        staleFileNames << pairedChromaFileName;
+    }
+    QStringList outputFiles {QFileInfo(outputFileName).fileName() + (sVideo ? " (luma, syncs and VBI)" : " (composite)")};
+    if (sVideo) {
+        outputFiles << QFileInfo(chromaFileName).fileName() + " (chroma)";
+    }
+    outputFiles << QFileInfo(metadataFileName).fileName() + (jsonMetadata ? " (JSON metadata)" : " (SQLite metadata)");
+    QString outputSummary = "Output files: " + outputFiles.join(", ");
+    QStringList staleFound;
+    for (const QString &stale : staleFileNames) {
+        if (QFileInfo::exists(stale)) {
+            staleFound << QFileInfo(stale).fileName();
+        }
+    }
+    if (!staleFound.isEmpty()) {
+        outputSummary += "; removes " + staleFound.join(", ") + ", left from an earlier encode";
+    }
+
     const bool dryRun = parser.isSet(dryRunOption);
 
     // Open the input file
@@ -483,6 +542,9 @@ static int run(int argc, char *argv[], bool guiMode)
         encoder->setWidescreen(media.isWidescreen());
     }
 
+    // What will be written comes first (the window shows the dry run's
+    // first lines without scrolling)
+    qInfo().noquote() << outputSummary;
     if (dryRun) {
         if (rawInput) {
             qInfo().noquote() << "Source: raw" << (isComponent ? "YUV444P16" : "RGB48") << "frames,"
@@ -519,10 +581,26 @@ static int run(int argc, char *argv[], bool guiMode)
     // Write the metadata
     tbcFile.close();
     chromaFile.close();
-    if (!metaData.write(outputFileName + ".db")) {
+    if (!metaData.write(metadataFileName)) {
         return -1;
     }
-    qInfo().noquote() << "Wrote" << encoder->framesEncoded() << "frames to" << QDir::toNativeSeparators(outputFileName);
+    for (const QString &stale : staleFileNames) {
+        if (!QFileInfo::exists(stale)) {
+            continue;
+        }
+        if (QFile::remove(stale)) {
+            qInfo().noquote() << "Removed" << QDir::toNativeSeparators(stale) << "(left from an earlier encode to this TBC)";
+        } else {
+            qWarning().noquote() << "Could not remove" << QDir::toNativeSeparators(stale)
+                                 << "(left from an earlier encode to this TBC): other tools may read it with the new one";
+        }
+    }
+    QString written = QDir::toNativeSeparators(outputFileName);
+    if (sVideo) {
+        written += " and " + QDir::toNativeSeparators(chromaFileName);
+    }
+    qInfo().noquote() << "Wrote" << encoder->framesEncoded() << "frames to" << written
+                      << "with metadata in" << QFileInfo(metadataFileName).fileName();
 
     // Read the VBI back into the metadata
     if (parser.isSet(processVbiOption)) {
@@ -534,7 +612,7 @@ static int run(int argc, char *argv[], bool guiMode)
         qInfo() << "Running tbc-process-vbi...";
         QProcess process;
         process.setProcessChannelMode(QProcess::MergedChannels);
-        process.start(processVbi, {"-n", outputFileName});
+        process.start(processVbi, {"-n", "--input-metadata", metadataFileName, outputFileName});
         const bool processed = process.waitForStarted(-1) && process.waitForFinished(-1)
                                && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
         // Its progress lines (thousands in a long file) would bury the rest:

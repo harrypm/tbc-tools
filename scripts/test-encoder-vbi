@@ -36,6 +36,11 @@
 #                  breaks, wrapping, overlapping subtitles, a drawing)
 #   mp4-text       an MP4 timed text track, and a WebVTT file beside the MP4
 #                  that is captioned rather than the track by default
+#   output-files   PAL with an SRT file beside it (captions on line 22):
+#                  composite and S-Video output (the luma and chroma TBCs
+#                  add up to the composite one), JSON and SQLite metadata,
+#                  what an earlier encode left removed, and --frames ending
+#                  before the first caption
 #
 # Subtitle captions are read back as a CTA-608 decoder shows them
 # (decode_608): what each caption says, its rows, its italics, and the
@@ -44,7 +49,10 @@
 # Exits 77 (skipped) when ffmpeg/ffprobe are not available.
 
 import argparse
+import array
+import collections
 import csv
+import json
 import os
 import shutil
 import subprocess
@@ -104,12 +112,12 @@ def caption_pairs(text):
     return [(with_parity(a), with_parity(b)) for a, b in pairs]
 
 
-def tc_to_frame(text):
-    """Frame number of HH:MM:SS:FF (30 Hz drop frame if ';', else at the
-    rate implied by the caller)"""
+def tc_to_frame(text, rate=30):
+    """Frame number of HH:MM:SS:FF at rate frames a second (30 Hz drop frame
+    if ';')"""
     h, m, s, f = int(text[0:2]), int(text[3:5]), int(text[6:8]), int(text[9:11])
     minutes = 60 * h + m
-    frame = (minutes * 60 + s) * 30 + f
+    frame = (minutes * 60 + s) * rate + f
     if text[8] == ';':
         frame -= 2 * (minutes - minutes // 10)
     return frame
@@ -190,9 +198,9 @@ def read_timecodes(csv_file):
         return [(row['timecode'], row['source']) for row in csv.DictReader(f)]
 
 
-def read_scc(scc_file):
+def read_scc(scc_file, rate=30):
     """{frame index: word} for every non-null pair in an SCC file whose times
-    count frames from 00:00:00;00"""
+    count frames from 00:00:00;00, at rate frames a second"""
     words = {}
     with open(scc_file) as f:
         lines = f.read().split('\n')
@@ -202,7 +210,7 @@ def read_scc(scc_file):
         fields = line.split()
         if not fields:
             continue
-        frame = tc_to_frame(fields[0])
+        frame = tc_to_frame(fields[0], rate)
         for i, word in enumerate(fields[1:]):
             if word.lower() != '8080':
                 words[frame + i] = word.lower()
@@ -337,9 +345,9 @@ def decode_608(words):
     return captions, errors
 
 
-def frame_at(seconds):
-    """The NTSC frame nearest a time"""
-    return round(seconds * 30000 / 1001)
+def frame_at(seconds, rate=30000 / 1001):
+    """The frame nearest a time (NTSC unless rate says otherwise)"""
+    return round(seconds * rate)
 
 
 # Subtitles for mkv-subtitles: a Spanish ASS track with an italic style,
@@ -400,6 +408,13 @@ From the <i>sidecar</i> file
 '''
 
 
+# The subtitle file beside output-files' PAL video
+PAL_SRT = '''1
+00:00:01,000 --> 00:00:01,800
+PAL LINE 22
+'''
+
+
 class Runner:
     def __init__(self, args):
         self.work = args.work_dir
@@ -413,16 +428,19 @@ class Runner:
     def ffmpeg(self, *arguments):
         run(['ffmpeg', '-nostdin', '-hide_banner', '-loglevel', 'error', '-y'] + list(arguments))
 
-    def encode(self, source, *options):
+    def encode(self, source, *options, metadata='.tbc.json', rate=30):
         """Encode with --process-vbi; return the encoder's output and the
-        exported timecodes and caption words"""
+        exported timecodes and caption words. What an earlier encode left in
+        the other metadata format, or as a chroma TBC, stays for the encoder
+        to deal with."""
         base = os.path.splitext(source)[0]
-        for suffix in ('.tbc', '.tbc.db', '.csv', '.out.scc'):
+        outputs = ['.tbc', metadata, '.csv', '.out.scc'] + (['_chroma.tbc'] if 'svideo' in options else [])
+        for suffix in outputs:
             if os.path.exists(base + suffix):
                 os.unlink(base + suffix)
         output = run([self.encoder, '--process-vbi'] + list(options) + [source, base + '.tbc'])
-        run([self.export, '--timecode-csv', base + '.csv', '--closed-captions', base + '.out.scc', base + '.tbc.db'])
-        return output, read_timecodes(base + '.csv'), read_scc(base + '.out.scc')
+        run([self.export, '--timecode-csv', base + '.csv', '--closed-captions', base + '.out.scc', base + metadata])
+        return output, read_timecodes(base + '.csv'), read_scc(base + '.out.scc', rate)
 
     def check_timecodes(self, timecodes, frames, first, rate, drop_frame, name):
         check(len(timecodes) == frames, '%s: %d frames (got %d)' % (name, frames, len(timecodes)))
@@ -511,6 +529,8 @@ class Runner:
                     '-c:v', 'mjpeg', '-q:v', '3', '-timecode', '23:59:59:20', source)
         dry = run([self.encoder, '--dry-run', source])
         check('Output: PAL' in dry and '23:59:59:20' in dry, name + ': --dry-run picks PAL and finds the timecode track')
+        check('Captions: none (nothing in or beside the input; --cc-file takes' in dry,
+              name + ': --dry-run says there is nothing to caption, and what --cc-file takes')
         output, timecodes, words = self.encode(source)
         self.check_timecodes(timecodes, 10, '23:59:59:20', 25, False, name)
         check(not words, name + ': no captions')
@@ -541,14 +561,15 @@ class Runner:
             f.write(text)
         return path
 
-    def check_captions(self, name, words, want):
-        """The line 21 words as a decoder shows them, against want: (start and
-        end in seconds, text, italic words, rows) for each caption"""
+    def check_captions(self, name, words, want, rate=30000 / 1001):
+        """The caption line's words as a decoder shows them, against want:
+        (start and end in seconds, text, italic words, rows) for each caption"""
         captions, errors = decode_608(words)
-        check(not errors, '%s: line 21 holds pop-on caption codes only, with good parity (bad on frames %s)'
+        check(not errors, '%s: the caption line holds pop-on caption codes only, with good parity (bad on frames %s)'
               % (name, errors[:6]))
         got = [(c.start, c.end, c.text(), c.italic_words(), sorted(c.rows)) for c in captions]
-        expected = [(frame_at(start), frame_at(end), text, italics, rows) for start, end, text, italics, rows in want]
+        expected = [(frame_at(start, rate), frame_at(end, rate), text, italics, rows)
+                    for start, end, text, italics, rows in want]
         check(got == expected, '%s: %d captions with their words, italics and rows, shown and cleared on time%s'
               % (name, len(expected), '' if got == expected else '\n    got:  %s\n    want: %s' % (got, expected)))
         check(all(c.centred() for c in captions), name + ': every row centred, on a multiple of 4 columns')
@@ -599,7 +620,7 @@ class Runner:
         code, output = run_status([self.encoder, '--cc-subtitles', '3', source, missing])
         check(code != 0 and "the input's subtitle tracks are 1-2" in output,
               name + ' --cc-subtitles 3: the encode stops, saying why (exit code %d)' % code)
-        for leftover in (missing, missing + '.db'):
+        for leftover in (missing, missing + '.json', missing + '.db'):
             if os.path.exists(leftover):
                 os.unlink(leftover)
 
@@ -636,6 +657,90 @@ class Runner:
               name + ' --cc-subtitles 1: the timed text track is captioned')
         self.check_captions(name + ' --cc-subtitles 1', words, [(1.0, 2.5, 'From the MP4 track', [], [15])])
 
+    def output_files(self):
+        name = 'output-files'
+        print('== ' + name)
+        source = self.path('pal-out.mov')
+        self.ffmpeg('-f', 'lavfi', '-i', 'testsrc=size=720x576:rate=25', '-frames:v', '50',
+                    '-c:v', 'mjpeg', '-q:v', '3', '-timecode', '10:00:00:00', source)
+        self.write_text('pal-out.srt', PAL_SRT)
+        base = os.path.splitext(source)[0]
+        tbc, chroma, json_file, db_file = (base + suffix for suffix in ('.tbc', '_chroma.tbc', '.tbc.json', '.tbc.db'))
+        for leftover in (chroma, db_file):
+            if os.path.exists(leftover):
+                os.unlink(leftover)
+        caption = [(1.0, 1.8, 'PAL LINE 22', [], [15])]
+
+        dry = run([self.encoder, '--dry-run', source])
+        check('Output files: pal-out.tbc (composite), pal-out.tbc.json (JSON metadata)' in dry,
+              name + ': --dry-run names a composite TBC and JSON metadata by default')
+        dry = run([self.encoder, '--dry-run', '--output-mode', 'svideo', '--metadata-format', 'db', source])
+        check('Output files: pal-out.tbc (luma, syncs and VBI), pal-out_chroma.tbc (chroma), pal-out.tbc.db (SQLite metadata)' in dry,
+              name + ': --dry-run --output-mode svideo --metadata-format db names the luma and chroma TBCs and the SQLite file')
+
+        # The defaults: one composite TBC, its metadata in JSON
+        output, timecodes, words = self.encode(source, rate=25)
+        check(os.path.exists(json_file) and not os.path.exists(db_file) and not os.path.exists(chroma),
+              name + ': one composite TBC, with JSON metadata')
+        with open(json_file) as f:
+            parameters = json.load(f)
+        fields = len(parameters['fields'])
+        parameters = parameters['videoParameters']
+        check(parameters['numberOfSequentialFields'] == fields == 100,
+              name + ': the JSON metadata lists the 100 fields (numberOfSequentialFields %d, %d fields)'
+              % (parameters['numberOfSequentialFields'], fields))
+        self.check_timecodes(timecodes, 50, '10:00:00:00', 25, False, name)
+        self.check_captions(name, words, caption, rate=25)
+        frame_samples = 2 * parameters['fieldWidth'] * parameters['fieldHeight']
+
+        def first_frame(path):
+            with open(path, 'rb') as f:
+                return array.array('H', f.read(2 * frame_samples))
+        composite = first_frame(tbc)
+
+        # S-Video: the same signal in two TBCs, luma with the syncs and VBI,
+        # chroma centred on 0x7FFF. Each is truncated to a sample on its own,
+        # so where nothing is clipped they add up to the composite TBC, or 1
+        # below it.
+        output, timecodes, words = self.encode(source, '--output-mode', 'svideo', rate=25)
+        check(os.path.exists(chroma) and os.path.getsize(chroma) == os.path.getsize(tbc) == 50 * 2 * frame_samples,
+              name + ' svideo: luma and chroma TBCs of 50 frames each')
+        self.check_timecodes(timecodes, 50, '10:00:00:00', 25, False, name + ' svideo')
+        self.check_captions(name + ' svideo', words, caption, rate=25)
+        luma, chroma_samples = first_frame(tbc), first_frame(chroma)
+        clipped = (0x0100, 0xFEFF)
+        sums = collections.Counter(y + c - 0x7FFF - v for v, y, c in zip(composite, luma, chroma_samples)
+                                   if v not in clipped and y not in clipped and c not in clipped)
+        compared = sum(sums.values())
+        check(compared > 0.9 * frame_samples and set(sums) <= {-1, 0},
+              name + ' svideo: luma + chroma - 0x7FFF is the composite TBC or 1 below on all %d unclipped samples '
+              'of %d in the first frame (differences: %s)' % (compared, frame_samples, sorted(sums.items())[:6]))
+        check(max(chroma_samples) - min(chroma_samples) > 8192,
+              name + ' svideo: the chroma TBC carries the colour (range %d)' % (max(chroma_samples) - min(chroma_samples)))
+
+        # A composite encode removes the chroma TBC an S-Video encode left,
+        # which other tools would take for its chroma
+        output, _, _ = self.encode(source, rate=25)
+        check(not os.path.exists(chroma) and 'Removed' in output and 'pal-out_chroma.tbc' in output,
+              name + ': a composite encode removes the chroma TBC left from an S-Video encode, saying so')
+
+        # SQLite metadata; the JSON file left over goes the same way
+        output, timecodes, _ = self.encode(source, '--metadata-format', 'db', metadata='.tbc.db', rate=25)
+        check(os.path.exists(db_file) and not os.path.exists(json_file) and 'pal-out.tbc.json' in output,
+              name + ' --metadata-format db: SQLite metadata, the JSON file left over removed')
+        self.check_timecodes(timecodes, 50, '10:00:00:00', 25, False, name + ' --metadata-format db')
+
+        # A frame limit that ends before the first caption
+        output, timecodes, words = self.encode(source, '--frames', '20', rate=25)
+        check('none within the 20 frames encoded: the first is shown at frame 25 (1.0 s)' in output,
+              name + ' --frames 20: the encoder says the first caption comes after the frames encoded')
+        check(not decode_608(words)[0], name + ' --frames 20: no caption shown')
+        self.check_timecodes(timecodes, 20, '10:00:00:00', 25, False, name + ' --frames 20')
+
+        code, output = run_status([self.encoder, '--output-mode', 'cvbs', source, tbc, chroma])
+        check(code != 0 and '--output-mode svideo' in output,
+              name + ': a chroma TBC named with --output-mode cvbs is refused (exit code %d)' % code)
+
 
 def main():
     parser = argparse.ArgumentParser(description='Test tbc-chroma-encoder VBI insertion from video files')
@@ -650,7 +755,8 @@ def main():
     os.makedirs(args.work_dir, exist_ok=True)
 
     runner = Runner(args)
-    for case in (runner.dv_ntsc, runner.mpeg2_a53, runner.mov_pal, runner.hd_scc, runner.mkv_subtitles, runner.mp4_text):
+    for case in (runner.dv_ntsc, runner.mpeg2_a53, runner.mov_pal, runner.hd_scc, runner.mkv_subtitles, runner.mp4_text,
+                 runner.output_files):
         try:
             case()
         except Exception as error:  # report every case, not just the first to fail
