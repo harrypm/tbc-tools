@@ -97,10 +97,10 @@ def add_ldtool_opts(parent: argparse.ArgumentParser) -> None:
         action="store_true",
         default=False,
         help=(
-            "Run tbc-chroma-decoder full-frame mode.\\n"
+            "Run tbc-chroma-decoder full-frame mode.\n"
             "  - This is intended for full-frame 4fsc workflows in tools such as "
             "tbc-analyse."
-            "\\n\\n"
+            "\n\n"
         ),
     )
 
@@ -110,16 +110,16 @@ def add_ldtool_opts(parent: argparse.ArgumentParser) -> None:
         action="store_true",
         default=False,
         help=(
-            "Output the Rec.601 (D1) raster.\\n"
+            "Output the Rec.601 (D1) raster.\n"
             "  - Across: the active area of the TBC JSON, resampled to 720. "
-            "Nothing is added at the sides.\\n"
-            "  - PAL/SECAM/MESECAM: 720x576 with SAR 128/117\\n"
-            "  - NTSC/PAL-M: 720x486 with SAR 10/11, bottom field first\\n"
+            "Nothing is added at the sides.\n"
+            "  - PAL/SECAM/MESECAM: 720x576 with SAR 128/117\n"
+            "  - NTSC/PAL-M: 720x486 with SAR 10/11, bottom field first\n"
             "  - A reframed active range (--ffrl/--lfrl, or the TBC JSON's) "
             "keeps its lines in place in the raster; the lines it leaves out "
             "are black. Nothing is resampled vertically. --output-padding is "
             "ignored."
-            "\\n\\n"
+            "\n\n"
         ),
     )
 
