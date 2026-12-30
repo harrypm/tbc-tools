@@ -104,6 +104,7 @@ class Opts(argparse.Namespace):
     metadata: list[list[str]]
     metadata_file: list[Path]
     field_order: FieldOrder
+    line_double: bool
     force_anamorphic: bool
     force_black_level: tuple[int, int, int] | None
     hwaccel_device: str | None

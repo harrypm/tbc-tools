@@ -192,7 +192,9 @@ class ProgressHandler:
         """
         procs = [p for p in self._procs if p.wrapper.process_name is ProcessName.FFMPEG]
         parser = procs[0].output_parser if procs else None
-        total = self._state.total_frames
+        # FFmpeg counts its output frames: two to each frame when it splits
+        # progressive fields.
+        total = self._state.total_frames * (2 if self._state.separates_fields else 1)
         if parser is None or total <= 0 or parser.tracked_value <= 0:
             return ""
 

@@ -310,8 +310,8 @@ class ProgramState:
         return DEFAULT_PADDING
 
     @cached_property
-    def source_field_order(self) -> FieldOrder:
-        """Derive the output field order (TFF/BFF) from the source + output framing.
+    def woven_field_order(self) -> FieldOrder:
+        """Derive the field order (TFF/BFF) of the decoder's weaved frames.
 
         Replicates tbc-chroma-decoder's OutputWriter field-order logic
         (outputwriter.cpp:174): the weaved frame is TFF when
@@ -327,6 +327,30 @@ class ProgramState:
         )
         is_tff = compute_is_tff(first, top_pad_lines)
         return FieldOrder.TFF if is_tff else FieldOrder.BFF
+
+    @cached_property
+    def source_field_order(self) -> FieldOrder:
+        """Return the field order ``--field-order auto`` resolves to.
+
+        Progressive video (videoParameters.scanType "progressive") is PROG:
+        each field is a picture of its own. Interlaced video takes the weaved
+        frames' TFF/BFF.
+        """
+        if self.tbc_json.is_progressive:
+            return FieldOrder.PROG
+        return self.woven_field_order
+
+    @cached_property
+    def separates_fields(self) -> bool:
+        """Return whether the export splits the weaved frames into their fields.
+
+        Progressive video exports each field as a frame, at the field rate,
+        unless --field-order tff/bff asks for the weaved frames.
+        """
+        field_order = self.opts.field_order
+        if field_order is FieldOrder.AUTO:
+            field_order = self.source_field_order
+        return self.tbc_json.is_progressive and field_order is FieldOrder.PROG
 
     @cached_property
     def output_line_map(self) -> tuple[int, int]:

@@ -71,6 +71,16 @@ FIXTURES = {
     # given VITC at test time (FIXTURE_VITC)
     "pal_yc5_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
     "ntsc_yc_vitc": ("src/tbc-video-export/tests/files", "ntsc_svideo", "NTSC"),
+    # marked progressive (240p/288p) in their metadata (FIXTURE_JSON_OVERRIDES):
+    # each field is exported as a frame of its own
+    "pal_cvbs_prog": ("src/tbc-video-export/tests/files", "pal_composite", "PAL"),
+    "ntsc_cvbs_prog": ("src/tbc-video-export/tests/files", "ntsc_composite", "NTSC"),
+    "pal_yc5_prog": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    "ntsc_yc_prog": ("src/tbc-video-export/tests/files", "ntsc_svideo", "NTSC"),
+    # each field one flat level, rising field by field (build_field_ramp), mono
+    # decoded: shows the order and integrity of the split pictures
+    "pal_ramp_prog": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL", (".tbc.json",)),
+    "ntsc_ramp_prog": ("src/tbc-video-export/tests/files", "ntsc_composite", "NTSC", (".tbc.json",)),
 }
 
 
@@ -120,13 +130,38 @@ def build_secam_composite(rel_dir: Path, base: str, dest: Path):
     (dest / f"{base}.tbc").write_bytes(out.tobytes())
 
 
-FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite}
+def build_field_ramp(rel_dir: Path, base: str, dest: Path):
+    """A TBC whose every field is one flat level, rising field by field from
+    25% to 85% of black-white, so an export shows which captured field each
+    output picture came from (checked with "field_ramp")."""
+    from array import array
+    params = json.loads((rel_dir / f"{base}.tbc.json").read_text())["videoParameters"]
+    field_samples = params["fieldWidth"] * params["fieldHeight"]
+    fields = (rel_dir / f"{base}.tbc").stat().st_size // (2 * field_samples)
+    black, white = params["black16bIre"], params["white16bIre"]
+    out = array("H")
+    for index in range(fields):
+        level = round(black + (white - black) * (0.25 + 0.6 * index / max(1, fields - 1)))
+        out.extend([level] * field_samples)
+    if sys.byteorder != "little":
+        out.byteswap()
+    (dest / f"{base}.tbc").write_bytes(out.tobytes())
+
+
+FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite,
+                    "pal_ramp_prog": build_field_ramp, "ntsc_ramp_prog": build_field_ramp}
 
 # videoParameters overrides written into a fixture's copied .tbc.json
 FIXTURE_JSON_OVERRIDES = {
     "pal_yc_mono": {"chromaDecoder": "mono"},
     # reframed in tbc-analyse: frame lines 50-599 of the D1 raster's 44-619
     "pal_yc_reframed": {"firstActiveFrameLine": 50, "lastActiveFrameLine": 600},
+    "pal_cvbs_prog": {"scanType": "progressive"},
+    "ntsc_cvbs_prog": {"scanType": "progressive"},
+    "pal_yc5_prog": {"scanType": "progressive"},
+    "ntsc_yc_prog": {"scanType": "progressive"},
+    "pal_ramp_prog": {"scanType": "progressive", "chromaDecoder": "mono"},
+    "ntsc_ramp_prog": {"scanType": "progressive", "chromaDecoder": "mono"},
 }
 # VITC written into both fields of each frame: (timecode per frame, frames per second)
 FIXTURE_VITC = {
@@ -333,7 +368,8 @@ class Env:
         missing = []
         for key, (rel_dir, base, _system, *only) in FIXTURES.items():
             # Y/C fixtures need their chroma TBC; all need the TBC + metadata.
-            required = (".tbc", ".tbc.json") + (("_chroma.tbc",) if key.endswith("_yc") or key in FIXTURE_BUILDERS else ())
+            required = (".tbc", ".tbc.json") + (("_chroma.tbc",) if key.endswith("_yc")
+                                                or FIXTURE_BUILDERS.get(key) is build_secam_composite else ())
             missing += [str(Path(rel_dir) / (base + suffix)) for suffix in required
                         if not (self.source / rel_dir / (base + suffix)).is_file()]
             dest = self.fixtures / key
@@ -403,7 +439,7 @@ def run_bytes(cmd):
 def probe(env: Env, path: Path):
     cmd = env.ffprobe + ["-v", "error", "-count_frames", "-show_entries",
            "format=format_name:stream=codec_type,codec_name,width,height,pix_fmt,field_order,display_aspect_ratio,"
-           "nb_read_frames,sample_rate,channels", "-of", "json", str(path)]
+           "r_frame_rate,nb_read_frames,sample_rate,channels", "-of", "json", str(path)]
     code, out, err = run(cmd, os.environ, None, 300)
     if code != 0:
         raise AssertionError(f"ffprobe failed on {path.name}: {err.strip()}")
@@ -504,6 +540,25 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
         problems.append(f"height {height}, expected >= {expect['min_height']}")
     if expect.get("dar") and video.get("display_aspect_ratio") != expect["dar"]:
         problems.append(f"display aspect {video.get('display_aspect_ratio')}, expected {expect['dar']}")
+    if expect.get("dar_near"):
+        # the picture's shape, to within the container's rounding of it
+        num, _, den = (video.get("display_aspect_ratio") or "0:1").partition(":")
+        dar = int(num) / int(den or 1) if num.isdigit() and den.isdigit() and int(den) else 0.0
+        if abs(dar - expect["dar_near"]) > 0.01:
+            problems.append(f"display aspect {video.get('display_aspect_ratio')} ({dar:.4f}), "
+                            f"expected about {expect['dar_near']:.4f}")
+    if expect.get("rate"):
+        # compared as numbers: Matroska's millisecond timestamps make a short
+        # 59.94 Hz clip probe as 19001/317 rather than 60000/1001
+        def as_rate(text):
+            num, _, den = (text or "0/1").partition("/")
+            try:
+                return float(num) / float(den or 1)
+            except (ValueError, ZeroDivisionError):
+                return 0.0
+        got, want = as_rate(video.get("r_frame_rate")), as_rate(expect["rate"])
+        if abs(got - want) > want * 0.001:
+            problems.append(f"frame rate {video.get('r_frame_rate')} ({got:.3f}), expected {expect['rate']}")
     pix_fmt = video.get("pix_fmt", "")
     if expect.get("pix_fmt_has") and expect["pix_fmt_has"] not in pix_fmt:
         problems.append(f"pix_fmt {pix_fmt} lacks '{expect['pix_fmt_has']}'")
@@ -560,6 +615,39 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
                 set(black) & {top, height - bottom - 1}):
             problems.append(f"black lines {black[:12]}{'...' if len(black) > 12 else ''} ({len(black)}), "
                             f"expected the first {top} and the last {bottom} only")
+    if expect.get("field_ramp"):
+        # build_field_ramp fixture: every output picture must be one captured
+        # field (a single level, padding lines aside) and the pictures must
+        # come in capture order (levels rising)
+        code, raw = run_bytes(env.ffmpeg + ["-v", "error", "-i", str(main), "-vf", "format=gray",
+                                            "-f", "rawvideo", "-"])
+        size = width * height
+        levels = []
+        for index in range(len(raw) // size if size and code == 0 else 0):
+            picture = raw[index * size:(index + 1) * size]
+            rows = sorted(sum(picture[y * width:(y + 1) * width]) / width for y in range(height))
+            rows = [r for r in rows if r > 40]  # black lines (blanking, D1 raster, padding)
+            # another field's lines would sit 14+ levels away on half the
+            # picture; a lossy codec only blurs the lines next to black ones
+            median = rows[len(rows) // 2] if rows else 0
+            off_level = [r for r in rows if abs(r - median) > 6]
+            if not rows or len(off_level) > len(rows) // 10:
+                problems.append(f"picture {index + 1} mixes fields ({len(off_level)} of {len(rows)} "
+                                f"lines away from level {median:.0f})")
+                break
+            levels.append(median)
+        if not levels and not problems:
+            problems.append(f"could not extract pictures for the field-order check (ffmpeg exit {code})")
+        elif any(b - a < 5 for a, b in zip(levels, levels[1:])):
+            problems.append("pictures out of capture order, levels "
+                            + ", ".join(f"{level:.0f}" for level in levels))
+        if expect.get("field_ramp_must_fail"):
+            # negative control: the check must catch this export
+            wanted = expect["field_ramp_must_fail"]
+            caught = [p for p in problems if wanted in p]
+            problems = [p for p in problems if wanted not in p]
+            if not caught:
+                problems.append(f"field-order check did not report '{wanted}': the check is not sensitive")
     if expect.get("bars"):
         bars = bar_problems(env, main, expect["bars"])
         if expect.get("bars_must_fail"):
@@ -762,6 +850,68 @@ def cli_cases(env: Env, level: str):
         ("secam-bars-check-rejects-luma-only", "secam_yc", ["--length", "2", "--luma-only"],
          {"bars": "etienne", "bars_must_fail": True}),
     ]
+    # Progressive video (scanType "progressive"): each field a progressive
+    # frame at the field rate, as tall as a field (or line doubled), the
+    # picture keeping the shape the weaved export gives it; --field-order
+    # tff/bff weaves it as before. Display aspects: PAL 928x576 at 259:311,
+    # NTSC 760x488 at 352:413, NTSC D1 720x486 at 10:11.
+    option_cases += [
+        ("progressive-pal", "pal_cvbs_prog", [],
+         {"height": 288, "field_order": "progressive", "frames": 2, "rate": "50/1", "dar_near": 1.3417}),
+        ("progressive-ntsc", "ntsc_cvbs_prog", [],
+         {"height": 244, "field_order": "progressive", "frames": 2, "rate": "60000/1001", "dar_near": 1.3273}),
+        ("progressive-line-double", "pal_yc5_prog", ["--line-double", "--length", "5"],
+         {"height": 576, "field_order": "progressive", "frames": 10, "rate": "50/1", "dar_near": 1.3417}),
+        # Y/C: the luma and chroma TBCs merged, then split
+        ("progressive-yc", "ntsc_yc_prog", [],
+         {"height": 244, "field_order": "progressive", "frames": 2, "rate": "60000/1001", "dar_near": 1.3273}),
+        ("progressive-yc-two-step", "ntsc_yc_prog", ["--two-step"],
+         {"height": 244, "field_order": "progressive", "frames": 2, "rate": "60000/1001"}),
+        # 243 lines, padded to 244 for 4:2:2
+        ("progressive-d1-ntsc", "ntsc_cvbs_prog", ["--d1"],
+         {"width": 720, "height": 244, "field_order": "progressive", "frames": 2, "dar_near": 1.3468}),
+        ("progressive-d1-pal-line-double", "pal_cvbs_prog", ["--d1", "--line-double"],
+         {"width": 720, "height": 576, "field_order": "progressive", "frames": 2, "dar_near": 1.3675}),
+        ("progressive-prores", "pal_cvbs_prog", ["--profile", "prores_hq"],
+         {"codec": "prores", "ext": "mov", "field_order": "progressive", "frames": 2, "rate": "50/1"}),
+        ("progressive-mxf", "pal_cvbs_prog", ["--profile", "prores_hq", "--profile-container", "mxf"],
+         {"codec": "prores", "ext": "mxf", "field_order": "progressive", "frames": 2}),
+        ("progressive-h265", "ntsc_cvbs_prog", ["--profile", "h265"],
+         {"codec": "hevc", "field_order": "progressive", "frames": 2, "rate": "60000/1001"}),
+        ("progressive-web", "ntsc_cvbs_prog", ["--profile", "h264_web"],
+         {"codec": "h264", "field_order": "progressive", "frames": 2, "rate": "60000/1001"}),
+        ("progressive-two-step", "pal_yc5_prog", ["--two-step", "--length", "5"],
+         {"height": 288, "field_order": "progressive", "frames": 10, "rate": "50/1"}),
+        ("progressive-weaved", "pal_cvbs_prog", ["--field-order", "tff"],
+         {"height": 576, "field_order": TFF_ORDERS, "frames": 1, "rate": "25/1"}),
+    ]
+    # Capture order and whole fields, in each framing (the weave's parity
+    # differs between them: NTSC active area and D1 start on opposite fields)
+    ramp = {"field_order": "progressive", "field_ramp": True}
+    pal_ramp, ntsc_ramp = ["--length", "5", "--no-dropout-correct"], ["--no-dropout-correct"]
+    option_cases += [
+        ("progressive-order-pal", "pal_ramp_prog", pal_ramp, {**ramp, "frames": 10, "height": 288}),
+        ("progressive-order-pal-d1", "pal_ramp_prog", pal_ramp + ["--d1"], {**ramp, "frames": 10, "height": 288}),
+        ("progressive-order-pal-vbi", "pal_ramp_prog", pal_ramp + ["--vbi"], {**ramp, "frames": 10}),
+        # 625 lines: fields of 313 (the second padded by a line), 314 for the codec
+        ("progressive-order-pal-full-frame", "pal_ramp_prog", pal_ramp + ["--full-frame"],
+         {**ramp, "frames": 10, "height": 314}),
+        ("progressive-order-pal-line-double", "pal_ramp_prog", pal_ramp + ["--line-double"],
+         {**ramp, "frames": 10, "height": 576}),
+        ("progressive-order-pal-two-step", "pal_ramp_prog", pal_ramp + ["--two-step"], {**ramp, "frames": 10}),
+        ("progressive-order-ntsc", "ntsc_ramp_prog", ntsc_ramp, {**ramp, "frames": 2}),
+        ("progressive-order-ntsc-d1", "ntsc_ramp_prog", ntsc_ramp + ["--d1"], {**ramp, "frames": 2}),
+        ("progressive-order-ntsc-vbi", "ntsc_ramp_prog", ntsc_ramp + ["--vbi"], {**ramp, "frames": 2}),
+        ("progressive-order-ntsc-full-frame", "ntsc_ramp_prog", ntsc_ramp + ["--full-frame"],
+         {**ramp, "frames": 2, "height": 264}),
+        ("progressive-order-ntsc-web", "ntsc_ramp_prog", ntsc_ramp + ["--profile", "h264_web"],
+         {**ramp, "frames": 2, "codec": "h264"}),
+        # negative controls: weaved fields and reversed pictures must be caught
+        ("progressive-order-check-weaved", "pal_ramp_prog", pal_ramp + ["--field-order", "tff"],
+         {"field_order": TFF_ORDERS, "frames": 5, "field_ramp": True, "field_ramp_must_fail": "mixes fields"}),
+        ("progressive-order-check-reversed", "pal_ramp_prog", pal_ramp + ["--append-video-filter", "reverse"],
+         {**ramp, "frames": 10, "field_ramp_must_fail": "out of capture order"}),
+    ]
     # MONO on a Y/C source exports the Y TBC only (luma mode) instead of erroring
     for fixture in ("pal_yc", "ntsc_yc", "secam_yc"):
         extra = ["--length", "2"] if fixture.startswith("secam") else []
@@ -800,7 +950,8 @@ def cli_cases(env: Env, level: str):
                 "mxf-interlace-d10-secam_yc", "mxf-web-stays-progressive", "d10-d1-pal", "d10-d1-ntsc", "mono-yc-luma-only-pal_yc", "mono-yc-luma-only-secam_yc", "secam-bars", "secam-bars-web", "secam-bars-cvbs", "mesecam-bars",
                 "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "d1-pal-reframed", "vbi",
                 "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
-                "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined"}
+                "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined",
+                "progressive-pal", "progressive-line-double", "progressive-d1-ntsc", "progressive-weaved"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
         audio = expect.pop("_audio", 0)
@@ -1023,7 +1174,6 @@ def gui_cases(env: Env, level: str):
     # Windows/macOS), so match the argument pair, not one spelling
     ffv1_case("gui-yc-mono-luma-only", [], fixture="pal_yc_mono",
               expect={"gray": True}, expect_log_regex=[r"--chroma-decoder['\"]?\s+['\"]?mono\b"])
-
     # SECAM through the Export tab: composite path, ProRes, heavy dropout
     # correction, and the 10-bit/8-bit FFV1 choice, all colour-checked.
     secam_range = [("inPointSpinBox", 1), ("outPointSpinBox", 2)]

@@ -34,6 +34,7 @@ def validate_opts(
     _validate_luma_only_opts(parser, opts)
     _validate_video_format(parser, opts)
     _validate_decoder_opts(state, opts)
+    _validate_progressive_opts(state, opts)
 
 
 def valiate_metadata_file_exists(value: str) -> Path:
@@ -222,6 +223,29 @@ def _validate_luma_only_opts(parser: argparse.ArgumentParser, opts: Opts) -> Non
         parser.error(
             "arguments --chroma-decoder: not allowed with --luma-only or "
             "--luma-4fsc (redundant)"
+        )
+
+
+def _validate_progressive_opts(state: ProgramState, opts: Opts) -> None:
+    """Validate opts for progressive video exported a field to a frame."""
+    if not state.separates_fields:
+        if opts.line_double:
+            raise exceptions.InvalidOptsError(
+                "arguments --line-double: only for progressive video (TBC metadata "
+                "scanType progressive) exported a field to a frame"
+            )
+        return
+
+    if state.profile.video_profile.output_format == "mxf_d10":
+        raise exceptions.InvalidOptsError(
+            "D10 is interlaced video: export progressive video to it weaved, "
+            "with --field-order tff or bff"
+        )
+
+    if opts.reverse:
+        raise exceptions.InvalidOptsError(
+            "arguments --reverse: progressive fields are each a picture of their "
+            "own, with no field order to reverse"
         )
 
 

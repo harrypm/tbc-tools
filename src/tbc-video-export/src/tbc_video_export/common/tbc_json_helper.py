@@ -87,6 +87,15 @@ class TBCJsonHelper:
         return tape_format not in ("", "ld", "laserdisc", "laser disc")
 
     @cached_property
+    def is_progressive(self) -> bool:
+        """Return whether each field is a whole picture (240p/288p video).
+
+        videoParameters.scanType is "progressive" then (tape-decode's 240P/288P
+        profiles write it); metadata without scanType is interlaced.
+        """
+        return self._get_video_parameter("scanType") == "progressive"
+
+    @cached_property
     def git_branch(self) -> str | None:
         """Return decode git branch from videoParameters when available."""
         return self._get_video_parameter("gitBranch")

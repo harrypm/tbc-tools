@@ -36,6 +36,14 @@ class TestTBCJson:
         assert not TBCJsonHelper(None, '{"videoParameters":{"tapeFormat":"LaserDisc"}}').is_tape_source
         assert TBCJsonHelper(Path("tests/files/pal_svideo_5.tbc.json")).is_tape_source
 
+    def test_is_progressive(self) -> None:  # noqa: D102
+        # scanType "progressive" (tape-decode's 240p/288p profiles); none is interlaced
+        assert TBCJsonHelper(None, '{"videoParameters":{"scanType":"progressive"}}').is_progressive
+        assert not TBCJsonHelper(None, '{"videoParameters":{"scanType":"interlaced"}}').is_progressive
+        assert not TBCJsonHelper(None, '{"videoParameters":{}}').is_progressive
+        assert TBCJsonHelper(Path("tests/files/ntsc_composite_progressive.tbc.json")).is_progressive
+        assert not TBCJsonHelper(Path("tests/files/ntsc_composite.tbc.json")).is_progressive
+
     def test_video_system(self) -> None:  # noqa: D102
         json_data = '{"videoParameters":{"system":"PAL"}}'
         tbc_json = TBCJsonHelper(None, json_data)

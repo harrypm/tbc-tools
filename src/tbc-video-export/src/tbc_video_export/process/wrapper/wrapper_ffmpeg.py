@@ -309,7 +309,25 @@ class WrapperFFmpeg(Wrapper):
         _vf, _of = self._state.config.get_profile_filters(self._get_profile())
 
         # set video filters
-        video_filters.append(f"setfield={self._get_field_order()}")
+        if self._state.separates_fields:
+            # Progressive video: each weaved frame holds two whole pictures.
+            # Split them in the order they were captured (the weave's parity)
+            # at twice the frame rate, halving the pixel aspect ratio with the
+            # height so the picture keeps its shape. An odd frame height (a
+            # full frame) gets a line at the bottom to split evenly.
+            video_filters += [
+                "pad=iw:ceil(ih/2)*2",
+                f"setfield={self._state.woven_field_order.name.lower()}",
+                "separatefields",
+                "setsar=sar/2",
+            ]
+            if self._state.opts.line_double:
+                video_filters.append("scale=iw:ih*2:flags=neighbor")
+            video_filters.append("setfield=prog")
+            # The pictures are progressive already: nothing to deinterlace.
+            _vf = [f for f in _vf if not f.startswith("bwdif")]
+        else:
+            video_filters.append(f"setfield={self._get_field_order()}")
         video_filters += _vf
 
         # override profile colorlevels if set with opt
@@ -386,11 +404,17 @@ class WrapperFFmpeg(Wrapper):
             case _:
                 complex_filter = "[0:v]"
 
-                # luma step in two-step should only use setfield and setparams filters
+                # luma step in two-step should only use setfield and setparams
+                # filters (progressive fields are split in the merge step)
                 if self._is_two_step_luma_mode():
+                    field_order = (
+                        self._state.woven_field_order.name.lower()
+                        if self._state.separates_fields
+                        else self._get_field_order()
+                    )
                     video_filters_str = ",".join(
                         [
-                            f"setfield={self._get_field_order()}",
+                            f"setfield={field_order}",
                             self._get_setparams_filter(),
                         ]
                     )
@@ -470,9 +494,11 @@ class WrapperFFmpeg(Wrapper):
         if self._state.opts.export_metadata:
             return FlatList()
         start_frame = self._state.opts.start or 1
-        return FlatList(
-            ("-timecode", self._state.file_helper.tbc_json.get_timecode(start_frame))
-        )
+        timecode = self._state.file_helper.tbc_json.get_timecode(start_frame)
+        if self._state.separates_fields:
+            # Two output pictures to each frame the timecode counts.
+            timecode = f"{timecode[:-2]}{int(timecode[-2:]) * 2:02d}"
+        return FlatList(("-timecode", timecode))
 
     def _get_framerate(self) -> str:
         """Return rate based on video system."""
@@ -509,13 +535,22 @@ class WrapperFFmpeg(Wrapper):
         # The same filter also converts to the output pixel format. For 4:2:0
         # it must treat the chroma as interlaced only while the frames still
         # are: after a web profile's deinterlacer they are not (and 4:2:0
-        # cannot be made from the 243-line fields of a 486-line frame).
-        interlaced = "" if self._is_web_profile() else ":interl=1"
+        # cannot be made from the 243-line fields of a 486-line frame), and
+        # split progressive fields never were.
+        separated = self._state.separates_fields
+        interlaced = "" if self._is_web_profile() or separated else ":interl=1"
+        is_625 = self._state.video_system in (
+            VideoSystem.PAL,
+            VideoSystem.SECAM,
+            VideoSystem.MESECAM,
+        )
+        height, sar = (576, Fraction(128, 117)) if is_625 else (486, Fraction(10, 11))
+        if separated and not self._state.opts.line_double:
+            # A field of the D1 frame: half the lines, each twice as tall.
+            height, sar = height // 2, sar / 2
         return (
-            f"scale=720:576:flags=lanczos{interlaced},setsar=128/117"
-            if self._state.video_system
-            in (VideoSystem.PAL, VideoSystem.SECAM, VideoSystem.MESECAM)
-            else f"scale=720:486:flags=lanczos{interlaced},setsar=10/11"
+            f"scale=720:{height}:flags=lanczos{interlaced},"
+            f"setsar={sar.numerator}/{sar.denominator}"
         )
 
     def _is_web_profile(self) -> bool:
@@ -607,6 +642,28 @@ class WrapperFFmpeg(Wrapper):
         codec = self._get_video_profile().codec.lower()
         if opts is not None and codec == "ffv1" and self._state.opts.full_frame:
             opts = self._get_ffv1_full_frame_compatible_opts(opts)
+        if opts is not None and self._state.separates_fields:
+            # Split progressive fields are coded as progressive pictures:
+            # drop interlaced DCT/motion estimation and x265's interlace mode.
+            data = list(opts.data)
+            kept_opts: list = []
+            i = 0
+            while i < len(data):
+                if data[i] in ("-flags", "-x265-params") and i + 1 < len(data):
+                    value = str(data[i + 1])
+                    sep = "+" if data[i] == "-flags" else ":"
+                    kept = [
+                        v for v in value.split(sep) if v and v not in ("ildct", "ilme", "interlace=1")
+                    ]
+                    if kept:
+                        # A leading + adds the flags to the codec's defaults.
+                        lead = "+" if value.startswith("+") else ""
+                        kept_opts += [data[i], lead + sep.join(kept)]
+                    i += 2
+                else:
+                    kept_opts.append(data[i])
+                    i += 1
+            opts = FlatList(kept_opts) if kept_opts else None
 
         # Signal the source colour system (PAL/NTSC/SECAM) in the stream where
         # the codec carries it. x264/x265 take it inside their -params string,

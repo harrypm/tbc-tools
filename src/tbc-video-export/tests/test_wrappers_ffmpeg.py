@@ -859,7 +859,127 @@ class TestWrappersFFmpeg:
         ),
     ]
 
-    test_cases = general_cases + hwaccel_cases + bitdepth_cases + filter_cases + video_format_cases
+    # Progressive video (videoParameters.scanType "progressive"): each weaved
+    # frame is split back into its two pictures, exported as progressive
+    # frames at the field rate.
+    ntsc_progressive = ["--input-tbc-json", str(get_path("ntsc_composite_progressive.tbc.json"))]
+    pal_progressive = ["--input-tbc-json", str(get_path("pal_composite_progressive.tbc.json"))]
+    progressive_cases = [
+        WrapperTestCase(
+            id="progressive splits the fields (ntsc)",
+            input_tbc=f"{get_path('ntsc_composite')}.tbc",
+            input_opts=ntsc_progressive,
+            expected_str=["[0:v]pad=iw:ceil(ih/2)*2,setfield=tff,separatefields,setsar=sar/2,setfield=prog,"],
+            unexpected_str=["scale=iw:ih*2"],
+        ),
+        WrapperTestCase(
+            id="progressive splits the fields in their weave's order (pal bff)",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[*pal_progressive, "--first-active-frame-line", "45", "--last-active-frame-line", "621"],
+            expected_str=["setfield=bff,separatefields,setsar=sar/2,setfield=prog,"],
+        ),
+        WrapperTestCase(
+            id="progressive line double",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[*pal_progressive, "--line-double"],
+            expected_str=["separatefields,setsar=sar/2,scale=iw:ih*2:flags=neighbor,setfield=prog,"],
+        ),
+        WrapperTestCase(
+            id="progressive weaved with an explicit field order",
+            input_tbc=f"{get_path('ntsc_composite')}.tbc",
+            input_opts=[*ntsc_progressive, "--field-order", "bff"],
+            expected_str=["[0:v]setfield=bff,"],
+            unexpected_str=["separatefields"],
+        ),
+        WrapperTestCase(
+            id="interlaced is not split with --field-order prog",
+            input_tbc=f"{get_path('ntsc_composite')}.tbc",
+            input_opts=["--field-order", "prog"],
+            expected_str=["[0:v]setfield=prog,"],
+            unexpected_str=["separatefields"],
+        ),
+        WrapperTestCase(
+            id="line double on interlaced video (exception)",
+            input_tbc=f"{get_path('pal_svideo')}.tbc",
+            input_opts=["--line-double"],
+            expected_exc=pytest.raises(exceptions.InvalidOptsError),
+        ),
+        WrapperTestCase(
+            id="line double on weaved progressive video (exception)",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[*pal_progressive, "--field-order", "tff", "--line-double"],
+            expected_exc=pytest.raises(exceptions.InvalidOptsError),
+        ),
+        WrapperTestCase(
+            id="progressive to d10 (exception)",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[*pal_progressive, "--profile", "d10"],
+            expected_exc=pytest.raises(exceptions.InvalidOptsError),
+        ),
+        WrapperTestCase(
+            id="progressive with reverse (exception)",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[*pal_progressive, "--reverse", "--no-dropout-correct"],
+            expected_exc=pytest.raises(exceptions.InvalidOptsError),
+        ),
+        WrapperTestCase(
+            id="progressive web profile does not deinterlace",
+            input_tbc=f"{get_path('ntsc_composite')}.tbc",
+            input_opts=[*ntsc_progressive, "--profile", "h264_web"],
+            expected_str=["separatefields"],
+            unexpected_str=["bwdif"],
+        ),
+        WrapperTestCase(
+            id="progressive prores without interlaced coding",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[*pal_progressive, "--profile", "prores_hq"],
+            expected_opts=[{"-profile:v", "3", "-vendor", "apl0"}],
+            unexpected_opts=[{"-flags"}],
+        ),
+        WrapperTestCase(
+            id="progressive h265 without interlace mode",
+            input_tbc=f"{get_path('ntsc_composite')}.tbc",
+            input_opts=[*ntsc_progressive, "--profile", "h265"],
+            expected_opts=[{"-x265-params", "videoformat=ntsc"}],
+            unexpected_str=["interlace=1"],
+        ),
+        WrapperTestCase(
+            id="progressive d1 is a field of the d1 frame (ntsc)",
+            input_tbc=f"{get_path('ntsc_composite')}.tbc",
+            input_opts=[*ntsc_progressive, "--d1"],
+            expected_str=["scale=720:243:flags=lanczos,setsar=5/11"],
+            unexpected_str=["interl=1"],
+        ),
+        WrapperTestCase(
+            id="progressive d1 line doubled (pal)",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[*pal_progressive, "--d1", "--line-double"],
+            expected_str=["scale=720:576:flags=lanczos,setsar=128/117"],
+            unexpected_str=["interl=1"],
+        ),
+        WrapperTestCase(
+            id="progressive two-step luma keeps the weave",
+            input_tbc=f"{get_path('pal_svideo')}.tbc",
+            input_opts=[
+                "--two-step",
+                "--input-tbc-json",
+                str(get_path("pal_composite_progressive.tbc.json")),
+            ],
+            tbc_type=TBCType.LUMA,
+            export_mode=ExportMode.LUMA,
+            expected_str=[f"[0:v]setfield=tff,{pal_setparams}[v_output]"],
+            unexpected_str=["separatefields"],
+        ),
+    ]
+
+    test_cases = (
+        general_cases
+        + hwaccel_cases
+        + bitdepth_cases
+        + filter_cases
+        + video_format_cases
+        + progressive_cases
+    )
 
     @pytest.mark.parametrize(
         "test_case",

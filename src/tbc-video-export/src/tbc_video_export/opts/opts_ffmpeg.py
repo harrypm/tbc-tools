@@ -107,11 +107,28 @@ def add_ffmpeg_opts(parent: argparse.ArgumentParser) -> None:
         help=(
             "Set a field order. (default: auto - derived from the source\n"
             "  TBC metadata and output framing, matching the chroma decoder's\n"
-            "  weaved field order; use tff/bff to override, prog for progressive)"
+            "  weaved field order; use tff/bff to override, prog for progressive)\n"
+            "  - Progressive video (240p/288p, TBC metadata scanType progressive)\n"
+            "    resolves to prog: each field is exported as a frame of its own at\n"
+            "    the field rate. tff/bff export it weaved into interlaced frames."
             "\n\n"
             "Available formats:\n  "
             + "\n  ".join(f"{e.name.lower()!s:<5s} {e.value}" for e in FieldOrder)
             + "\n\n"
+        ),
+    )
+
+    ffmpeg_opts.add_argument(
+        "--line-double",
+        action="store_true",
+        default=False,
+        help=(
+            "Double the lines of progressive video's fields. (default: no)\n"
+            "  - Each 240/288-line field is exported as a 480/576-line frame,\n"
+            "    every line repeated (nearest neighbour), for players and editors\n"
+            "    that handle 240/288-line video poorly.\n"
+            "  - Only for progressive video exported a field to a frame."
+            "\n\n"
         ),
     )
 
