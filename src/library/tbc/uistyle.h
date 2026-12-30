@@ -164,10 +164,25 @@ inline bool systemPrefersDarkTheme()
 // switchover; the authoritative re-assert lives in ThemedApplication::event()).
 // The stock palettes remain authoritative either way; follow-system mode only
 // READS the OS colour scheme via styleHints() to choose between them.
+//
+// On Linux it also has file dialogs come from the desktop itself. Left alone,
+// Qt shows the GTK file chooser of the GTK it was built with (the bundled
+// one), which is not the desktop's: on Linux Mint it lacks Mint's own picker,
+// its theme and its bookmarks. The "xdgdesktopportal" platform theme asks the
+// desktop's portal service for the dialog instead, and is otherwise the theme
+// Qt would have picked (where there is no portal, so is the dialog). A
+// desktop default that Qt 6 has no theme for ("gtk2", set by Mint for Qt 5)
+// counts as no choice; any other QT_QPA_PLATFORMTHEME the user set is kept.
 inline void prepareStockThemeEnvironment()
 {
     QGuiApplication::setDesktopSettingsAware(false);
     normalizeUnsupportedStyleOverrideToFusion();
+#if defined(Q_OS_LINUX)
+    const QByteArray platformTheme = qgetenv("QT_QPA_PLATFORMTHEME").trimmed().toLower();
+    if (platformTheme.isEmpty() || platformTheme == "gtk2" || platformTheme == "gtk3") {
+        qputenv("QT_QPA_PLATFORMTHEME", QByteArrayLiteral("xdgdesktopportal"));
+    }
+#endif
 }
 
 inline void enforceInputWidgetContrast(QApplication &application)
