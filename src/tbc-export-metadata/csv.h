@@ -26,8 +26,22 @@
 #define CSV_H
 
 #include <QString>
+#include <QVector>
 
 #include "tbcmetadata.h"
+
+struct UserMarker
+{
+    qint32 frame = -1;
+    QString comment;
+};
+
+/*!
+    Every user marker in the metadata (the UserMarkersJson list plus the
+    legacy single marker), one per frame, sorted by frame.
+*/
+QVector<UserMarker> userMarkersFromVideoParameters(const TbcMetaData::VideoParameters &videoParameters,
+                                                   qint32 totalFrames);
 
 /*!
     Write the per-field VITS metrics as a CSV file.

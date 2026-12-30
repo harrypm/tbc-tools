@@ -24,6 +24,7 @@
 
 #include "ffmetadata.h"
 
+#include "csv.h"
 #include "navigation.h"
 #include "timecodestream.h"
 
@@ -250,8 +251,10 @@ bool writeFfmetadata(TbcMetaData &metaData,
         }
     }
 
-    if (videoParameters.userMarkerSelection > 0) {
-        const qint32 markerFrame = videoParameters.userMarkerSelection;
+    // Every user marker (tbc-analyse's marker list, not only the legacy single
+    // marker, which holds just the first one)
+    for (const UserMarker &marker : userMarkersFromVideoParameters(videoParameters, metaData.getNumberOfFrames())) {
+        const qint32 markerFrame = marker.frame;
         qint32 markerStartField = 0;
         qint32 markerEndFieldExclusive = 0;
         if (getFieldRangeForFrames(metaData,
@@ -262,7 +265,7 @@ bool writeFfmetadata(TbcMetaData &metaData,
             FfmetadataChapter markerChapter;
             markerChapter.startField = markerStartField;
             markerChapter.endFieldExclusive = markerEndFieldExclusive;
-            markerChapter.comment = videoParameters.userMarkerComment.trimmed();
+            markerChapter.comment = marker.comment.trimmed();
             markerChapter.title = markerChapter.comment.isEmpty()
                                       ? QStringLiteral("User Marker (%1)").arg(markerFrame)
                                       : markerChapter.comment;
