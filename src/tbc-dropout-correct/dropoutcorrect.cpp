@@ -524,7 +524,8 @@ void DropOutCorrect::correctDropOut(const DropOutLocation &dropOut,
         }
         filterLineBuf();
         for (qint32 pixel = dropOut.startx; pixel < dropOut.endx; pixel++) {
-            targetLine[pixel] += chromaLine[pixel] - lineBuf[pixel];
+            const int mixed = targetLine[pixel] + chromaLine[pixel] - lineBuf[pixel];
+            targetLine[pixel] = qBound(0, mixed, 65535);
         }
     }
 
