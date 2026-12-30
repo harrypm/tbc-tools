@@ -17,10 +17,15 @@
 #include "e2eexportdriver.h"
 
 #include <QAbstractButton>
+#include <QAbstractSlider>
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
+#include <QDoubleSpinBox>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -77,6 +82,41 @@ const QStringList kDefaultForbiddenLogPatterns = {
     QStringLiteral("timed out"),
 };
 
+// A control under root by objectName, by "text=<button text>" (code-made
+// check boxes, radios and buttons have no objectName) or by "<Class>:<n>",
+// the n-th widget of that class in findChildren order as a "describe" step
+// lists it. A visible text match wins over a hidden one.
+QWidget *findControl(QWidget *root, const QString &name)
+{
+    if (name.startsWith(QStringLiteral("text="))) {
+        const QString text = name.mid(5);
+        QWidget *hidden = nullptr;
+        for (QAbstractButton *button : root->findChildren<QAbstractButton *>()) {
+            if (button->text().remove(QLatin1Char('&')) == text) {
+                if (button->isVisibleTo(root)) {
+                    return button;
+                }
+                hidden = hidden ? hidden : button;
+            }
+        }
+        return hidden;
+    }
+    const int colon = name.indexOf(QLatin1Char(':'));
+    if (colon > 0) {
+        bool ok = false;
+        const int wanted = name.mid(colon + 1).toInt(&ok);
+        const QByteArray className = name.left(colon).toLatin1();
+        int index = 0;
+        for (QWidget *widget : root->findChildren<QWidget *>()) {
+            if (ok && widget->inherits(className.constData()) && index++ == wanted) {
+                return widget;
+            }
+        }
+        return nullptr;
+    }
+    return root->findChild<QWidget *>(name);
+}
+
 } // namespace
 
 E2EExportDriver::E2EExportDriver(QWidget *mainWindowParam, Mode modeParam,
@@ -89,7 +129,7 @@ E2EExportDriver::E2EExportDriver(QWidget *mainWindowParam, Mode modeParam,
 
 void E2EExportDriver::start()
 {
-    if (mode == Mode::Export) {
+    if (mode != Mode::ListOptions) {
         QFile specFile(path);
         if (!specFile.open(QIODevice::ReadOnly)) {
             QTextStream(stderr) << "e2e: cannot read spec " << path << "\n";
@@ -134,6 +174,28 @@ void E2EExportDriver::handleModal()
     record.insert(QStringLiteral("state"), state == State::WaitingForSource ? QStringLiteral("startup")
                                                                             : QStringLiteral("export"));
 
+    // Capture: a step that opens a modal window can name a picture of it
+    // ("file") and, for a message box, the button to press ("answer").
+    if (mode == Mode::Capture && !captureModalFile.isEmpty()) {
+        const QString file = QDir(spec.value(QStringLiteral("out_dir")).toString()).filePath(captureModalFile);
+        QDir().mkpath(QFileInfo(file).absolutePath());
+        if (modal->grab().save(file)) {
+            capturedFiles.append(file);
+        }
+        record.insert(QStringLiteral("picture"), file);
+        captureModalFile.clear();
+        if (!qobject_cast<QMessageBox *>(modal)) {
+            record.insert(QStringLiteral("action"), QStringLiteral("closed after picture"));
+            modals.append(record);
+            if (auto *dlg = qobject_cast<QDialog *>(modal)) {
+                dlg->reject();
+            } else {
+                modal->close();
+            }
+            return;
+        }
+    }
+
     // Pictures for release notes and documentation: each dialog as shown
     const QString screenshotDir = spec.value(QStringLiteral("screenshots")).toString();
     if (!screenshotDir.isEmpty()) {
@@ -162,9 +224,18 @@ void E2EExportDriver::handleModal()
     record.insert(QStringLiteral("text"), box->text());
     record.insert(QStringLiteral("informative"), box->informativeText());
     QAbstractButton *answer = nullptr;
+    if (mode == Mode::Capture && !captureModalAnswer.isEmpty()) {
+        for (QAbstractButton *button : box->buttons()) {
+            if (button->text().remove(QLatin1Char('&')) == captureModalAnswer) {
+                answer = button;
+            }
+        }
+    }
     // Yes/No boxes are confirmations (overwrite, lossy ProRes) whatever their
     // icon; plain warnings/errors are failures.
-    if (box->icon() == QMessageBox::Question || box->button(QMessageBox::Yes)) {
+    if (answer) {
+        record.insert(QStringLiteral("action"), captureModalAnswer);
+    } else if (box->icon() == QMessageBox::Question || box->button(QMessageBox::Yes)) {
         // Never accept startup prompts (plugin installs, updates); export
         // prompts (overwrite) follow the spec.
         const bool yes = state != State::WaitingForSource
@@ -229,66 +300,9 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         QTextStream(stderr) << "e2e: set " << name << " = "
                             << QString::fromUtf8(QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact))
                             << Qt::endl;
-        QWidget *widget = page->findChild<QWidget *>(name);
-        if (!widget) {
-            *errorMessage = QStringLiteral("no widget named '%1' on the page").arg(name);
+        if (!setControl(page, name, value, errorMessage)) {
             return false;
         }
-        if (!widget->isEnabled()) {
-            *errorMessage = QStringLiteral("widget '%1' is disabled; a user could not set it").arg(name);
-            return false;
-        }
-
-        if (auto *combo = qobject_cast<QComboBox *>(widget)) {
-            const QString wanted = value.toString();
-            int index = -1;
-            for (int i = 0; i < combo->count() && index < 0; ++i) {
-                if (combo->itemData(i).toString() == wanted) {
-                    index = i;
-                }
-            }
-            if (index < 0) {
-                index = combo->findText(wanted);
-            }
-            if (index < 0) {
-                QStringList available;
-                for (int i = 0; i < combo->count(); ++i) {
-                    available << QStringLiteral("%1 [%2]").arg(combo->itemText(i), combo->itemData(i).toString());
-                }
-                *errorMessage = QStringLiteral("combo '%1' has no item '%2' (available: %3)")
-                                    .arg(name, wanted, available.join(QStringLiteral(", ")));
-                return false;
-            }
-            const auto *model = qobject_cast<QStandardItemModel *>(combo->model());
-            if (model && model->item(index) && !model->item(index)->isEnabled()) {
-                *errorMessage = QStringLiteral("combo '%1' item '%2' is disabled; a user could not pick it")
-                                    .arg(name, wanted);
-                return false;
-            }
-            combo->setCurrentIndex(index);
-        } else if (auto *spin = qobject_cast<QSpinBox *>(widget)) {
-            const int wanted = value.toInt();
-            if (wanted < spin->minimum() || wanted > spin->maximum()) {
-                *errorMessage = QStringLiteral("spin box '%1' value %2 outside [%3, %4]")
-                                    .arg(name).arg(wanted).arg(spin->minimum()).arg(spin->maximum());
-                return false;
-            }
-            spin->setValue(wanted);
-            Q_EMIT spin->editingFinished();
-        } else if (auto *line = qobject_cast<QLineEdit *>(widget)) {
-            line->setText(value.toString());
-            Q_EMIT line->textEdited(line->text());
-            Q_EMIT line->editingFinished();
-        } else if (auto *button = qobject_cast<QAbstractButton *>(widget); button && button->isCheckable()) {
-            if (button->isChecked() != value.toBool()) {
-                button->click();
-            }
-        } else {
-            *errorMessage = QStringLiteral("widget '%1' (%2) is not a settable control")
-                                .arg(name, QString::fromLatin1(widget->metaObject()->className()));
-            return false;
-        }
-        QCoreApplication::processEvents();
     }
 
     // "show_dialogs": buttons whose dialog is opened for its picture (the
@@ -341,6 +355,284 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         }
     }
     return true;
+}
+
+bool E2EExportDriver::setControl(QWidget *root, const QString &name, const QJsonValue &value, QString *errorMessage)
+{
+    QWidget *widget = findControl(root, name);
+    if (!widget) {
+        *errorMessage = QStringLiteral("no widget named '%1' on the page").arg(name);
+        return false;
+    }
+    if (!widget->isEnabled()) {
+        *errorMessage = QStringLiteral("widget '%1' is disabled; a user could not set it").arg(name);
+        return false;
+    }
+
+    if (auto *combo = qobject_cast<QComboBox *>(widget)) {
+        const QString wanted = value.toString();
+        int index = -1;
+        for (int i = 0; i < combo->count() && index < 0; ++i) {
+            if (combo->itemData(i).toString() == wanted) {
+                index = i;
+            }
+        }
+        if (index < 0) {
+            index = combo->findText(wanted);
+        }
+        if (index < 0) {
+            QStringList available;
+            for (int i = 0; i < combo->count(); ++i) {
+                available << QStringLiteral("%1 [%2]").arg(combo->itemText(i), combo->itemData(i).toString());
+            }
+            *errorMessage = QStringLiteral("combo '%1' has no item '%2' (available: %3)")
+                                .arg(name, wanted, available.join(QStringLiteral(", ")));
+            return false;
+        }
+        const auto *model = qobject_cast<QStandardItemModel *>(combo->model());
+        if (model && model->item(index) && !model->item(index)->isEnabled()) {
+            *errorMessage = QStringLiteral("combo '%1' item '%2' is disabled; a user could not pick it")
+                                .arg(name, wanted);
+            return false;
+        }
+        combo->setCurrentIndex(index);
+    } else if (auto *spin = qobject_cast<QSpinBox *>(widget)) {
+        const int wanted = value.toInt();
+        if (wanted < spin->minimum() || wanted > spin->maximum()) {
+            *errorMessage = QStringLiteral("spin box '%1' value %2 outside [%3, %4]")
+                                .arg(name).arg(wanted).arg(spin->minimum()).arg(spin->maximum());
+            return false;
+        }
+        spin->setValue(wanted);
+        Q_EMIT spin->editingFinished();
+    } else if (auto *doubleSpin = qobject_cast<QDoubleSpinBox *>(widget)) {
+        const double wanted = value.toDouble();
+        if (wanted < doubleSpin->minimum() || wanted > doubleSpin->maximum()) {
+            *errorMessage = QStringLiteral("spin box '%1' value %2 outside [%3, %4]")
+                                .arg(name).arg(wanted).arg(doubleSpin->minimum()).arg(doubleSpin->maximum());
+            return false;
+        }
+        doubleSpin->setValue(wanted);
+        Q_EMIT doubleSpin->editingFinished();
+    } else if (auto *slider = qobject_cast<QAbstractSlider *>(widget)) {
+        const int wanted = value.toInt();
+        if (wanted < slider->minimum() || wanted > slider->maximum()) {
+            *errorMessage = QStringLiteral("slider '%1' value %2 outside [%3, %4]")
+                                .arg(name).arg(wanted).arg(slider->minimum()).arg(slider->maximum());
+            return false;
+        }
+        slider->setValue(wanted);
+        Q_EMIT slider->sliderReleased();
+    } else if (auto *line = qobject_cast<QLineEdit *>(widget)) {
+        // toVariant(): a number ("value": 1501) types as "1501"; QJsonValue's
+        // toString() is empty for anything that is not a JSON string
+        line->setText(value.toVariant().toString());
+        Q_EMIT line->textEdited(line->text());
+        Q_EMIT line->editingFinished();
+    } else if (auto *button = qobject_cast<QAbstractButton *>(widget); button && button->isCheckable()) {
+        if (button->isChecked() != value.toBool()) {
+            button->click();
+        }
+    } else {
+        *errorMessage = QStringLiteral("widget '%1' (%2) is not a settable control")
+                            .arg(name, QString::fromLatin1(widget->metaObject()->className()));
+        return false;
+    }
+    QCoreApplication::processEvents();
+    return true;
+}
+
+void E2EExportDriver::runCaptureStep()
+{
+    const QJsonObject step = spec.value(QStringLiteral("steps")).toArray().at(captureStep).toObject();
+    const int number = ++captureStep;
+    const QString outDir = spec.value(QStringLiteral("out_dir")).toString();
+    QTextStream(stderr) << "capture: step " << number << " "
+                        << QString::fromUtf8(QJsonDocument(step).toJson(QJsonDocument::Compact)) << Qt::endl;
+
+    // "main", "viewer", or a top-level window (scope, dialog, tool) by class
+    // name, objectName or title; a visible one wins over a hidden one
+    const auto findWindow = [this](const QString &name) -> QWidget * {
+        if (name.isEmpty() || name == QStringLiteral("main")) {
+            return mainWindow;
+        }
+        if (name == QStringLiteral("viewer")) {
+            return mainWindow->findChild<QWidget *>(QStringLiteral("imageViewerLabel"));
+        }
+        QWidget *hidden = nullptr;
+        for (QWidget *window : QApplication::topLevelWidgets()) {
+            if (QString::fromLatin1(window->metaObject()->className()) == name || window->objectName() == name
+                || window->windowTitle() == name) {
+                if (window->isVisible()) {
+                    return window;
+                }
+                hidden = hidden ? hidden : window;
+            }
+        }
+        return hidden;
+    };
+
+    QString error;
+    QWidget *window = findWindow(step.value(QStringLiteral("window")).toString());
+    if (!window) {
+        error = QStringLiteral("no window '%1'").arg(step.value(QStringLiteral("window")).toString());
+    } else if (step.contains(QStringLiteral("set"))) {
+        setControl(window, step.value(QStringLiteral("set")).toString(), step.value(QStringLiteral("value")), &error);
+    } else if (step.contains(QStringLiteral("trigger"))) {
+        // a menu action by objectName or by its text without '&'
+        const QString name = step.value(QStringLiteral("trigger")).toString();
+        QAction *action = nullptr;
+        for (QAction *candidate : mainWindow->findChildren<QAction *>()) {
+            if (!action && (candidate->objectName() == name || candidate->text().remove(QLatin1Char('&')) == name)) {
+                action = candidate;
+            }
+        }
+        if (!action) {
+            error = QStringLiteral("no menu action '%1'").arg(name);
+        } else if (!action->isEnabled()) {
+            error = QStringLiteral("menu action '%1' is disabled; a user could not use it").arg(name);
+        } else {
+            captureModalFile = step.value(QStringLiteral("file")).toString();
+            captureModalAnswer = step.value(QStringLiteral("answer")).toString();
+            action->trigger();
+            captureModalFile.clear();
+            captureModalAnswer.clear();
+        }
+    } else if (step.contains(QStringLiteral("click"))) {
+        const QString name = step.value(QStringLiteral("click")).toString();
+        auto *button = qobject_cast<QAbstractButton *>(findControl(window, name));
+        if (!button) {
+            error = QStringLiteral("no button '%1'").arg(name);
+        } else if (!button->isEnabled()) {
+            error = QStringLiteral("button '%1' is disabled; a user could not click it").arg(name);
+        } else {
+            captureModalFile = step.value(QStringLiteral("file")).toString();
+            captureModalAnswer = step.value(QStringLiteral("answer")).toString();
+            button->click();
+            captureModalFile.clear();
+            captureModalAnswer.clear();
+        }
+    } else if (step.contains(QStringLiteral("tab"))) {
+        const QString name = step.value(QStringLiteral("tab")).toString();
+        bool found = false;
+        for (QTabWidget *tabs : window->findChildren<QTabWidget *>()) {
+            for (int index = 0; index < tabs->count() && !found; ++index) {
+                if (tabs->tabText(index).remove(QLatin1Char('&')) == name && tabs->isTabEnabled(index)) {
+                    tabs->setCurrentIndex(index);
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            error = QStringLiteral("no enabled tab '%1'").arg(name);
+        }
+    } else if (step.contains(QStringLiteral("resize"))) {
+        const QJsonArray size = step.value(QStringLiteral("resize")).toArray();
+        window->resize(size.at(0).toInt(), size.at(1).toInt());
+    } else if (step.contains(QStringLiteral("wait_ms"))) {
+        captureResumeAtMs = clock.elapsed() + step.value(QStringLiteral("wait_ms")).toInt();
+    } else if (step.contains(QStringLiteral("grab"))) {
+        QWidget *target = findWindow(step.value(QStringLiteral("grab")).toString());
+        const QString file = QDir(outDir).filePath(step.value(QStringLiteral("file")).toString());
+        QDir().mkpath(QFileInfo(file).absolutePath());
+        if (!target) {
+            error = QStringLiteral("no window '%1' to picture").arg(step.value(QStringLiteral("grab")).toString());
+        } else {
+            target->raise();
+            QCoreApplication::processEvents();
+            if (target->grab().save(file)) {
+                capturedFiles.append(file);
+            } else {
+                error = QStringLiteral("could not write %1").arg(file);
+            }
+        }
+    } else if (step.contains(QStringLiteral("describe"))) {
+        // Every control of a window with the name a "set"/"click" step can
+        // use for it, for writing specs: {"describe": "Window", "file": "x.json"}
+        QWidget *target = findWindow(step.value(QStringLiteral("describe")).toString());
+        if (!target) {
+            error = QStringLiteral("no window '%1' to describe").arg(step.value(QStringLiteral("describe")).toString());
+        } else {
+            QJsonArray controls;
+            for (QWidget *widget : target->findChildren<QWidget *>()) {
+                const bool control = qobject_cast<QAbstractButton *>(widget) || qobject_cast<QComboBox *>(widget)
+                                     || qobject_cast<QAbstractSpinBox *>(widget)
+                                     || qobject_cast<QAbstractSlider *>(widget) || qobject_cast<QLineEdit *>(widget)
+                                     || qobject_cast<QTabWidget *>(widget);
+                // index among widgets inheriting the same class, as findControl counts them
+                const QByteArray className = widget->metaObject()->className();
+                int index = 0;
+                for (QWidget *other : target->findChildren<QWidget *>()) {
+                    if (other == widget) {
+                        break;
+                    }
+                    index += other->inherits(className.constData()) ? 1 : 0;
+                }
+                if (!control) {
+                    continue;
+                }
+                QJsonObject entry{{QStringLiteral("name"), widget->objectName().isEmpty()
+                                                              ? QStringLiteral("%1:%2").arg(QString::fromLatin1(className)).arg(index)
+                                                              : widget->objectName()},
+                                  {QStringLiteral("class"), QString::fromLatin1(className)},
+                                  {QStringLiteral("enabled"), widget->isEnabled()},
+                                  {QStringLiteral("visible"), widget->isVisibleTo(target)}};
+                if (auto *button = qobject_cast<QAbstractButton *>(widget)) {
+                    entry.insert(QStringLiteral("text"), button->text());
+                    if (button->isCheckable()) {
+                        entry.insert(QStringLiteral("checked"), button->isChecked());
+                    }
+                } else if (auto *combo = qobject_cast<QComboBox *>(widget)) {
+                    QJsonArray items;
+                    for (int i = 0; i < combo->count(); ++i) {
+                        items.append(combo->itemText(i));
+                    }
+                    entry.insert(QStringLiteral("items"), items);
+                    entry.insert(QStringLiteral("current"), combo->currentText());
+                } else if (auto *spin = qobject_cast<QAbstractSpinBox *>(widget)) {
+                    entry.insert(QStringLiteral("value"), spin->text());
+                } else if (auto *slider = qobject_cast<QAbstractSlider *>(widget)) {
+                    entry.insert(QStringLiteral("value"), slider->value());
+                    entry.insert(QStringLiteral("range"), QJsonArray{slider->minimum(), slider->maximum()});
+                } else if (auto *line = qobject_cast<QLineEdit *>(widget)) {
+                    entry.insert(QStringLiteral("value"), line->text());
+                } else if (auto *tabs = qobject_cast<QTabWidget *>(widget)) {
+                    QJsonArray names;
+                    for (int i = 0; i < tabs->count(); ++i) {
+                        names.append(tabs->tabText(i));
+                    }
+                    entry.insert(QStringLiteral("tabs"), names);
+                }
+                controls.append(entry);
+            }
+            const QString file = QDir(outDir).filePath(step.value(QStringLiteral("file")).toString(
+                QStringLiteral("describe-%1.json").arg(QString::fromLatin1(target->metaObject()->className()))));
+            QDir().mkpath(QFileInfo(file).absolutePath());
+            QFile out(file);
+            if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                out.write(QJsonDocument(controls).toJson());
+                capturedFiles.append(file);
+            } else {
+                error = QStringLiteral("could not write %1").arg(file);
+            }
+        }
+    } else if (step.contains(QStringLiteral("close"))) {
+        if (QWidget *target = findWindow(step.value(QStringLiteral("close")).toString())) {
+            target->close();
+        }
+    } else {
+        error = QStringLiteral("unknown step");
+    }
+    QCoreApplication::processEvents();
+
+    // Let windows repaint before the next step (scopes update from a queued
+    // frame change); "settle_ms" in the spec, default 300 ms
+    captureResumeAtMs = qMax(captureResumeAtMs,
+                             clock.elapsed() + spec.value(QStringLiteral("settle_ms")).toInt(300));
+    clickInProgress = false;
+    if (!error.isEmpty()) {
+        finish(false, QStringLiteral("step %1: %2").arg(number).arg(error));
+    }
 }
 
 QJsonObject E2EExportDriver::describeControls() const
@@ -404,6 +696,38 @@ void E2EExportDriver::tick()
     }
     if (clock.elapsed() > timeoutMs) {
         finish(false, QStringLiteral("timed out after %1 s").arg(timeoutMs / 1000));
+        return;
+    }
+
+    if (mode == Mode::Capture) {
+        if (state == State::WaitingForSource) {
+            // Loaded when the frame controls are enabled (MainWindow::setGuiEnabled)
+            auto *position = mainWindow->findChild<QWidget *>(QStringLiteral("posNumberSpinBox"));
+            if (!position || !position->isEnabled()) {
+                return;
+            }
+            const QJsonArray windowSize = spec.value(QStringLiteral("window_size")).toArray();
+            if (windowSize.size() == 2) {
+                mainWindow->resize(windowSize.at(0).toInt(), windowSize.at(1).toInt());
+            }
+            QDir().mkpath(spec.value(QStringLiteral("out_dir")).toString());
+            QTextStream(stderr) << "capture: source loaded, running steps" << Qt::endl;
+            state = State::Running;
+            captureResumeAtMs = clock.elapsed() + spec.value(QStringLiteral("settle_ms")).toInt(300);
+            return;
+        }
+        if (clickInProgress || clock.elapsed() < captureResumeAtMs) {
+            return;
+        }
+        if (captureStep >= spec.value(QStringLiteral("steps")).toArray().size()) {
+            finish(modalErrors == 0,
+                   modalErrors == 0 ? QString() : QStringLiteral("%1 warning/error dialog(s) were shown").arg(modalErrors));
+            return;
+        }
+        // From a separate event, as for the Export click: a step can open a
+        // modal whose nested loop must keep this timer answering it
+        clickInProgress = true;
+        QTimer::singleShot(0, this, [this]() { runCaptureStep(); });
         return;
     }
 
@@ -546,6 +870,10 @@ void E2EExportDriver::finish(bool ok, const QString &reason)
     result.insert(QStringLiteral("reason"), reason);
     result.insert(QStringLiteral("modals"), modals);
     result.insert(QStringLiteral("elapsed_ms"), static_cast<double>(clock.elapsed()));
+    if (mode == Mode::Capture) {
+        result.insert(QStringLiteral("files"), capturedFiles);
+        result.insert(QStringLiteral("steps_run"), captureStep);
+    }
     if (page) {
         result.insert(QStringLiteral("log"), capturedLog.join(QLatin1Char('\n')));
         result.insert(QStringLiteral("proxy_log"), capturedProxyLog.join(QLatin1Char('\n')));

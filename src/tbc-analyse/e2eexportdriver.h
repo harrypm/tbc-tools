@@ -13,6 +13,14 @@
     build trees and unpacked release packages alike. A spec can also ask
     for pictures of the window and its dialogs (docs/releases/README.md).
 
+    Mode::Capture (--doc-capture <spec>) runs a list of steps instead of an
+    export: set widgets, trigger menu actions, click buttons, pick tabs,
+    wait, and save pictures of the main window, the viewer or any scope /
+    tool window, then exits. Controls are named by objectName, by
+    "text=<button text>" or by "<Class>:<n>"; a "describe" step lists them.
+    The wiki's scripted examples use it so every screenshot can be made
+    again after a GUI change.
+
     This file is part of tbc-tools.
 
     tbc-tools is free software: you can redistribute it and/or
@@ -44,7 +52,8 @@ class E2EExportDriver : public QObject
 public:
     enum class Mode {
         Export,      // apply the spec and run an export
-        ListOptions  // dump every Export-tab control and its choices
+        ListOptions, // dump every Export-tab control and its choices
+        Capture      // run the spec's steps and save pictures (--doc-capture)
     };
 
     // specOrOutputPath: the spec JSON (Export) or the output JSON (ListOptions)
@@ -59,6 +68,10 @@ private:
     void tick();
     void handleModal();
     bool applySpec(QString *errorMessage);
+    // Set one control under root by objectName, refusing what a user could
+    // not set (disabled widget or combo item). Shared by Export and Capture.
+    bool setControl(QWidget *root, const QString &name, const QJsonValue &value, QString *errorMessage);
+    void runCaptureStep();
     QJsonObject describeControls() const;
     void finish(bool ok, const QString &reason);
 
@@ -82,6 +95,12 @@ private:
     QStringList capturedLog;
     QStringList capturedProxyLog;
     int modalErrors = 0;
+    // Capture mode
+    int captureStep = 0;
+    qint64 captureResumeAtMs = 0;  // a "wait_ms" step holds the next step until then
+    QString captureModalFile;      // picture name for a modal opened by the running step
+    QString captureModalAnswer;    // message-box button text to press for that step
+    QJsonArray capturedFiles;
 };
 
 #endif // E2EEXPORTDRIVER_H

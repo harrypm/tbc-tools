@@ -219,6 +219,11 @@ int main(int argc, char *argv[])
     QCommandLineOption e2eListOption("e2e-list-export-options", "Write the Export tab controls as JSON and exit", "file");
     e2eListOption.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(e2eListOption);
+    // Scripted documentation screenshots (the wiki's examples): run the
+    // spec's steps (menu actions, widgets, tabs) and save window pictures.
+    QCommandLineOption docCaptureOption("doc-capture", "Run a screenshot spec (steps + pictures) and exit", "spec");
+    docCaptureOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(docCaptureOption);
 
     // Positional argument to specify input video file
     parser.addPositionalArgument("input", QCoreApplication::translate("main", "Specify input TBC or metadata file"));
@@ -282,7 +287,7 @@ int main(int argc, char *argv[])
 
     // Automated end-to-end runs: no background update check (network access
     // and a dialog mid-export).
-    if (parser.isSet(e2eExportOption) || parser.isSet(e2eListOption)) {
+    if (parser.isSet(e2eExportOption) || parser.isSet(e2eListOption) || parser.isSet(docCaptureOption)) {
         qputenv("TBC_ANALYSE_NO_UPDATE_CHECK", "1");
     }
 
@@ -297,6 +302,9 @@ int main(int argc, char *argv[])
     } else if (parser.isSet(e2eListOption)) {
         e2eDriver = std::make_unique<E2EExportDriver>(&w, E2EExportDriver::Mode::ListOptions,
                                                       parser.value(e2eListOption));
+    } else if (parser.isSet(docCaptureOption)) {
+        e2eDriver = std::make_unique<E2EExportDriver>(&w, E2EExportDriver::Mode::Capture,
+                                                      parser.value(docCaptureOption));
     }
     if (e2eDriver) {
         e2eDriver->start();
