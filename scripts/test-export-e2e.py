@@ -67,6 +67,7 @@ FIXTURES = {
     "mesecam_yc": ("test-data/secam", "mesecam-tape275-testcard-10f", "MESECAM"),
     # pal_yc with MONO chosen in its metadata (as the chroma decoder dialog saves it)
     "pal_yc_mono": ("src/tbc-video-export/tests/files", "pal_svideo", "PAL"),
+    "pal_cvbs_mono": ("src/tbc-video-export/tests/files", "pal_composite", "PAL"),
     "pal_yc_reframed": ("src/tbc-video-export/tests/files", "pal_svideo", "PAL"),
     # given VITC at test time (FIXTURE_VITC)
     "pal_yc5_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
@@ -154,6 +155,7 @@ FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite,
 # videoParameters overrides written into a fixture's copied .tbc.json
 FIXTURE_JSON_OVERRIDES = {
     "pal_yc_mono": {"chromaDecoder": "mono"},
+    "pal_cvbs_mono": {"chromaDecoder": "mono", "lumaNR": 0.5},
     # reframed in tbc-analyse: frame lines 50-599 of the D1 raster's 44-619
     "pal_yc_reframed": {"firstActiveFrameLine": 50, "lastActiveFrameLine": 600},
     "pal_cvbs_prog": {"scanType": "progressive"},
@@ -1174,6 +1176,11 @@ def gui_cases(env: Env, level: str):
     # Windows/macOS), so match the argument pair, not one spelling
     ffv1_case("gui-yc-mono-luma-only", [], fixture="pal_yc_mono",
               expect={"gray": True}, expect_log_regex=[r"--chroma-decoder['\"]?\s+['\"]?mono\b"])
+    # MONO on a composite source: no --luma-nr with it (tbc-video-export
+    # refuses that pair; tbc-analyse fills in a luma NR level of its own)
+    ffv1_case("gui-cvbs-mono", [], fixture="pal_cvbs_mono",
+              expect_log_regex=[r"--chroma-decoder['\"]?\s+['\"]?mono\b", r"\A(?![\s\S]*--luma-nr)"])
+
     # SECAM through the Export tab: composite path, ProRes, heavy dropout
     # correction, and the 10-bit/8-bit FFV1 choice, all colour-checked.
     secam_range = [("inPointSpinBox", 1), ("outPointSpinBox", 2)]
@@ -1225,7 +1232,7 @@ def gui_cases(env: Env, level: str):
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
                 "framing-ntsc-", "lossy-warning-", "vbi-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
-                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only")
+                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only", "gui-cvbs-mono")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
     return cases
 

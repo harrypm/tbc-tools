@@ -1011,7 +1011,7 @@ bool parseRealtimeProgressLine(const QString &line, ExportDialog::ExportProcessS
         return false;
     }
     static const QRegularExpression progressPattern(
-        QStringLiteral("^\\s*[/\\\\\\-|●○]?\\s*([A-Za-z0-9_.\\-]+)\\s*(?:\\(([^)]+)\\))?\\s*([A-Za-z0-9_%/\\-]+)\\s*:\\s*([0-9,]+)(?:/([0-9,]+))?.*?errors:\\s*([0-9,]+)(?:.*?fps:\\s*([0-9.,]+))?"),
+        QStringLiteral("^\\s*[/\\\\\\-|ΓùÅΓùï]?\\s*([A-Za-z0-9_.\\-]+)\\s*(?:\\(([^)]+)\\))?\\s*([A-Za-z0-9_%/\\-]+)\\s*:\\s*([0-9,]+)(?:/([0-9,]+))?.*?errors:\\s*([0-9,]+)(?:.*?fps:\\s*([0-9.,]+))?"),
         QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch match = progressPattern.match(line);
     if (!match.hasMatch()) {
@@ -1025,19 +1025,19 @@ bool parseRealtimeProgressLine(const QString &line, ExportDialog::ExportProcessS
     stat->errors = match.captured(6).trimmed();
     stat->fps = match.captured(7).trimmed();
     if (stat->tbcType.isEmpty()) {
-        stat->tbcType = QStringLiteral("—");
+        stat->tbcType = QStringLiteral("ΓÇö");
     }
     if (stat->trackedName.isEmpty()) {
-        stat->trackedName = QStringLiteral("—");
+        stat->trackedName = QStringLiteral("ΓÇö");
     }
     if (stat->total.isEmpty()) {
-        stat->total = QStringLiteral("—");
+        stat->total = QStringLiteral("ΓÇö");
     }
     if (stat->errors.isEmpty()) {
         stat->errors = QStringLiteral("0");
     }
     if (stat->fps.isEmpty()) {
-        stat->fps = QStringLiteral("—");
+        stat->fps = QStringLiteral("ΓÇö");
     }
     return !stat->process.isEmpty();
 }
@@ -1059,10 +1059,10 @@ bool parseFfmpegProgressLine(const QString &line, ExportDialog::ExportProcessSta
     }
 
     stat->process = QStringLiteral("ffmpeg");
-    stat->tbcType = QStringLiteral("—");
+    stat->tbcType = QStringLiteral("ΓÇö");
     stat->trackedName = QStringLiteral("frame");
     stat->current = match.captured(1).trimmed();
-    stat->total = QStringLiteral("—");
+    stat->total = QStringLiteral("ΓÇö");
     stat->errors = QStringLiteral("0");
     stat->fps = match.captured(2).trimmed();
     return !stat->current.isEmpty();
@@ -1080,10 +1080,10 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
     QRegularExpressionMatch match = framesProcessedPattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("—");
+        stat->tbcType = QStringLiteral("ΓÇö");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
-        stat->total = QStringLiteral("—");
+        stat->total = QStringLiteral("ΓÇö");
         stat->errors = QStringLiteral("0");
         stat->fps = match.captured(2).trimmed();
         return !stat->current.isEmpty();
@@ -1095,12 +1095,12 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
     match = writtenFramePattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("—");
+        stat->tbcType = QStringLiteral("ΓÇö");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
-        stat->total = QStringLiteral("—");
+        stat->total = QStringLiteral("ΓÇö");
         stat->errors = QStringLiteral("0");
-        stat->fps = QStringLiteral("—");
+        stat->fps = QStringLiteral("ΓÇö");
         return !stat->current.isEmpty();
     }
 
@@ -1115,12 +1115,12 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
         bool startOk = false;
         const int startFrame = startFrameDigits.remove(QLatin1Char(',')).toInt(&startOk);
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("—");
+        stat->tbcType = QStringLiteral("ΓÇö");
         stat->trackedName = QStringLiteral("frame");
         stat->current = startOk && startFrame > 0 ? QString::number(startFrame - 1) : QStringLiteral("0");
-        stat->total = totalText.isEmpty() ? QStringLiteral("—") : totalText;
+        stat->total = totalText.isEmpty() ? QStringLiteral("ΓÇö") : totalText;
         stat->errors = QStringLiteral("0");
-        stat->fps = QStringLiteral("—");
+        stat->fps = QStringLiteral("ΓÇö");
         return true;
     }
 
@@ -1130,12 +1130,12 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
     match = dropoutWorkloadPattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-dropout-correct");
-        stat->tbcType = QStringLiteral("—");
+        stat->tbcType = QStringLiteral("ΓÇö");
         stat->trackedName = QStringLiteral("frame");
         stat->current = QStringLiteral("0");
         stat->total = match.captured(1).trimmed();
         stat->errors = QStringLiteral("0");
-        stat->fps = QStringLiteral("—");
+        stat->fps = QStringLiteral("ΓÇö");
         return true;
     }
 
@@ -1154,7 +1154,7 @@ bool parseCompletionSummaryLine(const QString &line, ExportDialog::ExportProcess
     QRegularExpressionMatch match = dropoutCompletePattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-dropout-correct");
-        stat->tbcType = QStringLiteral("—");
+        stat->tbcType = QStringLiteral("ΓÇö");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
         stat->total = stat->current;
@@ -1169,7 +1169,7 @@ bool parseCompletionSummaryLine(const QString &line, ExportDialog::ExportProcess
     match = processingCompletePattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("—");
+        stat->tbcType = QStringLiteral("ΓÇö");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
         stat->total = stat->current;
@@ -2361,7 +2361,7 @@ void ExportDialog::updateRangeLengthLabel()
         return;
     }
     if (!exportAvailable) {
-        ui->rangeLengthValueLabel->setText(QStringLiteral("—"));
+        ui->rangeLengthValueLabel->setText(QStringLiteral("ΓÇö"));
         return;
     }
     const int inPoint = ui->inPointSpinBox->value();
@@ -4264,7 +4264,7 @@ void ExportDialog::initializeProcessStats()
     }
 
     const int totalFramesValue = qMax(0, tbcSource->getNumberOfFrames());
-    const QString totalFrames = totalFramesValue > 0 ? QString::number(totalFramesValue) : QStringLiteral("—");
+    const QString totalFrames = totalFramesValue > 0 ? QString::number(totalFramesValue) : QStringLiteral("ΓÇö");
     const TbcSource::SourceMode mode = tbcSource->getSourceMode();
     const auto seedStat = [this, &totalFrames](const QString &process,
                                                const QString &tbcType,
@@ -4276,7 +4276,7 @@ void ExportDialog::initializeProcessStats()
         stat.current = QStringLiteral("0");
         stat.total = totalFrames;
         stat.errors = QStringLiteral("0");
-        stat.fps = QStringLiteral("—");
+        stat.fps = QStringLiteral("ΓÇö");
         stat.feedTag = feedTag;
         updateProcessStat(stat);
     };
@@ -4296,7 +4296,7 @@ void ExportDialog::initializeProcessStats()
             seedStat(QStringLiteral("tbc-dropout-correct"), QStringLiteral("COMBINED"), feedTag);
             seedStat(QStringLiteral("tbc-chroma-decoder"), QStringLiteral("COMBINED"), feedTag);
         }
-        seedStat(QStringLiteral("ffmpeg"), QStringLiteral("—"), feedTag);
+        seedStat(QStringLiteral("ffmpeg"), QStringLiteral("ΓÇö"), feedTag);
     };
     seedFeed(kStatsFeedMain);
     if (splitStatsByFeed) {
@@ -4927,12 +4927,12 @@ bool ExportDialog::startProxyExport(QString *errorMessage, bool forceOverwrite)
 
     ExportProcessStat stat;
     stat.process = QStringLiteral("tbc-video-export");
-    stat.tbcType = QStringLiteral("—");
+    stat.tbcType = QStringLiteral("ΓÇö");
     stat.trackedName = QStringLiteral("frame");
     stat.current = QStringLiteral("0");
-    stat.total = QStringLiteral("—");
+    stat.total = QStringLiteral("ΓÇö");
     stat.errors = QStringLiteral("0");
-    stat.fps = QStringLiteral("—");
+    stat.fps = QStringLiteral("ΓÇö");
     stat.feedTag = kStatsFeedProxy;
     updateProcessStat(stat);
 
@@ -5252,7 +5252,9 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
     if (!monoDecoderSelected && videoParameters.chromaPhase != -1.0) {
         args << QStringLiteral("--chroma-phase") << QString::number(videoParameters.chromaPhase, 'f', 3);
     }
-    if (!isSplitSource && videoParameters.lumaNR >= 0.0) {
+    // Luma NR belongs to the colour decoders: tbc-video-export refuses
+    // --luma-nr with the mono decoder (a split source's luma always is one)
+    if (!isSplitSource && !monoDecoderSelected && videoParameters.lumaNR >= 0.0) {
         args << QStringLiteral("--luma-nr") << QString::number(videoParameters.lumaNR, 'f', 3);
     }
     const QString resolutionMode = effectiveResolutionMode(tbcSource, ui ? ui->resolutionModeComboBox : nullptr);
@@ -5986,8 +5988,8 @@ void ExportDialog::appendFeedStatus(const QString &message, const QString &feedT
         mainFeedStatusLine = trimmed;
     }
 
-    const QString mainLine = mainFeedStatusLine.isEmpty() ? QStringLiteral("—") : mainFeedStatusLine;
-    const QString proxyLine = proxyFeedStatusLine.isEmpty() ? QStringLiteral("—") : proxyFeedStatusLine;
+    const QString mainLine = mainFeedStatusLine.isEmpty() ? QStringLiteral("ΓÇö") : mainFeedStatusLine;
+    const QString proxyLine = proxyFeedStatusLine.isEmpty() ? QStringLiteral("ΓÇö") : proxyFeedStatusLine;
     appendStatus(QStringLiteral("Main: %1\nProxy: %2").arg(mainLine, proxyLine));
 }
 
