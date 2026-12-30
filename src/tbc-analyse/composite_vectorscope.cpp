@@ -302,6 +302,12 @@ double nominal_burst_amplitude_ire(::VideoSystem system) {
 }
 
 double subcarrier_cycles_per_line(::VideoSystem system) {
+  // SECAM / ME-SECAM carry FM chroma with no burst-locked subcarrier to
+  // demodulate against (their frame shares PAL's 625-line geometry, so the
+  // frame helpers alone would not reject them).
+  if (system == SECAM || system == MESECAM) {
+    return 0.0;
+  }
   const int32_t frame_samples = frame_samples_from_system(system);
   const int32_t frame_lines = frame_lines_from_system(system);
   if (frame_samples <= 0 || frame_lines <= 0) {

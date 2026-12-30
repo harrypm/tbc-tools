@@ -611,6 +611,8 @@ qint32 minActiveFrameLineForSystem(VideoSystem system)
 {
     switch (system) {
     case PAL:
+    case SECAM:
+    case MESECAM:
         return 2;
     case PAL_M:
     case NTSC:

@@ -203,10 +203,19 @@ constexpr int32_t kNtscLastActiveFrameLine = 523;
 // Per-system total-sample and frame-line helpers
 // ---------------------------------------------------------------------------
 
+// SECAM and ME-SECAM TBCs are 625-line frames sampled at the PAL 4fsc rate,
+// with PAL's levels (no setup pedestal); only the colour coding differs.
+// The level, frame and timing helpers below treat them as 625-line.
+inline bool is_625_line(::VideoSystem sys) {
+  return sys == PAL || sys == SECAM || sys == MESECAM;
+}
+
 // Return the total number of samples in a complete frame for the given system.
 inline int32_t frame_samples_from_system(::VideoSystem sys) {
   switch (sys) {
     case PAL:
+    case SECAM:
+    case MESECAM:
       return kPalFrameSamples;
     case NTSC:
       return kNtscFrameSamples;
@@ -221,6 +230,8 @@ inline int32_t frame_samples_from_system(::VideoSystem sys) {
 inline int32_t frame_lines_from_system(::VideoSystem sys) {
   switch (sys) {
     case PAL:
+    case SECAM:
+    case MESECAM:
       return kPalFrameLines;
     case NTSC:
       return kNtscFrameLines;
@@ -235,6 +246,8 @@ inline int32_t frame_lines_from_system(::VideoSystem sys) {
 inline int32_t samples_per_line_from_system(::VideoSystem sys) {
   switch (sys) {
     case PAL:
+    case SECAM:
+    case MESECAM:
       return kPalSamplesPerLineNominal;
     case NTSC:
       return kNtscSamplesPerLine;
@@ -277,6 +290,8 @@ inline std::pair<int32_t, int32_t> colour_burst_range(::VideoSystem sys) {
 inline double sample_rate_from_system(::VideoSystem sys) {
   switch (sys) {
     case PAL:
+    case SECAM:
+    case MESECAM:
       return kPalSampleRate;
     case PAL_M:
       return kPalMSampleRate;
@@ -302,23 +317,23 @@ inline double fsc_from_system(::VideoSystem sys) {
 // ---------------------------------------------------------------------------
 
 inline int32_t cvbs_blanking(::VideoSystem sys) {
-  return (sys == PAL) ? kPalBlanking : kNtscBlanking;
+  return is_625_line(sys) ? kPalBlanking : kNtscBlanking;
 }
 
 inline int32_t cvbs_black(::VideoSystem sys) {
-  return (sys == PAL) ? kPalBlack : kNtscBlack;
+  return is_625_line(sys) ? kPalBlack : kNtscBlack;
 }
 
 inline int32_t cvbs_white(::VideoSystem sys) {
-  return (sys == PAL) ? kPalWhite : kNtscWhite;
+  return is_625_line(sys) ? kPalWhite : kNtscWhite;
 }
 
 inline int32_t cvbs_peak(::VideoSystem sys) {
-  return (sys == PAL) ? kPalPeak : kNtscPeak;
+  return is_625_line(sys) ? kPalPeak : kNtscPeak;
 }
 
 inline int32_t cvbs_sync_tip(::VideoSystem sys) {
-  return (sys == PAL) ? kPalSyncTip : kNtscSyncTip;
+  return is_625_line(sys) ? kPalSyncTip : kNtscSyncTip;
 }
 
 }  // namespace tbc::cvbs

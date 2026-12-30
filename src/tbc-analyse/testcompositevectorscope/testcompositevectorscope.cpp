@@ -15,6 +15,7 @@
  */
 
 #include "composite_vectorscope.h"
+#include "tbc_cvbs_conversion.h"
 
 #include <algorithm>
 #include <cmath>
@@ -373,6 +374,23 @@ void test_secam_rejected()
     check(!result.has_value(), "SECAM: engine rejects FM-chroma systems");
 }
 
+void test_secam_levels_are_625_line()
+{
+    // SECAM / ME-SECAM share PAL's levels and frame: no 7.5 IRE setup, so
+    // the waveform's blanking is the metadata black (it used to fall through
+    // to the NTSC setup derivation and read bars ~10 IRE high / white ~89).
+    for (const ::VideoSystem system : {SECAM, MESECAM}) {
+        check(tbc::cvbs::cvbs_white(system) == tbc::cvbs::cvbs_white(PAL)
+                  && tbc::cvbs::cvbs_blanking(system) == tbc::cvbs::cvbs_blanking(PAL)
+                  && tbc::cvbs::cvbs_sync_tip(system) == tbc::cvbs::cvbs_sync_tip(PAL),
+              "SECAM family: PAL 10-bit levels");
+        check(tbc::cvbs::resolve_blanking_16b(system, 14746, 59418, -1) == 14746,
+              "SECAM family: black is blanking (no setup)");
+        check(tbc::cvbs::sample_rate_from_system(system) == tbc::cvbs::sample_rate_from_system(PAL),
+              "SECAM family: PAL 4fsc sample rate");
+    }
+}
+
 void test_parameter_resolution_and_assembly()
 {
     // Metadata with no values set (-1) falls back to the PAL system
@@ -445,6 +463,7 @@ int main()
     test_pal_selected_lines_and_stride();
     test_ntsc_nominal_burst();
     test_secam_rejected();
+    test_secam_levels_are_625_line();
     test_parameter_resolution_and_assembly();
 
     if (g_failures == 0) {

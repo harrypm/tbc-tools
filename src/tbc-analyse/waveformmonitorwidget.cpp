@@ -56,7 +56,7 @@ void WaveformMonitorWidget::setData(
                   : static_cast<int32_t>(tbc::cvbs::kTbcNtscWhite);
   black_16_ = (video_params.black16bIre >= 0)
                   ? video_params.black16bIre
-                  : (video_params.system == PAL
+                  : (tbc::cvbs::is_625_line(video_params.system)
                          ? static_cast<int32_t>(tbc::cvbs::kTbcPalBlanking)
                          : static_cast<int32_t>(tbc::cvbs::kTbcNtscBlack));
 

@@ -30,6 +30,8 @@ LineDefaults lineDefaultsForSystem(VideoSystem system)
 {
     switch (system) {
     case PAL:
+    case SECAM:
+    case MESECAM:
         return {2, 22, 308, 44, 620};
     case PAL_M:
         return {1, 20, 263, 40, 525};

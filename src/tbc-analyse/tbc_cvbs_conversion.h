@@ -61,8 +61,8 @@ inline int32_t resolve_blanking_16b(::VideoSystem system, int32_t black16bIre,
     return blanking16bIre;
   }
 
-  // PAL (625-line): no setup pedestal — black is blanking.
-  if (system == PAL) {
+  // PAL, SECAM, ME-SECAM (625-line): no setup pedestal — black is blanking.
+  if (is_625_line(system)) {
     return (black16bIre >= 0) ? black16bIre
                               : static_cast<int32_t>(kTbcPalBlanking);
   }
