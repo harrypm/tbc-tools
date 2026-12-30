@@ -48,6 +48,9 @@ public:
     }
 
     // Read capture-level metadata
+    // Y/C delay columns (absent in older files: reads as 0)
+    void readCaptureYcDelay(int captureId, double &ycDelayX, double &ycDelayY, double &chromaHue, double &lumaGain,
+                            bool &chromaDeflicker, QString &deghost);
     bool readCaptureMetadata(int &captureId, QString &system, QString &decoder,
                            QString &gitBranch, QString &gitCommit,
                            double &videoSampleRate, int &activeVideoStart, int &activeVideoEnd,
@@ -134,6 +137,8 @@ public:
                            const QString &captureNotes);
 
     // Update existing capture metadata  
+    bool updateCaptureYcDelay(int captureId, double ycDelayX, double ycDelayY, double chromaHue, double lumaGain,
+                              bool chromaDeflicker, const QString &deghost);
     bool updateCaptureMetadata(int captureId, const QString &system, const QString &decoder,
                              const QString &gitBranch, const QString &gitCommit,
                              double videoSampleRate, int activeVideoStart, int activeVideoEnd,

@@ -12,6 +12,7 @@
 #ifndef TBCSOURCE_H
 #define TBCSOURCE_H
 
+#include "deghost.h"
 #include <QObject>
 #include <QImage>
 #include <QPainter>
@@ -33,6 +34,9 @@
 // Chroma decoder includes
 #include "palcolour.h"
 #include "comb.h"
+#include "chromadeflicker.h"
+#include <QColor>
+#include <QPair>
 #include "monodecoder.h"
 #include "secamdecoder.h"
 #include "secampredemoddecoder.h"
@@ -58,6 +62,7 @@ struct ChromaDecoders
     TbcMetaData::VideoParameters videoParameters;
     quint64 generation = 0;
 
+    bool lumaGainOnSource = false;  // luma gain already applied to the source luma fields
     void decode(const QVector<SourceField> &inputFields, const QVector<SourceField> &chromaInputFields,
                 qint32 startIndex, qint32 endIndex, QVector<ComponentFrame> &componentFrames);
 };
@@ -211,6 +216,15 @@ public:
     qint32 getCcData1() const;
 
     void setChromaConfiguration(const PalColour::Configuration &palConfiguration, const Comb::Configuration &ntscConfiguration);
+
+    // Deghost / Y/C delay applied to the luma (or composite) fields as they load
+    void setDeghostSettings(const Deghost::Chain &settings);
+    // Echo delays (samples) to mark on the picture: the edges of where each echo's copy falls
+    void setGhostHighlights(const QVector<QPair<double, QColor>> &highlights);
+    const Deghost::Chain &getDeghostSettings() const;
+    Deghost::Geometry getDeghostGeometry() const;
+    QString getLumaTbcFilename() const;
+    QString getChromaTbcFilename() const;
     void setSecamPredemodFirstLineIsRedOverride(qint8 override);
     qint8 getSecamPredemodFirstLineIsRedOverride() const { return secamPredemodFirstLineIsRedOverride; }
     void setSecamFirstLineIsRed(qint32 fieldNumber, bool value, bool applyToAll);
@@ -251,10 +265,19 @@ private:
     // Source globals
     SourceVideo sourceVideo;
     SourceVideo chromaSourceVideo;
+    // Chroma deflicker: hue error of each field phase, measured on first use for this source
+    QVector<double> deflickerErrors;
+    bool deflickerMeasured = false;
+    ChromaDeflicker::FieldStabiliser deflickerStabiliser;
     SourceMode sourceMode;
     TbcMetaData metaData;
     QString currentSourceFilename;
     QString currentMetadataFilename;
+    QString lumaTbcFilename;
+    QString chromaTbcFilename;
+    Deghost::Chain deghostSettings;   // deghost stages, applied in order
+    QVector<QPair<double, QColor>> ghostHighlights;
+    void paintGhostHighlights(QImage &image);
     QString requestedMetadataFilename;
     QString lastIOError;
 
@@ -348,6 +371,7 @@ private:
     void configureChromaDecoder();
     void configureDecoders(ChromaDecoders &set);
     void updateDecodeRouting(ChromaDecoders &set);
+    void applyChromaDeflicker(QVector<SourceField> &fields);
     void loadFrameFields(qint32 frameNumber, QVector<SourceField> &fields, QVector<SourceField> &chromaFields,
                          qint32 &startIndex, qint32 &endIndex);
     void loadInputFields();

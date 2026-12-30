@@ -2018,6 +2018,16 @@ void ExportDialog::emitExportProfileConfigPreferenceChanged()
     emit exportProfileConfigPreferenceChanged(enabled, exportProfileConfigPath.trimmed());
 }
 
+int ExportDialog::getInPoint() const
+{
+    return (ui && ui->inPointSpinBox) ? ui->inPointSpinBox->value() : 1;
+}
+
+int ExportDialog::getOutPoint() const
+{
+    return (ui && ui->outPointSpinBox) ? ui->outPointSpinBox->value() : 1;
+}
+
 void ExportDialog::setInPoint(int frameNumber)
 {
     if (!ui || !ui->inPointSpinBox || !ui->outPointSpinBox) {
@@ -3205,6 +3215,11 @@ void ExportDialog::on_exportProfileConfigEjectButton_clicked()
     appendStatus(statusText);
     appendLog(statusText);
 }
+void ExportDialog::resetInOutPoints()
+{
+    on_resetInOutButton_clicked();
+}
+
 void ExportDialog::on_resetInOutButton_clicked()
 {
     if (!ui || !ui->inPointSpinBox || !ui->outPointSpinBox) {

@@ -83,6 +83,17 @@ public:
         QString chromaDecoder = "";
         double chromaGain = -1.0;
         double chromaPhase = -1.0;
+        // Chroma position relative to luma, applied to the decoded U/V planes:
+        // samples to the right, and field lines down
+        double ycDelayX = 0.0;
+        double ycDelayY = 0.0;
+        // Hue: rotation of the decoded U/V, in degrees
+        double chromaHue = 0.0;
+        // Luma gain around the black level
+        double lumaGain = 1.0;
+        // Chroma deflicker: undo the hue error of each field phase (see ChromaDeflicker)
+        bool chromaDeflicker = false;
+        QString deghost;   // deghost stages applied by the decoder (Deghost::chainToString), empty for none
         double lumaNR = -1.0;
         qint32 ntscAdaptive = -1;
         double ntscAdaptThreshold = -1.0;

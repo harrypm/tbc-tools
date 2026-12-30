@@ -22,6 +22,7 @@
 #include "yuvrangedialog.h"
 
 #include "sourcefield.h"
+#include "chromadeflicker.h"
 
 namespace {
 struct YuvRangeScale {
@@ -1121,10 +1122,73 @@ QImage TbcSource::getImage()
         imagePainter.end();
     }
 
+    if (!ghostHighlights.isEmpty() && !getRgbScopeViewEnabled()) paintGhostHighlights(outputImage);
+
     cache = outputImage;
     cacheValid = true;
 
     return outputImage;
+}
+
+// Lays, in each highlight's colour, the luma copy that echo's delay makes (the one deghost takes
+// away) over the picture: the copy's bright parts glow in the colour, so it can be lined up with
+// the ghost on screen. From the raw luma or composite, so it shows before any amplitude is set.
+void TbcSource::paintGhostHighlights(QImage &image)
+{
+    const TbcMetaData::VideoParameters &vp = metaData.getVideoParameters();
+    const qint32 w = vp.fieldWidth, h = vp.fieldHeight, frameHeight = h * 2 - 1;
+    const double black = vp.black16bIre, range = std::max(1.0, static_cast<double>(vp.white16bIre - vp.black16bIre));
+    const bool palFamily = vp.system == PAL || vp.system == PAL_M || vp.system == SECAM || vp.system == MESECAM;
+    const qint32 fieldN = getFieldViewEnabled() ? 1 : 2;
+    for (qint32 i = 0; i < fieldN; i++) {
+        const bool isFirstField = getViewMode() == ViewMode::FIELD_VIEW ? loadedFieldNumber % 2 != 0 : i == 0;
+        const qint32 fieldNumber = getViewMode() == ViewMode::FIELD_VIEW ? loadedFieldNumber
+                                   : (isFirstField ? firstFieldNumber : secondFieldNumber);
+        if (fieldNumber < 1) continue;
+        const SourceVideo::Data s = sourceVideo.getVideoField(fieldNumber);
+        if (s.size() < static_cast<qsizetype>(w) * h) continue;
+        // The same second-field realignment SourceField::loadFields applies
+        const qint32 shift = !isFirstField && vp.isSubcarrierLocked && palFamily ? 2 : 0;
+        auto rowsFor = [&](qint32 y, qint32 rows[2]) {
+            switch (getViewMode()) {
+                case ViewMode::FRAME_VIEW: rows[0] = isFirstField ? y * 2 : y * 2 + 1; return 1;
+                case ViewMode::SPLIT_VIEW: rows[0] = isFirstField ? y : y + 1 + frameHeight / 2; return 1;
+                case ViewMode::FIELD_VIEW:
+                    if (getStretchField()) { rows[0] = y * 2; rows[1] = y * 2 + 1; return 2; }
+                    rows[0] = y + frameHeight / 4;
+                    return 1;
+                default: return 0;
+            }
+        };
+        for (const auto &hl : ghostHighlights) {
+            const qint64 delay = std::llround(hl.first);
+            for (qint32 y = 0; y < h; y++) {
+                qint32 rows[2];
+                const qint32 nRows = rowsFor(y, rows);
+                for (qint32 x = vp.activeVideoStart; x < vp.activeVideoEnd && x < image.width(); x++) {
+                    const qint64 m = static_cast<qint64>(y) * w + x + shift - delay;   // the sample the copy comes from
+                    if (m < 0 || m >= s.size()) continue;
+                    // The colour as a filter on the copy's luma: none on black, the colour's alpha (the strength) on white
+                    const double a = hl.second.alphaF() * std::clamp((s[m] - black) / range, 0.0, 1.0);
+                    if (a <= 0.0) continue;
+                    for (qint32 r = 0; r < nRows; r++) {
+                        if (rows[r] < 0 || rows[r] >= image.height()) continue;
+                        const QColor p = image.pixelColor(x, rows[r]);
+                        image.setPixelColor(x, rows[r], QColor::fromRgbF(p.redF() * (1 - a) + hl.second.redF() * a,
+                                                                         p.greenF() * (1 - a) + hl.second.greenF() * a,
+                                                                         p.blueF() * (1 - a) + hl.second.blueF() * a));
+                    }
+                }
+            }
+        }
+    }
+}
+
+void TbcSource::setGhostHighlights(const QVector<QPair<double, QColor>> &highlights)
+{
+    if (highlights == ghostHighlights) return;
+    ghostHighlights = highlights;
+    invalidateImageCache();
 }
 
 QImage TbcSource::getRgbScopeImage(const QSize &targetSize)
@@ -1731,6 +1795,39 @@ qint32 TbcSource::getCcData1() const
     return firstField.closedCaption.data1;
 }
 
+void TbcSource::setDeghostSettings(const Deghost::Chain &settings)
+{
+    decoders.ntscColour.requestNnTransform3DCancel();
+    deghostSettings = settings;
+    invalidateImageCache();
+}
+
+const Deghost::Chain &TbcSource::getDeghostSettings() const
+{
+    return deghostSettings;
+}
+
+Deghost::Geometry TbcSource::getDeghostGeometry() const
+{
+    const TbcMetaData::VideoParameters &vp = metaData.getVideoParameters();
+    Deghost::Geometry g;
+    g.fieldWidth = vp.fieldWidth;
+    g.fieldHeight = vp.fieldHeight;
+    g.activeVideoStart = vp.activeVideoStart;
+    g.activeVideoEnd = vp.activeVideoEnd;
+    return g;
+}
+
+QString TbcSource::getLumaTbcFilename() const
+{
+    return lumaTbcFilename;
+}
+
+QString TbcSource::getChromaTbcFilename() const
+{
+    return chromaTbcFilename;
+}
+
 void TbcSource::setChromaConfiguration(const PalColour::Configuration &_palConfiguration,
                                        const Comb::Configuration &_ntscConfiguration)
 {
@@ -1828,6 +1925,8 @@ void TbcSource::resetState()
     reverseFoOn = false;
     sourceReady = false;
     sourceMode = ONE_SOURCE;
+    deflickerMeasured = false;
+    deflickerErrors.clear();
     metadataOnly = false;
     requestedMetadataFilename.clear();
 
@@ -1938,6 +2037,7 @@ void TbcSource::updateDecodeRouting(ChromaDecoders &set)
     set.chromaFilter = palConfiguration.chromaFilter;
     set.ntscDimensions = ntscConfiguration.dimensions;
     set.separateChroma = !combine && sourceMode == BOTH_SOURCES;
+    set.lumaGainOnSource = (sourceMode == LUMA_SOURCE || sourceMode == BOTH_SOURCES);
     set.videoParameters = metaData.getVideoParameters();
 }
 
@@ -2089,6 +2189,26 @@ void TbcSource::applyChromaSettingsFromMetadata(const TbcMetaData::VideoParamete
 }
 
 // Ensure the SourceFields for the current frame are loaded
+// Turns back the hue error of each field phase (measured once per source, on first use)
+void TbcSource::applyChromaDeflicker(QVector<SourceField> &fields)
+{
+    const TbcMetaData::VideoParameters &vp = metaData.getVideoParameters();
+    if (!vp.chromaDeflicker) return;
+    SourceVideo &video = sourceMode == ONE_SOURCE ? sourceVideo : chromaSourceVideo;
+    if (!deflickerMeasured) {
+        deflickerErrors = ChromaDeflicker::measure(video, metaData);
+        deflickerStabiliser = ChromaDeflicker::FieldStabiliser();
+        deflickerMeasured = true;
+    }
+    if (deflickerErrors.isEmpty()) return;
+    for (SourceField &f : fields) {
+        if (f.fieldNumber < 1) continue;
+        std::vector<double> degrees, gains;
+        deflickerStabiliser.correction(video, metaData, deflickerErrors, f.fieldNumber, degrees, gains);
+        ChromaDeflicker::rotateField(f.data, vp, degrees, gains);
+    }
+}
+
 void TbcSource::loadFrameFields(qint32 frameNumber, QVector<SourceField> &fields, QVector<SourceField> &chromaFields,
                                 qint32 &startIndex, qint32 &endIndex)
 {
@@ -2114,11 +2234,45 @@ void TbcSource::loadFrameFields(qint32 frameNumber, QVector<SourceField> &fields
                                 fields, startIndex, endIndex);
     }
 
+    // Deghost works on the luma (or composite) stream, before any combining
+    if (sourceMode != CHROMA_SOURCE && !Deghost::isIdentity(deghostSettings)) {
+        const qint32 fieldWidth = metaData.getVideoParameters().fieldWidth;
+        for (SourceField &sourceField : fields) {
+            Deghost::processField(sourceField.data, fieldWidth, deghostSettings);
+        }
+    }
+
+    // A composite source, or the chroma TBC on its own, carries the chroma in these fields
+    if (sourceMode == CHROMA_SOURCE || sourceMode == ONE_SOURCE) applyChromaDeflicker(fields);
+
+    // Luma gain on the luma signal itself (separate Y/C sources), around the black level and
+    // only over the active picture, so the sync and blanking stay as they are. A composite
+    // source keeps it on the decoded Y instead, where it does not touch the colour.
+    const TbcMetaData::VideoParameters &gainParameters = metaData.getVideoParameters();
+    if ((sourceMode == LUMA_SOURCE || sourceMode == BOTH_SOURCES) && gainParameters.lumaGain != 1.0) {
+        const qint32 width = gainParameters.fieldWidth;
+        const qint32 x0 = std::max(0, gainParameters.activeVideoStart);
+        const qint32 x1 = std::min(width, gainParameters.activeVideoEnd);
+        const double black = gainParameters.black16bIre;
+        const double gain = gainParameters.lumaGain;
+        for (SourceField &sourceField : fields) {
+            quint16 *d = sourceField.data.data();
+            const qint32 lines = width > 0 ? static_cast<qint32>(sourceField.data.size() / width) : 0;
+            for (qint32 line = 0; line < lines; line++) {
+                quint16 *row = d + static_cast<qint64>(line) * width;
+                for (qint32 x = x0; x < x1; x++) {
+                    row[x] = static_cast<quint16>(qBound(0.0, black + (row[x] - black) * gain, 65535.0));
+                }
+            }
+        }
+    }
+
     if (sourceMode == BOTH_SOURCES) {
         // Load chroma into chromaInputFields
         SourceField::loadFields(chromaSourceVideo, metaData,
                                 frameNumber, 1, lookBehind, lookAhead,
                                 chromaFields, startIndex, endIndex);
+        applyChromaDeflicker(chromaFields);
 		if(combine)
 		{
 			// Separate chroma is offset (see chroma_to_u16 in vhsdecode/chroma.py)
@@ -2210,6 +2364,24 @@ void ChromaDecoders::decode(const QVector<SourceField> &inputFields, const QVect
 			}
 		}
 	}
+
+	// Y/C delay: move only the decoded chroma against the luma
+	if (videoParameters.ycDelayX != 0.0 || videoParameters.ycDelayY != 0.0) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.shiftChroma(videoParameters.ycDelayX, videoParameters.ycDelayY);
+		}
+	}
+	if (videoParameters.chromaHue != 0.0) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.rotateChroma(videoParameters.chromaHue);
+		}
+	}
+	// With separate Y/C sources the gain is already on the luma signal (loadFrameFields)
+	if (videoParameters.lumaGain != 1.0 && !lumaGainOnSource) {
+		for (ComponentFrame &frame : componentFrames) {
+			frame.scaleLuma(videoParameters.lumaGain, videoParameters.black16bIre);
+		}
+	}
 }
 
 // Ensure the current frame has been decoded
@@ -2234,6 +2406,7 @@ void TbcSource::decodeFrame()
 
     if (!decoded) {
         updateDecodeRouting(decoders);
+        decoders.lumaGainOnSource = (sourceMode == LUMA_SOURCE || sourceMode == BOTH_SOURCES);
         decoders.decode(inputFields, chromaInputFields, inputStartIndex, inputEndIndex, componentFrames);
     }
 
@@ -2812,7 +2985,11 @@ bool TbcSource::startBackgroundLoad(QString sourceFilename)
         }
 
         sourceMode = isChromaTbc ? CHROMA_SOURCE : BOTH_SOURCES;
+        deflickerMeasured = false;
     }
+
+    lumaTbcFilename = sourceFilename;
+    chromaTbcFilename = (sourceMode == BOTH_SOURCES || sourceMode == CHROMA_SOURCE) ? chromaSourceFilename : QString();
 
     // Both the video and metadata files are now open
     sourceReady = true;

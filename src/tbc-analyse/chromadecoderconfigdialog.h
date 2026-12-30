@@ -49,6 +49,12 @@ public:
     // to compile standalone (e.g. for headless tests).
     void setTbcSource(TbcSource *source) { tbcSource = source; }
     qint8 getSecamPredemodFirstLineIsRedOverride() const { return secamPredemodFirstLineIsRedOverride; }
+    // Y/C delay: chroma moved right (samples) and down (field lines); the luma is untouched
+    double getYcDelayX() const { return ycDelayX; }
+    double getYcDelayY() const { return ycDelayY; }
+    double getChromaHue() const { return chromaHue; }
+    double getLumaGain() const { return lumaGain; }
+    bool getChromaDeflicker() const { return chromaDeflicker; }
 
 signals:
     void chromaDecoderConfigChanged();
@@ -84,6 +90,15 @@ private slots:
     void on_chromaWeightHorizontalSlider_valueChanged(int value);    
     void on_cNRHorizontalSlider_valueChanged(int value);
     void on_yNRHorizontalSlider_valueChanged(int value);
+    void on_ycDelayXHorizontalSlider_valueChanged(int value);
+    void on_ycDelayYHorizontalSlider_valueChanged(int value);
+    void on_ycDelayXResetPushButton_clicked();
+    void on_ycDelayYResetPushButton_clicked();
+    void on_chromaHueHorizontalSlider_valueChanged(int value);
+    void on_chromaHueResetPushButton_clicked();
+    void on_lumaGainHorizontalSlider_valueChanged(int value);
+    void on_lumaGainResetPushButton_clicked();
+    void on_chromaDeflickerCheckBox_clicked();
 
 private:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -103,6 +118,12 @@ private:
     qint32 startingBlackLevel = -1;
     qint32 startingWhiteLevel = -1;
     bool updatingLevels = false;
+    double ycDelayX = 0.0;
+    double ycDelayY = 0.0;
+    double chromaHue = 0.0;
+    double lumaGain = 1.0;
+    bool chromaDeflicker = false;
+    void updateYcDelayLabels();
 
     void updateDialog();
     void updateLevelLabels();

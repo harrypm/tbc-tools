@@ -126,7 +126,31 @@ file(WRITE "${_nn_model_source}"
     "const unsigned char kChromaNetV2OnnxData[] = {${_nn_model_array}};\n"
     "const std::size_t kChromaNetV2OnnxDataSize = ${_nn_model_size};\n")
 
+# Embed the deghost network (tbc-analyse's neural ghost detector, tools/deghost-net)
+set(_dg_model_file "${CMAKE_CURRENT_SOURCE_DIR}/resources/deghost_net.onnx")
+if(NOT EXISTS "${_dg_model_file}")
+    message(FATAL_ERROR "Missing deghost model: ${_dg_model_file}")
+endif()
+file(READ "${_dg_model_file}" _dg_model_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _dg_model_array "${_dg_model_hex}")
+string(LENGTH "${_dg_model_hex}" _dg_model_hex_len)
+math(EXPR _dg_model_size "${_dg_model_hex_len} / 2")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_dg_model_file}")
+set(_dg_model_source "${CMAKE_CURRENT_BINARY_DIR}/deghost_net_onnx_data.cpp")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/deghost_net_onnx_data.h"
+    "#pragma once\n"
+    "#include <cstddef>\n"
+    "extern const unsigned char kDeghostNetOnnxData[];\n"
+    "extern const std::size_t kDeghostNetOnnxDataSize;\n")
+file(WRITE "${_dg_model_source}"
+    "#include \"deghost_net_onnx_data.h\"\n"
+    "const unsigned char kDeghostNetOnnxData[] = {${_dg_model_array}};\n"
+    "const std::size_t kDeghostNetOnnxDataSize = ${_dg_model_size};\n")
+
 set(lddecode_chroma_sources
+    deghost.cpp
+    chromadeflicker.cpp
+    deghostnet.cpp
     decoder.cpp
     decoderpool.cpp
     comb.cpp
@@ -150,6 +174,7 @@ endif()
 add_library(tbc-chroma STATIC
     ${lddecode_chroma_sources}
     ${_nn_model_source}
+    ${_dg_model_source}
 )
 if(LDCHROMA_HAS_CUDA)
     target_link_libraries(tbc-chroma PRIVATE

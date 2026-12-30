@@ -91,6 +91,17 @@ public:
 		vData = _vData;
 	}
 
+    // Y/C delay: move the chroma (U/V) against the luma by samplesRight
+    // horizontally and fieldLinesDown vertically (one field line = two frame
+    // lines, so field parity is kept). Fractional values are interpolated.
+    void shiftChroma(double samplesRight, double fieldLinesDown);
+
+    // Hue: rotate the decoded (U, V) vector by this many degrees
+    void rotateChroma(double degrees);
+
+    // Luma gain: scale Y around the black level
+    void scaleLuma(double gain, double black);
+
     qint32 getWidth() const {
         return width;
     }
