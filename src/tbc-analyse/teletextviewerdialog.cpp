@@ -1726,9 +1726,25 @@ void TeletextViewerDialog::dropEvent(QDropEvent *event)
     }
 }
 
+// Where the file pickers start: the directory shown if it belongs to the
+// source that is loaded (it is in the source's folder), else the source's
+// folder, where its teletext files are
+QString TeletextViewerDialog::browseStartPath() const
+{
+    const bool ofSource = sourceDirectoryPath.isEmpty() || currentDirectoryPath == sourceDirectoryPath
+                          || currentDirectoryPath.startsWith(sourceDirectoryPath + QLatin1Char('/'));
+    if (!currentDirectoryPath.isEmpty() && ofSource) return currentDirectoryPath;
+    return sourceDirectoryPath.isEmpty() ? QDir::homePath() : sourceDirectoryPath;
+}
+
+void TeletextViewerDialog::setSourceDirectory(const QString &directoryPath)
+{
+    sourceDirectoryPath = directoryPath.trimmed().isEmpty() ? QString() : QDir::cleanPath(directoryPath.trimmed());
+}
+
 void TeletextViewerDialog::browseForDirectory()
 {
-    const QString startPath = currentDirectoryPath.isEmpty() ? QDir::homePath() : currentDirectoryPath;
+    const QString startPath = browseStartPath();
     const QString selectedDirectory = QFileDialog::getExistingDirectory(
         this,
         tr("Select teletext HTML directory"),
@@ -1743,7 +1759,7 @@ void TeletextViewerDialog::browseForDirectory()
 }
 void TeletextViewerDialog::browseForTeletextStream()
 {
-    const QString startPath = currentDirectoryPath.isEmpty() ? QDir::homePath() : currentDirectoryPath;
+    const QString startPath = browseStartPath();
     const QString selectedStreamFile = QFileDialog::getOpenFileName(
         this,
         tr("Select teletext stream file"),

@@ -418,6 +418,20 @@ QString resolveTeletextHtmlDirectoryFromHint(const QString &pathHint)
     }
     appendUniqueCandidate(candidateDirectories, baseDirectory.filePath(QStringLiteral("teletext_html")));
     appendUniqueCandidate(candidateDirectories, baseDirectory.filePath(QStringLiteral("teletext")));
+    // Then any other sub-folder of it named for teletext, those named for
+    // the source first
+    const QStringList teletextFolders = baseDirectory.entryList(QStringList() << QStringLiteral("*teletext*"),
+                                                                 QDir::Dirs | QDir::NoDotAndDotDot,
+                                                                 QDir::Name | QDir::IgnoreCase);
+    for (const bool ofSource : {true, false}) {
+        for (const QString &folder : teletextFolders) {
+            bool named = false;
+            for (const QString &baseName : baseNames) {
+                named = named || (!baseName.isEmpty() && folder.startsWith(baseName, Qt::CaseInsensitive));
+            }
+            if (named == ofSource) appendUniqueCandidate(candidateDirectories, baseDirectory.filePath(folder));
+        }
+    }
 
     for (const QString &candidate : candidateDirectories) {
         const QDir candidateDirectory(candidate);
@@ -6072,6 +6086,11 @@ void MainWindow::on_actionTeletext_Viewer_triggered()
         && teletextViewerDialog->directory().compare(suggestedDirectory, Qt::CaseInsensitive) != 0) {
         teletextViewerDialog->setDirectory(suggestedDirectory);
     }
+    // Its file pickers start in the folder of the source that is loaded
+    const QString sourceFilename = tbcSource.getCurrentSourceFilename().isEmpty() ? lastFilename
+                                                                                 : tbcSource.getCurrentSourceFilename();
+    teletextViewerDialog->setSourceDirectory(sourceFilename.isEmpty() ? QString()
+                                                                      : QFileInfo(sourceFilename).absolutePath());
 
     teletextViewerDialog->show();
     teletextViewerDialog->raise();

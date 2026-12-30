@@ -39,6 +39,9 @@ class TeletextViewerDialog : public QDialog
 public:
     explicit TeletextViewerDialog(QWidget *parent = nullptr);
     void setDirectory(const QString &directoryPath);
+    // The folder of the source loaded in the main window: where the file
+    // pickers start when the directory shown is not that source's
+    void setSourceDirectory(const QString &directoryPath);
     QString directory() const;
     bool openTeletextStream(const QString &streamPath, QString *errorMessage = nullptr);
 protected:
@@ -71,6 +74,9 @@ private:
     QString selectedPagePath() const;
 
     QString currentDirectoryPath;
+    // The folder of the source loaded in the main window (empty when none)
+    QString sourceDirectoryPath;
+    QString browseStartPath() const;
     QString lastLoadedPagePath;
     QDateTime lastLoadedPageModified;
 
