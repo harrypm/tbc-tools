@@ -2230,6 +2230,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
                             break;
                         }
                     }
+                    // The teletext viewer has no parent (it is a window of
+                    // its own, not kept above this one), so the window
+                    // manager would put it on whichever monitor it likes
+                    if (widget == teletextViewerDialog) {
+                        tbc::ui::centerDialogOverParent(widget, this);
+                    }
                 }
             }
         }

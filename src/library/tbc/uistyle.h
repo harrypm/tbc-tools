@@ -433,27 +433,43 @@ inline void applyStockThemeFollowingSystemToApp()
     }
 }
 
-// Center a top-level sub-window over its parent widget (typically the main
+// Center a top-level sub-window over its parent's window (typically the main
 // analyse window). Call this from a show-path override (e.g. setVisible or a
 // show-event filter) so the placement is applied before the window manager
 // maps the window.
+//
+// The parent may be any widget of that window (a tab page, a button): it is
+// the window it is in that the sub-window is centred over, as a widget's own
+// geometry is relative to its parent and says nothing of where it is on the
+// desktop.
 //
 // QWidget::move() positions the window *frame* on most platforms, while
 // QWidget::width()/height() report the client area. Centering the client area
 // without accounting for the frame margins leaves the window shifted right and
 // down by the left/top frame margins, so we subtract them. The result is
-// clamped to the available geometry of the window's screen.
-inline void centerDialogOverParent(QWidget *dialog)
+// clamped to the available geometry of the screen the parent's window is on.
+// Not the sub-window's own screen: until it has been shown that is the
+// primary one, and after that the one it was last shown on, so with two
+// monitors it pulled the sub-window off the monitor the main window is on.
+//
+// |over| is for a sub-window that has no parent (one that is to stay a
+// window of its own on the desktop): the widget whose window it opens over.
+inline void centerDialogOverParent(QWidget *dialog, QWidget *over = nullptr)
 {
     if (!dialog) {
         return;
     }
 
-    QWidget *parent = dialog->parentWidget();
+    QScreen *screen = nullptr;
     QRect referenceRect;
-    if (parent) {
-        referenceRect = parent->geometry();
-    } else if (QScreen *screen = dialog->screen()) {
+    if (QWidget *parent = over ? over : dialog->parentWidget()) {
+        const QWidget *parentWindow = parent->window();
+        referenceRect = parentWindow->geometry();
+        screen = QGuiApplication::screenAt(referenceRect.center());
+        if (!screen) {
+            screen = parentWindow->screen();
+        }
+    } else if ((screen = dialog->screen())) {
         referenceRect = screen->availableGeometry();
     } else {
         return;
@@ -477,7 +493,7 @@ inline void centerDialogOverParent(QWidget *dialog)
     int x = referenceRect.x() + (referenceRect.width() - width) / 2 - leftMargin;
     int y = referenceRect.y() + (referenceRect.height() - height) / 2 - topMargin;
 
-    if (QScreen *screen = dialog->screen()) {
+    if (screen) {
         const QRect avail = screen->availableGeometry();
         const int maxX = avail.left() + qMax(0, avail.width() - width);
         const int maxY = avail.top() + qMax(0, avail.height() - height);
