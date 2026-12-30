@@ -7,7 +7,7 @@
   A drag-and-drop window in the same binary has every option, and runs the CLI for each file.
   Text subtitles (a track of the file, or a subtitle file) become CTA-608 pop-on captions.
   Output is a composite or an S-Video (luma + `_chroma.tbc`) TBC, with JSON (default) or SQLite
-  metadata.
+  metadata. The window has its own icon, and a how-to guide.
   Fixes #31.
 
 ## User input (prompts)
@@ -28,6 +28,14 @@ pop-on captions, with a GUI/CLI option to pick the track: "Yes, add it".
 > CVBS/Composite output modes in defined boxes
 >
 > also my closed captions conversion for a range limited export is not embedding
+
+2026-12-30, after trying the next Windows build (the window confirmed in real use):
+
+> looks good, it needs an icon though then commit and push and add docs for it
+
+and, while the icon was being drawn: "keep the monitor frame design". Shown a first icon that drew
+a monitor of its own: "Icon is not finished I said keep original frame you made a new one??" (the
+original frame: tbc-analyse's).
 
 ## Issue #31 (undecoded colour at the right edge of encoder TBCs)
 
@@ -204,11 +212,59 @@ composite TBC, or 1 below from each being truncated, on all 643048 compared samp
 removing the chroma TBC left over, SQLite metadata removing the JSON left over, `--frames 20` before
 the first caption, and the `cvbs` + chroma file error. The other cases now read JSON metadata.
 Results: ctest 6/6 (the chroma round-trips decode through the JSON metadata), 98 end-to-end checks,
-0 failures. Window checked on screenshots (dark 1920x1080, light 1366x768).
+0 failures. Window checked on screenshots (dark 1920x1080, light 1366x768). Windows x86_64 build of
+this commit (local runner): the end-to-end suite against the packaged release folder, with its bundled
+ffmpeg 8.0.1, passed 98/98; the window opens and closes cleanly.
+
+## Icon, docs and restore point (2026-12-30)
+
+The user confirmed the window in real use ("looks good") on the Windows build of `bfa5cab6`. Restore
+point for that state: `docs/fix_notes/log_note_chroma-encoder-vbi-gui-validated_2026-12-30.md` and
+`docs/restore-points/chroma-encoder-vbi-gui-validated_2026-12-30.zip` (the 21 files the branch
+changed, as at `bfa5cab6`, each checked against the commit's blobs).
+
+Icon (`src/tbc-chroma-decoder/encoder/Graphics/`):
+
+- `make_icon.py` (Python standard library) makes it from tbc-analyse's icon: tbc-analyse's monitor,
+  pixel for pixel, at each of its sizes (16, 32, 64, 128, 256), with a new picture on the screen:
+  colour bars above the composite waveform of one line of them (sync, burst, and each 75% bar's luma
+  step with its chroma envelope, under its bar), in the colours of tbc-analyse's screen (background,
+  graticule, trace, envelope). It finds the screen in each image (16: x 2-13, y 2-9; 64: x 8-55,
+  y 8-41; 256: x 30-225, y 30-171) and draws the picture for that size. tbc-analyse's 128 and 256
+  images are drawn separately, not enlarged from the 64, with 1 px lines at 128 and 2 px at 256, so
+  the 256 picture is drawn at 128 and doubled; their rounded screen corners are kept. It writes
+  `<size>-encoder.png` and `appicon.ico` (the five sizes as PNG images).
+- The window: `tbc-chroma-encoder.qrc` (`qt_add_resources`; the root CMakeLists has no AUTORCC) and
+  `QGuiApplication::setWindowIcon`, the desktop theme's `tbc-chroma-encoder` icon first, as
+  tbc-analyse does. `setDesktopFileName` so Wayland desktops match the window to the desktop entry.
+- Windows: `appicon.rc` (`IDI_ICON1`), the executable's icon in Explorer, which Qt also uses for its
+  windows.
+- Linux (`UNIX AND NOT APPLE`): the icons installed under `share/icons/hicolor/<size>/apps` and
+  `install/tbc-chroma-encoder.desktop` under `share/applications` (`Exec=tbc-chroma-encoder --gui
+  %F`). It has no `MimeType=` line, so installing it cannot make the encoder a default handler for
+  video files. The Linux bundles copy the install's `share/` folder.
+- The macOS app bundle keeps tbc-analyse's icon for the bundle; the encoder's window and Dock icon
+  come from `setWindowIcon`.
+
+Docs: `docs/How-to-guides/Encoding-video-files-to-TBC.md` (new; in `.pages`), a step-by-step guide to
+the window with two screenshots (`docs/Tools/assets/tbc-chroma-encoder_Main_Window.png`,
+`..._Encode_finished.png`: the window under Xvfb on two demo files at neutral paths, then after a real
+encode of both); the tool docs' GUI section (the screenshot, double-clicking on Windows, the Linux
+menu entry, the guide); and a tbc-chroma-encoder entry in the README's tool list.
+
+Results: decode-station build, ctest 6/6, 98 end-to-end checks, 0 failures. Installing the encoder's
+directory into a scratch prefix gives the binary, the five icons (identical to the sources) and the
+desktop entry, which `desktop-file-validate` passes. Under Xvfb the window's `_NET_WM_ICON` holds the
+icon at 16 to 128 px, read back and viewed (xprop does not print the 256 px one, which is too large
+for its output). Windows x86_64 build of this commit (local runner): the executable's `IDI_ICON1`
+holds the five images byte for byte as `appicon.ico` has them; the open window's icons (`WM_GETICON`
+small and big, the window class icon) are the new icon, shown in its title bar; the end-to-end suite
+against the packaged release folder passed 98/98.
 
 ## Commands
 
 ```bash
+python3 src/tbc-chroma-decoder/encoder/Graphics/make_icon.py
 nix develop -c cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLDCHROMA_ENABLE_CUDA=OFF -DBUILD_TESTING=ON
 nix develop -c ninja -C build tbc-chroma-encoder testvbigenerator tbc-process-vbi tbc-export-metadata tbc-chroma-decoder
 nix develop -c ctest --test-dir build -R "^(testvbigenerator|chroma-ntsc-rgb|chroma-ntsc-ycbcr|chroma-pal-rgb|chroma-pal-ycbcr|chroma-encoder-vbi)$" --output-on-failure

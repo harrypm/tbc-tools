@@ -38,7 +38,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QIcon>
 #include <QProcess>
+#include <QSize>
 #include <QtGlobal>
 #include <cstdio>
 #include <memory>
@@ -59,6 +62,20 @@
 #include <windows.h>
 #include <shellapi.h>
 #endif
+
+// The window's icon: the desktop theme's (installed with the desktop entry
+// on Linux), otherwise the one built in (Graphics/make_icon.py draws it on
+// tbc-analyse's). The Windows executable carries it as well (appicon.rc).
+static QIcon applicationIcon()
+{
+    QIcon icon = QIcon::fromTheme(QStringLiteral("tbc-chroma-encoder"));
+    if (icon.isNull()) {
+        for (const int size : {16, 32, 64, 128, 256}) {
+            icon.addFile(QStringLiteral(":/icons/Graphics/%1-encoder.png").arg(size), QSize(size, size));
+        }
+    }
+    return icon;
+}
 
 static int run(int argc, char *argv[], bool guiMode)
 {
@@ -252,6 +269,10 @@ static int run(int argc, char *argv[], bool guiMode)
             themedApp->applyStockThemeFollowingSystem();
         }
         tbc::ui::enforceInputWidgetContrast(*themedApp);
+
+        // The desktop entry's name lets Wayland desktops show its icon
+        QGuiApplication::setDesktopFileName(QStringLiteral("tbc-chroma-encoder"));
+        QGuiApplication::setWindowIcon(applicationIcon());
 
         EncoderDialog dialog;
         dialog.addFiles(parser.positionalArguments());

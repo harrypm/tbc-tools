@@ -12,7 +12,11 @@ Uses include turning tape transfers, broadcast captures or edited programmes bac
 
 ## GUI
 
-Run `tbc-chroma-encoder` with no arguments, or with `--gui`, to open the encoder window. On Windows you can also drop video files onto `tbc-chroma-encoder.exe` in Explorer: the window opens with them queued.
+Run `tbc-chroma-encoder` with no arguments, or with `--gui`, to open the encoder window. On Windows you can also double-click `tbc-chroma-encoder.exe`, or drop video files onto it in Explorer: the window opens with them queued. On Linux, builds installed with `cmake --install` add a **tbc-chroma-encoder** entry to the application menu.
+
+For a step-by-step guide, see [Encoding video files to TBC](../How-to-guides/Encoding-video-files-to-TBC.md).
+
+![](assets/tbc-chroma-encoder_Main_Window.png)
 
 - Drop video files anywhere on the window (or use **Add files...**). Each is encoded in turn to `<name>.tbc` beside it, or into the chosen output folder. A dropped caption or subtitle file (`.scc`, `.srt`, `.ass`, `.ssa`, `.vtt`) becomes the **Caption file** (`--cc-file`) instead of joining the queue; **Browse...** beside it also takes a video file, whose first subtitle track is used (for example the original of an upscaled copy that lost its subtitles).
 - **Output mode**: **CVBS / Composite** writes one composite `<name>.tbc`; **S-Video (Y/C)** writes the luma, with the syncs and VBI, to `<name>.tbc` and the chroma to `<name>_chroma.tbc`, as vhs-decode does (`--output-mode`). **Metadata**: **JSON** (`<name>.tbc.json`, the default) or **SQLite** (`<name>.tbc.db`) (`--metadata-format`).

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=tbc-chroma-encoder
+GenericName=Video to TBC encoder
+Comment=Encode video files to PAL or NTSC composite TBCs, with their timecode and captions in the VBI
+Exec=tbc-chroma-encoder --gui %F
+Icon=tbc-chroma-encoder
+StartupWMClass=tbc-chroma-encoder
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=TBC;composite;S-Video;VBI;VITC;captions;subtitles;

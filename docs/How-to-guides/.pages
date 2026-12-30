@@ -2,6 +2,7 @@ title: How-to Guides
 nav:
   - Basic-usage-of-ld-decode.md
   - TBC-Video-Export.md
+  - Encoding-video-files-to-TBC.md
   - Creating-video-from-PAL-decodes.md
   - Creating-video-from-NTSC-decodes.md
   - Working-with-multiple-discs.md

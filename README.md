@@ -69,6 +69,8 @@ Please see the [releases page](https://github.com/harrypm/tbc-tools/releases/) f
 
 - **tbc-chroma-decoder**   - Color decoder for 4fsc TBC CVBS/S-Video data to YUV conversion (BBC PAL Transform 2D & Transform 3D, MESECAM, SECAM, NTSC 3D, nnTransfrom 3D colour decoding) 
 
+- **tbc-chroma-encoder**   - Encoder from any video file FFmpeg reads (DV, MPEG-2, ProRes, H.264, MKV and more) to a PAL or NTSC 4fsc CVBS or S-Video TBC with metadata, writing the video's timecode as VITC and its captions or text subtitles as CTA-608 closed captions into the VBI. Drag-and-drop window and CLI. See the [tool docs](docs/Tools/tbc-chroma-encoder.md) and the [how-to guide](docs/How-to-guides/Encoding-video-files-to-TBC.md).
+
 
 ### EFM Decoder Suite
 
