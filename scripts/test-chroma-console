@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+#
+# test-chroma-console - tbc-chroma-decoder on game console style NTSC
+#
+# This file is part of tbc-tools.
+#
+# test-chroma-console is free software: you can redistribute it and/or
+# modify it under the terms of the GNU General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+"""Decode synthetic console NTSC and compare it with a broadcast decode.
+
+Broadcast NTSC has 227.5 subcarrier cycles a line, so the subcarrier turns
+180 degrees from line to line and the comb filters rely on it. Consoles and
+home computers often differ, and their progressive video does not follow the
+four-field sequence either. This generates 75% colour bars as:
+
+  broadcast   227.5 cycles a line, interlaced (the reference, decoded ntsc1d)
+  nes         227 1/3 cycles a line, 262-line progressive pictures
+              (NES, SNES: the subcarrier turns 120 degrees a line)
+  megadrive   228 cycles a line, 262-line progressive pictures
+              (Mega Drive, Master System, TMS9918: 0 degrees a line)
+  pce         227.5 cycles a line, 262-line progressive pictures
+              (each picture has the same phase as the one before)
+
+as .tbc files the way tape-decode writes them (line-locked, 910 samples a
+line; the progressive ones carry scanType "progressive" and the field phase
+IDs of an interlaced source), and decodes each with ntsc1d, ntsc2d and ntsc3d.
+Every decode must give the reference's hue and saturation in every bar, no
+hue drift along the line, and no chroma left in the luma.
+
+Only the Python standard library is used.
+"""
+
+import argparse
+import array
+import cmath
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+WIDTH = 910
+FIELD_LINES = 263
+BLANKING = 15360.0
+IRE = (51200.0 - 15360.0) / 100  # 16-bit units per IRE
+SETUP = 7.5
+BURST_START, BURST_END = 76, 108  # inside colourBurstStart/End 74-110
+ACTIVE_START, ACTIVE_END = 134, 894
+BAR_START, BAR_WIDTH = 150, 120
+SPLIT_LINE = 130  # the bars reverse below this field line (a vertical edge)
+
+# 75% bars: yellow, cyan, green, magenta, red, blue
+BARS_RGB = [(0.75, 0.75, 0), (0, 0.75, 0.75), (0, 0.75, 0), (0.75, 0, 0.75), (0.75, 0, 0), (0, 0, 0.75)]
+
+CASES = {
+    # name: (cycles a line, progressive)
+    "broadcast": (227.5, False),
+    "nes": (227 + 1 / 3, True),
+    "megadrive": (228.0, True),
+    "pce": (227.5, True),
+}
+
+# Decodes must match the reference within these
+MAX_HUE_ERROR = 3.0  # degrees
+MAX_SAT_ERROR = 0.05  # fraction of the reference saturation
+MAX_HUE_SLOPE = 0.5  # degrees per 100 pixels
+MAX_LUMA_SD = 0.03  # luma standard deviation in a bar, as a fraction of its saturation
+
+
+def bar_yuv(index):
+    """Y in IRE, U and V in IRE of chroma amplitude, for a bar."""
+    r, g, b = BARS_RGB[index]
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    scale = 100 - SETUP
+    return SETUP + scale * y, scale * 0.492 * (b - y), scale * 0.877 * (r - y)
+
+
+def line_content(reverse):
+    """Per-sample (Y, U, V) of a line, with soft bar edges."""
+    ys, us, vs = [], [], []
+    for h in range(WIDTH):
+        if h < ACTIVE_START or h >= ACTIVE_END:
+            ys.append(0.0); us.append(0.0); vs.append(0.0)
+            continue
+        position = (h - BAR_START) / BAR_WIDTH
+        index = min(max(int(position), 0), len(BARS_RGB) - 1)
+        if reverse:
+            index = len(BARS_RGB) - 1 - index
+        y, u, v = bar_yuv(index)
+        ys.append(y); us.append(u); vs.append(v)
+    # 8-sample moving average softens the edges
+    def soften(values):
+        return [sum(values[max(0, h - 4):h + 4]) / len(values[max(0, h - 4):h + 4]) for h in range(WIDTH)]
+    return soften(ys), soften(us), soften(vs)
+
+
+def make_tbc(path, cycles, progressive, fields):
+    """Write path (.tbc) and its .tbc.json."""
+    omega = [2 * math.pi * cycles * h / WIDTH for h in range(WIDTH)]
+    burst = [BURST_START <= h < BURST_END for h in range(WIDTH)]
+    rows = {}
+    for reverse in (False, True):
+        y, u, v = line_content(reverse)
+        # composite = Y + U sin(theta) + V cos(theta), theta = line phase + omega h
+        #           = Y + cos(line) A + sin(line) B
+        a = [u[h] * math.sin(omega[h]) + v[h] * math.cos(omega[h]) for h in range(WIDTH)]
+        b = [u[h] * math.cos(omega[h]) - v[h] * math.sin(omega[h]) for h in range(WIDTH)]
+        # burst on the -U axis, 20 IRE
+        for h in range(WIDTH):
+            if burst[h]:
+                a[h] = -20 * math.sin(omega[h])
+                b[h] = -20 * math.cos(omega[h])
+        rows[reverse] = (y, a, b)
+
+    out = array.array("H")
+    for field in range(fields):
+        for line in range(FIELD_LINES):
+            # Line count from the start of the video: progressive pictures are
+            # 262 lines, interlaced fields alternate 263 and 262 (525 a frame)
+            if progressive:
+                start = field * 262 + min(line, 261)
+            else:
+                start = (field // 2) * 525 + (field % 2) * 263 + line
+            phase = 2 * math.pi * ((start * cycles) % 1.0)
+            c, s = math.cos(phase), math.sin(phase)
+            y, a, b = rows[line >= SPLIT_LINE]
+            for h in range(WIDTH):
+                value = BLANKING + IRE * (y[h] + c * a[h] + s * b[h])
+                out.append(min(max(int(round(value)), 0), 65535))
+    if sys.byteorder != "little":
+        out.byteswap()
+    with open(path, "wb") as f:
+        out.tofile(f)
+
+    video = {
+        "numberOfSequentialFields": fields, "system": "NTSC", "medium": "CVBS",
+        "fieldWidth": WIDTH, "fieldHeight": FIELD_LINES, "sampleRate": 4 * 315e6 / 88,
+        "black16bIre": BLANKING + SETUP * IRE, "white16bIre": 51200.0, "blanking16bIre": BLANKING,
+        "colourBurstStart": 74, "colourBurstEnd": 110,
+        "activeVideoStart": ACTIVE_START, "activeVideoEnd": ACTIVE_END, "tapeFormat": "CVBS",
+    }
+    if progressive:
+        video["scanType"] = "progressive"
+    meta = {
+        "videoParameters": video,
+        "pcmAudioParameters": {"bits": 16, "isLittleEndian": True, "isSigned": True, "sampleRate": 0},
+        "fields": [{"isFirstField": i % 2 == 0, "isDuplicateField": False, "syncConf": 100,
+                    "seqNo": i + 1, "fieldPhaseID": (i % 4) + 1} for i in range(fields)],
+    }
+    with open(path + ".json", "w") as f:
+        json.dump(meta, f)
+
+
+def read_y4m(path):
+    """Return (width, height, frames), each frame [Y, U, V] arrays of 16-bit samples."""
+    with open(path, "rb") as f:
+        header = f.readline().split()
+        width = int(next(t[1:] for t in header if t.startswith(b"W")))
+        height = int(next(t[1:] for t in header if t.startswith(b"H")))
+        frames = []
+        while f.readline().startswith(b"FRAME"):
+            planes = []
+            for _ in range(3):
+                plane = array.array("H")
+                plane.frombytes(f.read(width * height * 2))
+                if sys.byteorder != "little":
+                    plane.byteswap()
+                planes.append(plane)
+            frames.append(planes)
+    return width, height, frames
+
+
+def measure(path):
+    """Per bar of the top half: (hue, saturation, hue slope per 100 px, luma sd)."""
+    width, height, frames = read_y4m(path)
+    rows = range(2 * 20, 2 * 80, 2)  # first field's rows, well above the split
+    results = []
+    for bar in range(len(BARS_RGB)):
+        x0 = BAR_START + bar * BAR_WIDTH + 16 - ACTIVE_START
+        x1 = BAR_START + (bar + 1) * BAR_WIDTH - 16 - ACTIVE_START
+        luma, columns = [], []
+        for x in range(x0, x1):
+            total = 0j
+            for frame in frames:
+                y, u, v = frame
+                for row in rows:
+                    i = row * width + x
+                    luma.append(y[i])
+                    total += complex(u[i] - 32768, v[i] - 32768)
+            columns.append(total / (len(frames) * len(rows)))
+        mean = sum(columns) / len(columns)
+        luma_mean = sum(luma) / len(luma)
+        luma_sd = math.sqrt(sum((l - luma_mean) ** 2 for l in luma) / len(luma))
+        if abs(mean) == 0:
+            # no colour at all
+            results.append((0.0, 0.0, 0.0, luma_sd))
+            continue
+        # hue along the bar, unwrapped against the bar's mean, least-squares slope
+        hues = [math.degrees(cmath.phase(c / mean)) for c in columns]
+        xs = list(range(x0, x1))
+        xm, hm = sum(xs) / len(xs), sum(hues) / len(hues)
+        slope = sum((x - xm) * (h - hm) for x, h in zip(xs, hues)) / sum((x - xm) ** 2 for x in xs)
+        results.append((math.degrees(cmath.phase(mean)), abs(mean), slope * 100, luma_sd))
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--build", required=True, help="build directory (bin/tbc-chroma-decoder)")
+    parser.add_argument("--keep", action="store_true", help="keep the generated files")
+    args = parser.parse_args()
+
+    decoder = os.path.join(args.build, "bin", "tbc-chroma-decoder")
+    if not os.path.exists(decoder):
+        decoder = os.path.join(args.build, "src", "tbc-chroma-decoder", "tbc-chroma-decoder")
+    workdir = tempfile.mkdtemp(prefix="test-chroma-console-")
+
+    def decode(case, dec, extra=()):
+        out = os.path.join(workdir, f"{case}_{dec}.y4m")
+        tbc = os.path.join(workdir, f"{case}.tbc")
+        result = subprocess.run([decoder, "--quiet", "-f", dec, *extra, "-s", "2", "-l", "3", "-p", "y4m",
+                                 "--input-json", tbc + ".json", tbc, out],
+                                capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+        if result.returncode != 0:
+            sys.stderr.write(result.stdout + result.stderr)
+            raise RuntimeError(f"tbc-chroma-decoder failed on {case} with {dec}")
+        return measure(out)
+
+    failures = []
+    try:
+        for case, (cycles, progressive) in CASES.items():
+            make_tbc(os.path.join(workdir, f"{case}.tbc"), cycles, progressive, 12)
+
+        reference = decode("broadcast", "ntsc1d", ["--ntsc-phase-comp"])
+        print("reference (broadcast, ntsc1d): " + "  ".join(f"{h:6.1f}deg/{s:5.0f}" for h, s, _, _ in reference))
+
+        for case in CASES:
+            for dec in ("ntsc1d", "ntsc2d", "ntsc3d"):
+                extra = ["--ntsc-phase-comp"] if case == "broadcast" or dec != "ntsc2d" else []
+                bars = decode(case, dec, extra)
+                worst = [0.0, 0.0, 0.0, 0.0]
+                for (hue, sat, slope, luma_sd), (ref_hue, ref_sat, _, _) in zip(bars, reference):
+                    hue_error = abs((hue - ref_hue + 180) % 360 - 180)
+                    worst = [max(worst[0], hue_error), max(worst[1], abs(sat / ref_sat - 1)),
+                             max(worst[2], abs(slope)), max(worst[3], luma_sd / ref_sat)]
+                ok = (worst[0] <= MAX_HUE_ERROR and worst[1] <= MAX_SAT_ERROR
+                      and worst[2] <= MAX_HUE_SLOPE and worst[3] <= MAX_LUMA_SD)
+                print(f"{case:10s} {dec}{' (no --ntsc-phase-comp)' if not extra else '':23s} "
+                      f"hue error {worst[0]:5.2f}deg  saturation error {worst[1] * 100:5.2f}%  "
+                      f"hue slope {worst[2]:5.2f}deg/100px  luma sd {worst[3] * 100:5.2f}%  "
+                      f"{'ok' if ok else 'FAIL'}")
+                if not ok:
+                    failures.append(f"{case} {dec}")
+    finally:
+        if args.keep:
+            print(f"files kept in {workdir}")
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    if failures:
+        print("FAILED: " + ", ".join(failures))
+        return 1
+    print("all decodes match the reference")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

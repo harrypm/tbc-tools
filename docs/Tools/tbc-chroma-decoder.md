@@ -191,6 +191,30 @@ Available decoders:
 | NTSC   | `NNTSC3D`       |             |
 | NTSC   | `NTSC3DNOADAPT` |             |
 
+#### Game consoles and home computers (NTSC)
+
+Broadcast NTSC has 227.5 colour subcarrier cycles a line, so the subcarrier
+turns 180 degrees from one line to the next. The NTSC decoders measure the
+colour burst on every line, and when a source differs they separate and
+demodulate it from those measurements:
+
+- An NES or SNES line is 227 1/3 cycles (the subcarrier turns 120 degrees a
+  line). `NTSC2D` combs with that step, and `NTSC3D` gives the same result:
+  the picture repeats its subcarrier phase every two pictures, so there is no
+  other picture to comb against.
+- A Mega Drive, Master System or TMS9918 line is 228 cycles (0 degrees a
+  line). Adjacent lines cannot separate chroma, so `NTSC2D` and `NTSC3D` give
+  the `NTSC1D` result.
+- The TBC stretches such a line to 910 samples, which turns the hue along the
+  line (about 50 degrees from left to right for an NES); the demodulator
+  follows the measured drift.
+- Progressive (240p) sources check `NTSC3D`'s candidates against the measured
+  phase rather than the field phase IDs.
+
+This happens with or without `--ntsc-phase-comp`, and the decoder reports the
+measured step once (not with `--quiet`). Broadcast sources decode exactly as
+before.
+
 
 ### Chroma Gain
 

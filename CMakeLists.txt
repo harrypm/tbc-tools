@@ -449,6 +449,14 @@ if(BUILD_TESTING)
     )
     set_tests_properties(chroma-pal-ycbcr PROPERTIES DEPENDS chroma-pal-rgb)
 
+    # Console style NTSC (227 1/3 and 228 cycles a line, progressive pictures)
+    add_test(
+        NAME chroma-ntsc-console
+        COMMAND ${SCRIPTS_DIR}/test-chroma-console
+            --build ${CMAKE_BINARY_DIR}
+    )
+    set_tests_properties(chroma-ntsc-console PROPERTIES DEPENDS chroma-pal-ycbcr)
+
     # Tests using pre-generated TBC files (ld-decode/ld-cut not part of this repo)
     # Note: These tests were previously named ld-cut-ntsc and decode-ntsc-cav but both
     # used the same source file. Now using pre-generated TBC, they test the same pipeline.

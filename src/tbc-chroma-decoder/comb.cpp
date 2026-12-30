@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -771,12 +772,7 @@ void Comb::decodeFrames(const QVector<SourceField>& inputFields, qint32 startInd
                 currentFrameBuffer->fallbackNnTransform3DTo2D();
             }
 
-            if (configuration.phaseCompensation) {
-                currentFrameBuffer->splitIQlocked();
-            } else {
-                currentFrameBuffer->splitIQ();
-                currentFrameBuffer->adjustY();
-            }
+            currentFrameBuffer->demodulate();
             currentFrameBuffer->filterIQ();
             currentFrameBuffer->doCNR();
             currentFrameBuffer->doYNR();
@@ -871,13 +867,7 @@ void Comb::decodeFrames(const QVector<SourceField>& inputFields, qint32 startInd
         currentFrameBuffer->setComponentFrame(componentFrames[frameIndex]);
         currentFrameBuffer->copyRawToLuma();
 
-        if (configuration.phaseCompensation) {
-            currentFrameBuffer->splitIQlocked();
-        }
-        else {
-            currentFrameBuffer->splitIQ();
-            currentFrameBuffer->adjustY();
-        }
+        currentFrameBuffer->demodulate();
         currentFrameBuffer->filterIQ();
         currentFrameBuffer->doCNR();
         currentFrameBuffer->doYNR();
@@ -1445,8 +1435,155 @@ void Comb::FrameBuffer::loadFields(const SourceField &firstField, const SourceFi
         }
     }
 
+    measureBurst();
+
     // No component frame yet
     componentFrame = nullptr;
+}
+
+// Measure the colour burst on every line of the frame (see BurstMeasurement).
+//
+// Each line's burst is product-detected against the 4fsc carrier. Then, for
+// each field:
+// - the phase step from line to line is the angle of the summed products of
+//   each line's burst with the previous line's conjugate;
+// - the subcarrier's drift against the sample grid comes from the step: a line
+//   of N cycles turns 360 * frac(N) degrees, and the TBC's 910-sample line runs
+//   the subcarrier at N / 910 cycles a sample, so it drifts against the grid by
+//   2 pi (N / 910 - 1/4) radians a sample. The whole part of N is the one whose
+//   drift best matches the phase difference between the two halves of the
+//   burst;
+// - each line's phase is smoothed over the neighbouring lines of the field,
+//   allowing for the step, which takes out most of the noise of a single burst.
+//
+// The frame is decoded from these measurements when it is progressive or the
+// step is not 180 degrees; otherwise the existing phase-ID path is unchanged.
+void Comb::FrameBuffer::measureBurst()
+{
+    burst.valid = false;
+    burst.nonStandardStep = false;
+    burst.measured = false;
+    for (qint32 n = 0; n < MAX_HEIGHT; n++) {
+        burst.phase[n] = 0.0;
+        burst.gain[n] = 0.0;
+    }
+
+    const qint32 width = videoParameters.fieldWidth;
+    const qint32 burstStart = videoParameters.colourBurstStart;
+    const qint32 burstEnd = videoParameters.colourBurstEnd;
+    // Two halves of an even number of samples each, so the 2fsc product term cancels
+    const qint32 half = ((burstEnd - burstStart) / 4) * 2;
+    if (burstStart < 0 || burstEnd > width || half < 8 || frameHeight > MAX_HEIGHT
+        || rawbuffer.size() < frameHeight * width) {
+        return;
+    }
+    const qint32 burstMid = burstStart + half;
+    const qint32 burstStop = burstMid + half;
+    burst.centre = (burstStart + burstStop - 1) / 2.0;
+
+    // Product detection on each half of the burst; each sum is the mean
+    // (A/2) e^(i theta), the units detectBurst uses
+    using Complex = std::complex<double>;
+    std::vector<Complex> firstHalf(frameHeight), secondHalf(frameHeight);
+    for (qint32 n = 0; n < frameHeight; n++) {
+        const quint16 *line = rawbuffer.data() + (n * width);
+        double mean = 0.0;
+        for (qint32 h = burstStart; h < burstStop; h++) mean += line[h];
+        mean /= (burstStop - burstStart);
+
+        Complex a, b;
+        for (qint32 h = burstStart; h < burstMid; h++) a += (line[h] - mean) * Complex(sin4fsc(h), cos4fsc(h));
+        for (qint32 h = burstMid; h < burstStop; h++) b += (line[h] - mean) * Complex(sin4fsc(h), cos4fsc(h));
+        firstHalf[n] = a / static_cast<double>(half);
+        secondHalf[n] = b / static_cast<double>(half);
+    }
+
+    // Burst amplitude (A/2) below which a line has no usable burst; detectBurst
+    // reaches full gain at 130000 / 128
+    static constexpr double FULL_GAIN_AMPLITUDE = 130000.0 / 128;
+    static constexpr double MIN_AMPLITUDE = FULL_GAIN_AMPLITUDE / 4;
+    static constexpr qint32 SMOOTH_LINES = 4;
+
+    for (qint32 field = 0; field < 2; field++) {
+        Complex stepSum, driftSum;
+        double stepWeight = 0.0;
+        qint32 stepLines = 0;
+        for (qint32 n = field + 2; n < frameHeight; n += 2) {
+            const Complex current = (firstHalf[n] + secondHalf[n]) / 2.0;
+            const Complex previous = (firstHalf[n - 2] + secondHalf[n - 2]) / 2.0;
+            if (std::abs(current) < MIN_AMPLITUDE || std::abs(previous) < MIN_AMPLITUDE) continue;
+            stepSum += current * std::conj(previous);
+            stepWeight += std::abs(current) * std::abs(previous);
+            driftSum += secondHalf[n] * std::conj(firstHalf[n]);
+            stepLines++;
+        }
+        // Too few lines with a burst, or a step that is not steady
+        if (stepLines < 32 || std::abs(stepSum) < 0.5 * stepWeight) return;
+
+        const double step = std::arg(stepSum);
+        burst.lineStep[field] = step;
+
+        // Whole cycles a line: the N = k + frac(N) whose drift is nearest the measured one
+        double fraction = step / (2 * M_PI);
+        if (fraction < 0) fraction += 1.0;
+        const double measuredDrift = std::arg(driftSum) / half;
+        const double nominal = width / 4.0;
+        double cycles = nominal;
+        double bestError = 1.0e9;
+        for (qint32 whole = static_cast<qint32>(nominal) - 2; whole <= static_cast<qint32>(nominal) + 2; whole++) {
+            const double candidate = whole + fraction;
+            const double error = fabs(2 * M_PI * (candidate / width - 0.25) - measuredDrift);
+            if (error < bestError) {
+                bestError = error;
+                cycles = candidate;
+            }
+        }
+        burst.cyclesPerLine[field] = cycles;
+        burst.drift[field] = 2 * M_PI * (cycles / width - 0.25);
+
+        // Smoothed phase and gain of each line
+        for (qint32 n = field; n < frameHeight; n += 2) {
+            Complex sum;
+            qint32 count = 0;
+            for (qint32 j = -SMOOTH_LINES; j <= SMOOTH_LINES; j++) {
+                const qint32 m = n + (2 * j);
+                if (m < 0 || m >= frameHeight) continue;
+                sum += ((firstHalf[m] + secondHalf[m]) / 2.0) * std::polar(1.0, -j * step);
+                count++;
+            }
+            sum /= static_cast<double>(count);
+            burst.phase[n] = std::arg(sum);
+            burst.gain[n] = qMin(1.0, std::abs(sum) / FULL_GAIN_AMPLITUDE);
+        }
+    }
+
+    burst.valid = true;
+    static constexpr double STEP_TOLERANCE = 3.0 * M_PI / 180;
+    for (qint32 field = 0; field < 2; field++) {
+        if (fabs(std::remainder(burst.lineStep[field] - M_PI, 2 * M_PI)) > STEP_TOLERANCE) {
+            burst.nonStandardStep = true;
+        }
+    }
+    burst.measured = burst.nonStandardStep || videoParameters.isProgressive;
+
+    if (burst.nonStandardStep) {
+        static std::atomic<bool> reported {false};
+        if (!reported.exchange(true)) {
+            qInfo().noquote() << QString("NTSC colour subcarrier turns %1 degrees a line (%2 cycles), not 180:"
+                                         " separating and demodulating from the measured burst phase")
+                                     .arg(burst.lineStep[0] * 180 / M_PI, 0, 'f', 1)
+                                     .arg(burst.cyclesPerLine[0], 0, 'f', 3);
+        }
+    }
+}
+
+// Phase of the subcarrier at sample h of a frame line, from the measured burst:
+// the 4fsc grid's pi/2 a sample, plus the line's burst phase, plus the drift
+// from the burst centre. A sample holding chroma C carries C cos(this + hue).
+double Comb::FrameBuffer::subcarrierPhase(qint32 lineNumber, qint32 h) const
+{
+    return (M_PI / 2) * (h % 4) + burst.phase[lineNumber]
+        + burst.drift[lineNumber % 2] * (h - burst.centre);
 }
 
 void Comb::FrameBuffer::copyRawToLuma()
@@ -1505,6 +1642,11 @@ void Comb::FrameBuffer::split1D()
 // value as a blend of the two differences, weighted by similarity.
 void Comb::FrameBuffer::split2D()
 {
+    if (burst.nonStandardStep) {
+        split2DMeasured();
+        return;
+    }
+
     // Dummy black line
     static constexpr double blackLine[MAX_WIDTH] = {0};
     const qint32 startSample = qMax(videoParameters.activeVideoStart, 1);
@@ -1581,6 +1723,109 @@ void Comb::FrameBuffer::split2D()
     }
 }
 
+// split2D for a subcarrier that does not turn 180 degrees a line.
+//
+// The neighbouring line's chroma is this line's turned by the measured step D
+// (-D above, +D below). For the same content, this line minus that one is
+// 2 sin(D/2) C turned by D/2 - 90 degrees, so turning the difference back and
+// scaling gives C:
+//     C = d/2 - cot(D/2) q(d)/2
+// where q is the quadrature component, (d[h-1] - d[h+1]) / 2 on the 4fsc grid.
+// For D = 180 degrees this is split2D's d/2.
+//
+// The two estimates are blended as split2D does, weighting each neighbour by
+// how well it matches this line: either as the same luma (in phase) or as this
+// line's chroma turned by the step. When the step is under 60 degrees (a Mega
+// Drive's 228 cycles a line turns 0) the lines cannot separate chroma, and
+// the 1D result is used.
+void Comb::FrameBuffer::split2DMeasured()
+{
+    static constexpr double blackLine[MAX_WIDTH] = {0};
+    const qint32 startSample = qMax(videoParameters.activeVideoStart, 2);
+    const qint32 endSample = qMin(videoParameters.activeVideoEnd, videoParameters.fieldWidth - 2);
+    if (startSample >= endSample) {
+        return;
+    }
+    const double kRange = 45 * irescale;
+
+    // The quadrature component of a chroma signal at h
+    auto quadrature = [](const double *x, qint32 h) { return (x[h - 1] - x[h + 1]) / 2; };
+    // x turned by angle a (cos a, sin a), at h
+    auto turned = [&](const double *x, qint32 h, double cosA, double sinA) {
+        return (cosA * x[h]) - (sinA * quadrature(x, h));
+    };
+
+    for (qint32 lineNumber = videoParameters.firstActiveFrameLine; lineNumber < videoParameters.lastActiveFrameLine; lineNumber++) {
+        const double step = burst.lineStep[lineNumber % 2];
+        const double *currentLine = clpbuffer[0].pixel[lineNumber];
+
+        if (fabs(sin(step / 2)) < 0.5) {
+            for (qint32 h = startSample; h < endSample; h++) {
+                clpbuffer[1].pixel[lineNumber][h] = currentLine[h];
+            }
+            continue;
+        }
+
+        const double *previousLine = blackLine;
+        if (lineNumber - 2 >= videoParameters.firstActiveFrameLine) {
+            previousLine = clpbuffer[0].pixel[lineNumber - 2];
+        }
+        const double *nextLine = blackLine;
+        if (lineNumber + 2 < videoParameters.lastActiveFrameLine) {
+            nextLine = clpbuffer[0].pixel[lineNumber + 2];
+        }
+
+        // The previous line is -step from this one, the next +step
+        const double cosStep = cos(step), sinStep = sin(step);
+        const double cos2Step = cos(2 * step), sin2Step = sin(2 * step);
+        const double cotHalfStep = 1.0 / tan(step / 2);
+
+        // How far a neighbour is from matching this line at h, as luma or as turned chroma
+        auto mismatch = [&](const double *other, qint32 h, double cosA, double sinA) {
+            const double asLuma = fabs(other[h] - currentLine[h]) + fabs(other[h - 1] - currentLine[h - 1]);
+            const double asChroma = fabs(other[h] - turned(currentLine, h, cosA, sinA))
+                + fabs(other[h - 1] - turned(currentLine, h - 1, cosA, sinA));
+            return qMin(asLuma, asChroma);
+        };
+
+        for (qint32 h = startSample; h < endSample; h++) {
+            double kp = mismatch(previousLine, h, cosStep, -sinStep);
+            kp -= (fabs(currentLine[h]) + fabs(previousLine[h - 1])) * .10;
+            double kn = mismatch(nextLine, h, cosStep, sinStep);
+            kn -= (fabs(currentLine[h]) + fabs(nextLine[h - 1])) * .10;
+
+            kp = qBound(0.0, 1 - (kp / kRange), 1.0);
+            kn = qBound(0.0, 1 - (kn / kRange), 1.0);
+
+            double sc = 1.0;
+            if ((kn > 0) || (kp > 0)) {
+                if (kn > (3 * kp)) kp = 0;
+                else if (kp > (3 * kn)) kn = 0;
+
+                sc = (2.0 / (kn + kp));
+                if (sc < 1.0) sc = 1.0;
+            } else {
+                // Are the previous and next lines like each other (2 steps apart)?
+                const double between = qMin(fabs(nextLine[h] - previousLine[h]),
+                                            fabs(nextLine[h] - turned(previousLine, h, cos2Step, sin2Step)));
+                if (between - ((fabs(nextLine[h]) + fabs(previousLine[h])) * .2) <= 0) {
+                    kn = kp = 1;
+                }
+            }
+
+            // C from each neighbour: d/2 - cot(D/2) q(d)/2, with D = -step above, +step below
+            const double dp = currentLine[h] - previousLine[h];
+            const double dpq = ((currentLine[h - 1] - previousLine[h - 1]) - (currentLine[h + 1] - previousLine[h + 1])) / 2;
+            const double dn = currentLine[h] - nextLine[h];
+            const double dnq = ((currentLine[h - 1] - nextLine[h - 1]) - (currentLine[h + 1] - nextLine[h + 1])) / 2;
+            const double cp = (dp / 2) + (cotHalfStep * dpq / 2);
+            const double cn = (dn / 2) - (cotHalfStep * dnq / 2);
+
+            clpbuffer[1].pixel[lineNumber][h] = ((cp * kp * sc) + (cn * kn * sc)) / 2;
+        }
+    }
+}
+
 // Extract chroma into clpbuffer[2] using an adaptive 3D filter.
 //
 // For each sample, this builds a list of candidates from other positions that
@@ -1636,7 +1881,27 @@ void Comb::FrameBuffer::getBestCandidate(qint32 lineNumber, qint32 h,
     candidates[CAND_DOWN] = getCandidate(lineNumber, h, *this, lineNumber + 2, h, LINE_BONUS);
 
     // Immediately adjacent lines in previous/next field
-    if (getLinePhase(lineNumber) == getLinePhase(lineNumber - 1)) {
+    if (burst.measured && videoParameters.isProgressive) {
+        // Progressive: a frame's second field is the picture after its first,
+        // on the same lines, so the candidates are the same line of the
+        // pictures either side. getCandidate keeps them only if the measured
+        // phase is opposite.
+        if ((lineNumber % 2) == 0) {
+            candidates[CAND_PREV_FIELD] = getCandidate(lineNumber, h, previousFrame, lineNumber + 1, h, FIELD_BONUS);
+            candidates[CAND_NEXT_FIELD] = getCandidate(lineNumber, h, *this, lineNumber + 1, h, FIELD_BONUS);
+        } else {
+            candidates[CAND_PREV_FIELD] = getCandidate(lineNumber, h, *this, lineNumber - 1, h, FIELD_BONUS);
+            candidates[CAND_NEXT_FIELD] = getCandidate(lineNumber, h, nextFrame, lineNumber - 1, h, FIELD_BONUS);
+        }
+    } else if (burst.measured) {
+        // Interlaced with a non-standard step: whichever adjacent-field line has the opposite phase
+        const Candidate prevOther = getCandidate(lineNumber, h, previousFrame, lineNumber - 1, h, FIELD_BONUS);
+        const Candidate prevThis = getCandidate(lineNumber, h, *this, lineNumber - 1, h, FIELD_BONUS);
+        candidates[CAND_PREV_FIELD] = (prevOther.penalty < prevThis.penalty) ? prevOther : prevThis;
+        const Candidate nextThis = getCandidate(lineNumber, h, *this, lineNumber + 1, h, FIELD_BONUS);
+        const Candidate nextOther = getCandidate(lineNumber, h, nextFrame, lineNumber + 1, h, FIELD_BONUS);
+        candidates[CAND_NEXT_FIELD] = (nextThis.penalty < nextOther.penalty) ? nextThis : nextOther;
+    } else if (getLinePhase(lineNumber) == getLinePhase(lineNumber - 1)) {
         candidates[CAND_PREV_FIELD] = getCandidate(lineNumber, h, previousFrame, lineNumber - 1, h, FIELD_BONUS);
         candidates[CAND_NEXT_FIELD] = getCandidate(lineNumber, h, *this, lineNumber + 1, h, FIELD_BONUS);
     } else {
@@ -1685,11 +1950,22 @@ Comb::FrameBuffer::Candidate Comb::FrameBuffer::getCandidate(qint32 refLineNumbe
 
     // The target sample should have 180 degrees phase difference from the reference.
     // If it doesn't (e.g. because it's a blank frame or the player skipped), it's not viable.
-    const qint32 wantPhase = (2 + (getLinePhase(refLineNumber) ? 2 : 0) + refH) % 4;
-    const qint32 havePhase = ((frameBuffer.getLinePhase(lineNumber) ? 2 : 0) + h) % 4;
-    if (wantPhase != havePhase) {
-        result.penalty = 1000.0;
-        return result;
+    if (burst.measured) {
+        // From the measured bursts: a frame without a steady burst offers nothing
+        static constexpr double PHASE_TOLERANCE = 10.0 * M_PI / 180;
+        if (!frameBuffer.burst.valid || burst.gain[refLineNumber] <= 0 || frameBuffer.burst.gain[lineNumber] <= 0
+            || fabs(std::remainder(frameBuffer.subcarrierPhase(lineNumber, h)
+                                   - subcarrierPhase(refLineNumber, refH) - M_PI, 2 * M_PI)) > PHASE_TOLERANCE) {
+            result.penalty = 1000.0;
+            return result;
+        }
+    } else {
+        const qint32 wantPhase = (2 + (getLinePhase(refLineNumber) ? 2 : 0) + refH) % 4;
+        const qint32 havePhase = ((frameBuffer.getLinePhase(lineNumber) ? 2 : 0) + h) % 4;
+        if (wantPhase != havePhase) {
+            result.penalty = 1000.0;
+            return result;
+        }
     }
 
     // Pointers to the baseband data
@@ -1980,6 +2256,62 @@ void Comb::FrameBuffer::splitIQlocked()
             I[h + 1] = ti * ROTATE_COS - tq * -ROTATE_SIN;
             Q[h + 1] = -(ti * -ROTATE_SIN + tq * ROTATE_COS);
             // Subtract the split chroma part from the luma signal.
+            Y[h] = line[h] - val;
+        }
+
+        for (qint32 h = shiftedWriteEndSample; h < endSample; h++) {
+            const auto val = clpbuffer[configuration.dimensions - 1].pixel[lineNumber][h];
+            Y[h] = line[h] - val;
+        }
+    }
+}
+
+void Comb::FrameBuffer::demodulate()
+{
+    if (burst.measured) {
+        // The phase-ID path assumes 180 degrees a line, and a single burst
+        // per line misses the drift, so these frames always use the
+        // measurements, with or without --ntsc-phase-comp
+        splitIQmeasured();
+    } else if (configuration.phaseCompensation) {
+        splitIQlocked();
+    } else {
+        splitIQ();
+        adjustY();
+    }
+}
+
+// splitIQlocked with the measured burst: each line's smoothed phase, turned
+// along the line by the subcarrier's drift against the 4fsc grid.
+void Comb::FrameBuffer::splitIQmeasured()
+{
+    for (qint32 lineNumber = videoParameters.firstActiveFrameLine; lineNumber < videoParameters.lastActiveFrameLine; lineNumber++) {
+        const quint16 *line = rawbuffer.data() + (lineNumber * videoParameters.fieldWidth);
+        const double gain = burst.gain[lineNumber];
+        const double drift = burst.drift[lineNumber % 2];
+
+        double *Y = componentFrame->y(lineNumber);
+        double *I = componentFrame->u(lineNumber);
+        double *Q = componentFrame->v(lineNumber);
+        const qint32 startSample = qMax(0, videoParameters.activeVideoStart);
+        const qint32 endSample = qMin(videoParameters.activeVideoEnd, videoParameters.fieldWidth);
+        const qint32 shiftedWriteEndSample = qMin(endSample, videoParameters.fieldWidth - 1);
+
+        for (qint32 h = startSample; h < shiftedWriteEndSample; h++) {
+            const auto val = clpbuffer[configuration.dimensions - 1].pixel[lineNumber][h];
+
+            // The burst vector at this sample, in detectBurst's form
+            const double angle = burst.phase[lineNumber] + (drift * (h - burst.centre));
+            const double bsin = cos(angle) * gain;
+            const double bcos = sin(angle) * gain;
+
+            const auto lsin = val * sin4fsc(h) * 2;
+            const auto lcos = val * cos4fsc(h) * 2;
+            const auto ti = (lsin * bcos - lcos * bsin);
+            const auto tq = (lsin * bsin + lcos * bcos);
+
+            I[h + 1] = ti * ROTATE_COS - tq * -ROTATE_SIN;
+            Q[h + 1] = -(ti * -ROTATE_SIN + tq * ROTATE_COS);
             Y[h] = line[h] - val;
         }
 

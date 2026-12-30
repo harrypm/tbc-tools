@@ -183,8 +183,12 @@ private:
             componentFrame = &_componentFrame;
         }
 
+        // Demodulate the separated chroma with the method this frame needs
+        void demodulate();
+
         void splitIQ();
         void splitIQlocked();
+        void splitIQmeasured();
         void filterIQ();
         void filterIQFull();
         void adjustY();
@@ -214,6 +218,26 @@ private:
         qint32 firstFieldPhaseID;
         qint32 secondFieldPhaseID;
 
+        // The colour burst measured on every line (measureBurst).
+        //
+        // Broadcast NTSC has 227.5 subcarrier cycles a line: the phase turns
+        // 180 degrees from line to line and the 4fsc samples are locked to
+        // it. Game consoles and home computers often differ (an NES or SNES
+        // line is 227 1/3 cycles, a Mega Drive's 228), and progressive video
+        // breaks the four-field sequence the field phase IDs describe. Such
+        // frames are separated and demodulated from these measurements.
+        struct BurstMeasurement {
+            bool valid = false;            // a steady burst on both fields
+            bool nonStandardStep = false;  // the phase does not turn 180 degrees a line
+            bool measured = false;         // decode from the measured phases
+            double lineStep[2] = {M_PI, M_PI};  // phase step per line of each field (radians)
+            double cyclesPerLine[2] = {227.5, 227.5};
+            double drift[2] = {0.0, 0.0};  // subcarrier phase against the 4fsc grid (radians a sample)
+            double centre = 0.0;           // the burst's centre sample, where phase[] applies
+            double phase[MAX_HEIGHT];      // smoothed burst phase of each frame line (radians)
+            double gain[MAX_HEIGHT];       // demodulator gain from the burst amplitude, 0 = no burst
+        } burst;
+
         // 1D, 2D and 3D-filtered chroma samples
         struct Sample {
             double pixel[MAX_HEIGHT][MAX_WIDTH];
@@ -230,6 +254,9 @@ private:
 
         inline qint32 getFieldID(qint32 lineNumber) const;
         inline bool getLinePhase(qint32 lineNumber) const;
+        void measureBurst();
+        double subcarrierPhase(qint32 lineNumber, qint32 h) const;
+        void split2DMeasured();
         void getBestCandidate(qint32 lineNumber, qint32 h,
                               const FrameBuffer &previousFrame, const FrameBuffer &nextFrame,
                               qint32 &bestIndex, double &bestSample) const;
