@@ -423,13 +423,30 @@ class ProcessHandler:
                 # check the return values of procs as they finish and ensure they
                 # are valid
                 for proc_state in asyncio.as_completed(self._proc_tasks):
-                    if not (await proc_state).success:
+                    try:
+                        success = (await proc_state).success
+                    except Exception:
+                        logging.getLogger("console").exception("Process failed")
+                        success = False
+
+                    if not success:
                         logging.getLogger("console").debug(
                             "Process not successful, exiting"
                         )
 
+                        # Let the group's other procs finish starting before
+                        # stopping them: a subprocess cancelled while it starts
+                        # can leave asyncio waiting on it forever (Python 3.11).
+                        await asyncio.wait(
+                            [asyncio.ensure_future(proc.wait_started()) for proc in procs],
+                            timeout=10,
+                        )
+
                         # process wants to exit
                         await self._exit_all()
+
+                        # every proc has stopped once its task is done
+                        await asyncio.wait(self._proc_tasks, timeout=30)
                         return
 
     async def _proc_killer(self, procs: list[Process]) -> None:

@@ -33,6 +33,7 @@ class Process:
         self._process_state = ProcessState()
         self._process: asyncio.subprocess.Process | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._started = asyncio.Event()
 
         self._output_parser = ParserFactory.create(wrapper.process_name)
 
@@ -61,16 +62,27 @@ class Process:
         command = self.wrapper.command.data
         logging.getLogger("console").debug(f"Running: {command}")
 
-        self._process = await asyncio.create_subprocess_exec(
-            *command,
-            limit=consts.PIPE_BUFFER_SIZE,
-            stdin=self.wrapper.stdin,
-            stdout=self.wrapper.stdout,
-            stderr=self.wrapper.stderr,
-            env=dict(os.environ) | self.wrapper.env
-            if self.wrapper.env is not None
-            else None,
-        )
+        try:
+            self._process = await asyncio.create_subprocess_exec(
+                *command,
+                limit=consts.PIPE_BUFFER_SIZE,
+                stdin=self.wrapper.stdin,
+                stdout=self.wrapper.stdout,
+                stderr=self.wrapper.stderr,
+                env=dict(os.environ) | self.wrapper.env
+                if self.wrapper.env is not None
+                else None,
+            )
+        except OSError as e:
+            # missing, not executable, or not a program for this system
+            logging.getLogger("console").error(
+                f"Unable to start {self.wrapper.process_name}: {e}"
+            )
+            self._process_state.errored = True
+            self._process_state.ended = True
+            return self._process_state
+        finally:
+            self._started.set()
 
         # set the process output start event
         self._process_state.running = True
@@ -109,12 +121,17 @@ class Process:
                 self._process.kill()
                 await self._process.wait()
 
-        await asyncio.wait(self._tasks)
+        if self._tasks:
+            await asyncio.wait(self._tasks)
 
         logging.getLogger("console").debug(
             f"{self.wrapper.process_name} "
             f"({FlagHelper.get_flags_str(self.wrapper.tbc_type)}) Killing tasks"
         )
+
+    async def wait_started(self) -> None:
+        """Wait until the subprocess has started, or failed to start."""
+        await self._started.wait()
 
     def _set_proc_status(self) -> None:
         """Parse the returncode from a process and set the state."""
