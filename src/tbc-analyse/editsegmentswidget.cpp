@@ -12,8 +12,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QJsonArray>
@@ -35,11 +37,14 @@
 
 namespace {
 
-// The timeline, top to bottom: a lane of detection marks, then the bar of
-// segments, whose bottom rows show what the frames hold
-constexpr int kTimelineHeight = 46;
+// The timeline, top to bottom: a lane of detection marks, the bar of
+// segments, whose bottom rows show what the frames hold, and a ruler of
+// frame numbers
 constexpr int kMarkLane = 10;
+constexpr int kBarHeight = 34;
 constexpr int kContentStrip = 5;
+constexpr int kRulerLane = 14;
+constexpr int kTimelineHeight = kMarkLane + kBarHeight + kRulerLane;
 // Zoomed all the way in, the timeline shows this many frames
 constexpr qint32 kMinimumViewFrames = 20;
 // Frames this wide (pixels) are drawn apart, and the current one filled
@@ -49,6 +54,38 @@ QString signedNumber(qint32 value)
 {
     return value > 0 ? QStringLiteral("+%1").arg(value) : QString::number(value);
 }
+
+// One line of status at the end of a row of controls. It takes the room
+// there is and never asks for more, so a long message cannot make the window
+// wider: what does not fit ends in "...", and the tooltip then has it whole.
+class StatusLabel : public QLabel
+{
+public:
+    explicit StatusLabel(QWidget *parent) : QLabel(parent)
+    {
+        setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    }
+    QSize minimumSizeHint() const override { return QSize(0, QLabel::minimumSizeHint().height()); }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setPen(palette().color(foregroundRole()));
+        painter.drawText(contentsRect(), static_cast<int>(alignment()) | Qt::TextSingleLine,
+                         fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+    }
+    bool event(QEvent *event) override
+    {
+        if (event->type() != QEvent::ToolTip) return QLabel::event(event);
+        if (fontMetrics().horizontalAdvance(text()) > contentsRect().width()) {
+            QToolTip::showText(static_cast<QHelpEvent *>(event)->globalPos(), text(), this);
+        } else {
+            QToolTip::hideText();
+        }
+        return true;
+    }
+};
 
 } // namespace
 
@@ -225,50 +262,39 @@ qint32 SegmentTimeline::frameAtX(int x) const
 void SegmentTimeline::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    const QRect bar = rect().adjusted(0, kMarkLane, -1, -2);
+    const QRect bar(0, kMarkLane, width() - 1, kBarHeight);
     // Everything outside a segment is cut: draw it as the dark background
     painter.fillRect(bar, palette().color(QPalette::Base).darker(130));
-    if (frameCount <= 0) return;
+    if (frameCount <= 0 || viewCount <= 0 || width() <= 1) return;
 
+    // The segments, each a block (empty here when it is out of view)
     const QColor colours[2] = {QColor(70, 140, 220), QColor(60, 180, 120)};
-    QFont font = painter.font();
-    font.setBold(true);
-    painter.setFont(font);
+    QVector<QRect> blocks(segments.size());
     for (int index = 0; index < segments.size(); ++index) {
         const ExportSegment &segment = segments.at(index);
         if (segment.end < viewFirst || segment.start >= viewFirst + viewCount) continue;
         // (kept within reach of the painter however far it runs out of view)
-        const int blockLeft = qMax(-4, xAtFrame(segment.start));
-        const QRect block(QPoint(blockLeft, bar.top()),
-                          QPoint(qMin(width() + 4, qMax(xAtFrame(segment.start) + 2, xAtFrame(segment.end + 1) - 1)),
-                                 bar.bottom()));
+        blocks[index] = QRect(QPoint(qMax(-4, xAtFrame(segment.start)), bar.top()),
+                              QPoint(qMin(width() + 4, qMax(xAtFrame(segment.start) + 2, xAtFrame(segment.end + 1) - 1)),
+                                     bar.bottom()));
         const bool current = currentFrame >= segment.start && currentFrame <= segment.end;
-        QColor colour = colours[index % 2];
-        painter.fillRect(block, current ? colour.lighter(130) : colour);
+        const QColor colour = colours[index % 2];
+        painter.fillRect(blocks.at(index), current ? colour.lighter(130) : colour);
         painter.setPen(current ? QPen(Qt::white, 2) : QPen(colour.darker(150), 1));
-        painter.drawRect(block.adjusted(0, 0, -1, -1));
-        // Its number, and how far its active area is moved where there is
-        // room, in the part of it that is in view
-        const QRect shown = block.intersected(bar);
-        QString label = QString::number(index + 1);
-        QString offsets;
-        if (segment.offsetX != 0) offsets += QStringLiteral("  X%1").arg(signedNumber(segment.offsetX));
-        if (segment.offsetY != 0) offsets += QStringLiteral("  Y%1").arg(signedNumber(segment.offsetY));
-        const QFontMetrics metrics(painter.font());
-        if (metrics.horizontalAdvance(label + offsets) + 8 <= shown.width()) label += offsets;
-        if (metrics.horizontalAdvance(label) + 4 <= shown.width()) {
-            painter.setPen(Qt::white);
-            painter.drawText(shown.adjusted(0, 0, 0, -kContentStrip), Qt::AlignCenter, label);
-        }
+        painter.drawRect(blocks.at(index).adjusted(0, 0, -1, -1));
     }
 
-    // Zoomed in far enough, each frame shows: a line between it and the next
-    const int frameWidth = viewCount > 0 ? width() / viewCount : 0;
+    // Zoomed in far enough, each frame shows: a line between it and the next,
+    // and the current one filled
+    const int frameWidth = width() / viewCount;
+    const int frameLeft = xAtFrame(currentFrame);
+    const int frameRight = xAtFrame(currentFrame + 1);
     if (frameWidth >= kFrameTickWidth) {
         painter.setPen(QColor(0, 0, 0, 70));
         for (qint32 frame = viewFirst + 1; frame < viewFirst + viewCount; ++frame) {
             painter.drawLine(xAtFrame(frame), bar.top() + 1, xAtFrame(frame), bar.bottom() - kContentStrip);
         }
+        painter.fillRect(QRect(QPoint(frameLeft, bar.top()), QPoint(frameRight - 1, bar.bottom())), QColor(230, 40, 40, 90));
     }
 
     // What the measured frames hold: each measure stands for the frames up to the next
@@ -294,6 +320,65 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
                              frameClass == PictureAnalysis::FrameClass::Noise ? QColor(235, 125, 30) : QColor(0, 0, 0));
             index = last;
         }
+    }
+
+    // Each segment's number, and how far its active area is moved where
+    // there is room, in the part of it that is in view. Written after the
+    // frame lines and the current frame's fill, so that it stays readable.
+    QFont labelFont = font();
+    labelFont.setBold(true);
+    painter.setFont(labelFont);
+    painter.setPen(Qt::white);
+    for (int index = 0; index < segments.size(); ++index) {
+        const ExportSegment &segment = segments.at(index);
+        const QRect shown = blocks.at(index).intersected(bar);
+        QString label = QString::number(index + 1);
+        QString offsets;
+        if (segment.offsetX != 0) offsets += QStringLiteral("  X%1").arg(signedNumber(segment.offsetX));
+        if (segment.offsetY != 0) offsets += QStringLiteral("  Y%1").arg(signedNumber(segment.offsetY));
+        const QFontMetrics metrics(labelFont);
+        if (metrics.horizontalAdvance(label + offsets) + 8 <= shown.width()) label += offsets;
+        if (metrics.horizontalAdvance(label) + 4 <= shown.width()) {
+            painter.drawText(shown.adjusted(0, 0, 0, -kContentStrip), Qt::AlignCenter, label);
+        }
+    }
+
+    // The ruler under the bar: frame numbers at round steps (1, 2, 5, 10,
+    // 20, ...), as close together as leaves each number its room. A mark is
+    // at the middle of its frame, as the current frame's line is.
+    QFont rulerFont = font();
+    rulerFont.setPixelSize(kRulerLane - 4);
+    painter.setFont(rulerFont);
+    const QFontMetrics rulerMetrics(rulerFont);
+    const qint64 room = static_cast<qint64>(rulerMetrics.horizontalAdvance(QString::number(frameCount)) + 12) * viewCount;
+    qint64 step = 1;
+    for (qint64 decade = 1; step * width() < room; decade *= 10) {
+        for (const int multiple : {1, 2, 5}) {
+            step = decade * multiple;
+            if (step * width() >= room) break;
+        }
+    }
+    const QColor rulerColour = palette().color(QPalette::WindowText);
+    // Between the numbers, shorter marks where they are not too close to tell apart
+    const qint64 smallStep = step % 5 == 0 ? step / 5 : step / 2;
+    if (smallStep > 0 && smallStep * width() >= 4 * static_cast<qint64>(viewCount)) {
+        painter.setPen(QColor(rulerColour.red(), rulerColour.green(), rulerColour.blue(), 90));
+        for (qint64 frame = (viewFirst + smallStep - 1) / smallStep * smallStep; frame < viewFirst + viewCount;
+             frame += smallStep) {
+            const int x = (xAtFrame(static_cast<qint32>(frame)) + xAtFrame(static_cast<qint32>(frame + 1))) / 2;
+            painter.drawLine(x, bar.bottom() + 1, x, bar.bottom() + 2);
+        }
+    }
+    painter.setPen(QColor(rulerColour.red(), rulerColour.green(), rulerColour.blue(), 170));
+    for (qint64 frame = (viewFirst + step - 1) / step * step; frame < viewFirst + viewCount; frame += step) {
+        const int x = (xAtFrame(static_cast<qint32>(frame)) + xAtFrame(static_cast<qint32>(frame + 1))) / 2;
+        painter.drawLine(x, bar.bottom() + 1, x, bar.bottom() + 3);
+        // (a number that would be cut off by the end of the timeline is left out)
+        const QString number = QString::number(frame);
+        const int numberWidth = rulerMetrics.horizontalAdvance(number);
+        if (x - numberWidth / 2 < 0 || x + (numberWidth + 1) / 2 > width()) continue;
+        painter.drawText(QRect(x - numberWidth / 2 - 2, bar.bottom() + 4, numberWidth + 4, kRulerLane - 4),
+                         Qt::AlignHCenter | Qt::AlignVCenter, number);
     }
 
     // Detection marks, in the lane above the bar: they stay where the
@@ -326,19 +411,14 @@ void SegmentTimeline::paintEvent(QPaintEvent *)
         painter.setRenderHint(QPainter::Antialiasing, false);
     }
 
+    // A segment that is started, and the current frame: lines from the top
+    // of the timeline down to the ruler, the current frame's in the middle of it
     if (pendingStart > 0) {
         painter.setPen(QPen(QColor(255, 220, 0), 2, Qt::DashLine));
-        painter.drawLine(xAtFrame(pendingStart), rect().top(), xAtFrame(pendingStart), rect().bottom());
-    }
-    // The current frame: a line in the middle of it, and the frame itself
-    // once frames are wide enough to tell apart
-    const int frameLeft = xAtFrame(currentFrame);
-    const int frameRight = xAtFrame(currentFrame + 1);
-    if (frameWidth >= kFrameTickWidth) {
-        painter.fillRect(QRect(QPoint(frameLeft, bar.top()), QPoint(frameRight - 1, bar.bottom())), QColor(230, 40, 40, 90));
+        painter.drawLine(xAtFrame(pendingStart), rect().top(), xAtFrame(pendingStart), bar.bottom() + 3);
     }
     painter.setPen(QPen(QColor(230, 40, 40), 2));
-    painter.drawLine((frameLeft + frameRight) / 2, rect().top(), (frameLeft + frameRight) / 2, rect().bottom());
+    painter.drawLine((frameLeft + frameRight) / 2, rect().top(), (frameLeft + frameRight) / 2, bar.bottom() + 3);
 }
 
 void SegmentTimeline::mousePressEvent(QMouseEvent *event)
@@ -421,7 +501,34 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
             [this](int value) { timeline->setView(value, timeline->viewFrames()); });
     connect(timeline, &SegmentTimeline::viewChanged, this, &EditSegmentsWidget::refreshTimelineView);
 
-    auto *controls = new QHBoxLayout();
+    // The controls: two rows that share their columns. Each has what it is
+    // for at the left, its buttons, its settings, and what it has to say at
+    // the right.
+    auto *controls = new QGridLayout();
+    controls->setContentsMargins(6, 2, 6, 6);
+    controls->setHorizontalSpacing(6);
+    controls->setVerticalSpacing(4);
+    enum Column { TitleColumn, FirstButtonColumn, MoveColumn = FirstButtonColumn + 3, SettingsColumn, StatusColumn };
+    controls->setColumnStretch(StatusColumn, 1);
+    const QStringList rowTitles = {tr("Segments"), tr("Detect")};
+    for (int row = 0; row < rowTitles.size(); ++row) {
+        auto *title = new QLabel(rowTitles.at(row), this);
+        QFont titleFont = title->font();
+        titleFont.setBold(true);
+        title->setFont(titleFont);
+        controls->addWidget(title, row, TitleColumn);
+    }
+    // (a group of controls in one cell, set apart from the column before it)
+    const auto addGroup = [controls](int row, int column, int columns = 1) {
+        auto *group = new QHBoxLayout();
+        group->setContentsMargins(10, 0, 0, 0);
+        group->setSpacing(6);
+        controls->addLayout(group, row, column, 1, columns);
+        return group;
+    };
+
+    // Segments: make and remove them, go from one cut to the next, and
+    // adjust the one under the current frame
     startButton = new QPushButton(tr("Segment start"), this);
     startButton->setObjectName(QStringLiteral("segmentStartButton"));
     startButton->setToolTip(tr("Start a segment at the current frame"));
@@ -431,30 +538,31 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     removeButton = new QPushButton(tr("Remove"), this);
     removeButton->setObjectName(QStringLiteral("segmentRemoveButton"));
     removeButton->setToolTip(tr("Remove the segment at the current frame"));
-    controls->addWidget(startButton);
-    controls->addWidget(endButton);
-    controls->addWidget(removeButton);
-    controls->addSpacing(16);
+    controls->addWidget(startButton, 0, FirstButtonColumn);
+    controls->addWidget(endButton, 0, FirstButtonColumn + 1);
+    controls->addWidget(removeButton, 0, FirstButtonColumn + 2);
 
     // To look at each cut: the last frame of one segment, the first of the next
+    QHBoxLayout *boundaries = addGroup(0, MoveColumn);
     previousBoundaryButton = new QPushButton(tr("< Boundary"), this);
     previousBoundaryButton->setObjectName(QStringLiteral("previousBoundaryButton"));
     previousBoundaryButton->setToolTip(tr("Go to the segment start or end before the current frame"));
     nextBoundaryButton = new QPushButton(tr("Boundary >"), this);
     nextBoundaryButton->setObjectName(QStringLiteral("nextBoundaryButton"));
     nextBoundaryButton->setToolTip(tr("Go to the segment start or end after the current frame"));
-    controls->addWidget(previousBoundaryButton);
-    controls->addWidget(nextBoundaryButton);
-    controls->addSpacing(16);
+    boundaries->addWidget(previousBoundaryButton);
+    boundaries->addWidget(nextBoundaryButton);
 
     // Range of the segment under the playhead (its framing is set by dragging the
     // active area, or in the Video Parameters dialog)
-    const auto addSpin = [this, controls](const QString &label, qint32 minimum, qint32 maximum, qint32 step) {
-        controls->addWidget(new QLabel(label, this));
+    QHBoxLayout *segmentSettings = addGroup(0, SettingsColumn);
+    const auto addSpin = [this, segmentSettings](const QString &label, qint32 minimum, qint32 maximum, qint32 step) {
+        if (!segmentSettings->isEmpty()) segmentSettings->addSpacing(6);  // each label goes with the box after it
+        segmentSettings->addWidget(new QLabel(label, this));
         auto *spin = new QSpinBox(this);
         spin->setRange(minimum, maximum);
         spin->setSingleStep(step);
-        controls->addWidget(spin);
+        segmentSettings->addWidget(spin);
         return spin;
     };
     startSpin = addSpin(tr("Start"), 1, 1, 1);
@@ -475,14 +583,13 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     offsetYSpin->setObjectName(QStringLiteral("segmentOffsetYSpinBox"));
     offsetYSpin->setToolTip(tr("Frame lines the active area is moved down (up if negative) for this segment. "
                                "Even only: an odd shift would swap the fields."));
-    controls->addStretch();
-    summaryLabel = new QLabel(this);
-    controls->addWidget(summaryLabel);
-    layout->addLayout(controls);
+    segmentSettings->addStretch();
+    summaryLabel = new StatusLabel(this);
+    summaryLabel->setObjectName(QStringLiteral("segmentSummaryLabel"));
+    controls->addWidget(summaryLabel, 0, StatusColumn);
 
     // Detection: all three work from one scan of the source, kept between uses
     scan = new PictureScan(this);
-    auto *detection = new QHBoxLayout();
     autoSegmentButton = new QPushButton(tr("Auto segment"), this);
     autoSegmentButton->setObjectName(QStringLiteral("autoSegmentButton"));
     autoSegmentButton->setToolTip(tr("Make the segments from the picture itself: from its first frame to its last, with a "
@@ -496,12 +603,12 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     lastFrameButton = new QPushButton(tr("Find last frame"), this);
     lastFrameButton->setObjectName(QStringLiteral("findLastFrameButton"));
     lastFrameButton->setToolTip(tr("Go to the last frame of the content, before the black and static after it"));
-    detection->addWidget(autoSegmentButton);
-    detection->addWidget(firstFrameButton);
-    detection->addWidget(lastFrameButton);
-    detection->addSpacing(16);
+    controls->addWidget(autoSegmentButton, 1, FirstButtonColumn);
+    controls->addWidget(firstFrameButton, 1, FirstButtonColumn + 1);
+    controls->addWidget(lastFrameButton, 1, FirstButtonColumn + 2);
 
-    detection->addWidget(new QLabel(tr("Content"), this));
+    QHBoxLayout *content = addGroup(1, MoveColumn);
+    content->addWidget(new QLabel(tr("Content"), this));
     contentCombo = new QComboBox(this);
     contentCombo->setObjectName(QStringLiteral("detectContentComboBox"));
     contentCombo->addItem(tr("Picture"));
@@ -509,9 +616,12 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
     contentCombo->setToolTip(tr("What the first and last frame are the first and last of.\n"
                                 "Picture: black and static at the ends are left out.\n"
                                 "Picture and black: only static is left out."));
-    detection->addWidget(contentCombo);
+    content->addWidget(contentCombo, 1);
 
-    detection->addWidget(new QLabel(tr("Minimum shift"), this));
+    // (this row has less to set than the one above, so what it has to say
+    // starts where its settings end and gets the room that leaves)
+    QHBoxLayout *detectSettings = addGroup(1, SettingsColumn, 2);
+    detectSettings->addWidget(new QLabel(tr("Minimum shift"), this));
     minimumShiftSpin = new QDoubleSpinBox(this);
     minimumShiftSpin->setObjectName(QStringLiteral("detectMinimumShiftSpinBox"));
     minimumShiftSpin->setRange(1.0, 100.0);
@@ -522,8 +632,8 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
                                     "and right edges. At 1, the black on the two sides of a segment stays within about "
                                     "2 samples of equal; a higher number makes fewer segments and lets it get more uneven.\n"
                                     "A move that lasts under 12 frames is taken for a dropout and ignored."));
-    detection->addWidget(minimumShiftSpin);
-    detection->addSpacing(16);
+    detectSettings->addWidget(minimumShiftSpin);
+    detectSettings->addSpacing(10);
     markersButton = new QPushButton(tr("Markers from segments"), this);
     markersButton->setObjectName(QStringLiteral("segmentMarkersButton"));
     markersButton->setToolTip(tr("Put a marker on the first frame of each segment, named \"Segment 1\", \"Segment 2\", ...\n"
@@ -531,7 +641,7 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
                                  "to the next. An export with metadata writes them as chapters.\n"
                                  "Pressing this again replaces the markers it made before; markers you added or renamed "
                                  "yourself stay."));
-    detection->addWidget(markersButton);
+    detectSettings->addWidget(markersButton);
     connect(markersButton, &QPushButton::clicked, this, [this]() {
         QVector<qint32> segmentStarts;
         for (const ExportSegment &segment : segments) segmentStarts.append(segment.start);
@@ -539,21 +649,21 @@ EditSegmentsWidget::EditSegmentsWidget(QWidget *parent) : QWidget(parent)
         scanLabel->setText(tr("Markers set on the %1 segment starts: the skip buttons beside Play jump between them.")
                                .arg(segmentStarts.size()));
     });
-    detection->addSpacing(16);
 
+    // What the detection is doing, and what it found
+    detectSettings->addSpacing(10);
     scanProgress = new QProgressBar(this);
     scanProgress->setMaximumWidth(220);
     scanProgress->setTextVisible(true);
     scanProgress->hide();
-    detection->addWidget(scanProgress);
+    detectSettings->addWidget(scanProgress);
     cancelScanButton = new QPushButton(tr("Cancel"), this);
     cancelScanButton->hide();
-    detection->addWidget(cancelScanButton);
-    scanLabel = new QLabel(this);
+    detectSettings->addWidget(cancelScanButton);
+    scanLabel = new StatusLabel(this);
     scanLabel->setObjectName(QStringLiteral("detectStatusLabel"));
-    detection->addWidget(scanLabel);
-    detection->addStretch();
-    layout->addLayout(detection);
+    detectSettings->addWidget(scanLabel, 1);
+    layout->addLayout(controls);
 
     connect(autoSegmentButton, &QPushButton::clicked, this, [this]() { runScanAction(ScanAction::AutoSegment); });
     connect(firstFrameButton, &QPushButton::clicked, this, [this]() { runScanAction(ScanAction::FirstFrame); });
@@ -902,9 +1012,8 @@ void EditSegmentsWidget::refresh()
     removeButton->setEnabled(index >= 0);
     markersButton->setEnabled(!segments.isEmpty());
     const bool canDetect = frameCount > 0 && scan->hasSource() && !scan->isRunning();
-    for (QWidget *control : {static_cast<QWidget *>(autoSegmentButton), static_cast<QWidget *>(firstFrameButton),
-                             static_cast<QWidget *>(lastFrameButton), static_cast<QWidget *>(contentCombo),
-                             static_cast<QWidget *>(minimumShiftSpin)}) {
+    for (QWidget *control : std::initializer_list<QWidget *>{autoSegmentButton, firstFrameButton, lastFrameButton,
+                                                             contentCombo, minimumShiftSpin}) {
         control->setEnabled(canDetect);
     }
 

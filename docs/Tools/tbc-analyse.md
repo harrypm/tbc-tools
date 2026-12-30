@@ -187,7 +187,7 @@ JSON metadata remains JSON throughout this workflow, including temporary and bac
 
 ## Edit tab (export segments)
 
-The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit tab shows the same picture as the Viewer, with a segment timeline underneath:
+The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit tab shows the same picture as the Viewer, with a segment timeline underneath and two rows of controls under that: **Segments**, to make and adjust them by hand, and **Detect**, to have them made from the picture. Each row ends with what it has to say: the segment you are on and how many frames are exported, and what the detection found. A message too long for the window ends in `…`; hover over it to read it whole.
 
 * **Segment start** and **Segment end** mark a segment at the current frame. The timeline shows each segment as a numbered block across the whole source; the gaps between them are cut from the export. Clicking or dragging on the timeline moves the playhead.
 * The timeline zooms. The mouse wheel over it zooms in and out about the pointer, and with Shift (or turned sideways) moves along it; the **−**, **+** and **All** buttons under it zoom about the current frame and go back to the whole source. Zoomed in, the scroll bar under the timeline shows and sets which part of the source is in view, the frames shown are named beside it, and the view goes with the current frame when that leaves it. The closest zoom is 20 frames across; from about 6 pixels a frame, each frame is drawn apart and the current one is filled.
@@ -200,7 +200,7 @@ The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit ta
 
 ### Detection: Auto segment, Find first frame, Find last frame
 
-The second row of buttons works from the picture itself. A progress bar shows while it reads (**Cancel** stops it); what it measured is kept until another source is loaded, so the next button reads only what is still missing.
+The **Detect** row works from the picture itself. A progress bar shows while it reads (**Cancel** stops it); what it measured is kept until another source is loaded, so the next button reads only what is still missing.
 
 * **Find first frame** looks from the first frame of the source forward, and **Find last frame** from the last frame backward, and each stops where the content is: a tape that starts and ends with picture takes a few frames to read, and one with static at an end reads only as far as the static goes, then places the exact frame. **Content** says what counts: `Picture` leaves out the black and the static at the ends, `Picture and black` leaves out only the static.
 * **Auto segment** reads the whole source (one frame in 25 at first, then the frames around each change) and makes the segments: from the first frame of the content to the last, with a new segment each time the picture moves left or right on the line (a recording from another machine or source, or a time base that flips between two positions). Each boundary is on the exact frame. Each segment's X offset puts the active area in the middle of its picture, so the black at the left and at the right of it is the same; how much black that is depends on how wide the picture is against the active area. Existing segments are replaced after a question (they keep the Y offset of the segment you are on). A source whose picture fills it, sits in the middle of the active area and never moves gets no segments.
@@ -224,6 +224,7 @@ What it looks at, and what it cannot see:
 The timeline carries what is needed to check the result by eye:
 
 * Each block shows its number and, where it has room, its offsets (`2  X+12`).
+* The ruler under the blocks gives the frame numbers, at round steps (1, 2, 5, 10, 20, 50 and so on) as close together as they fit, with shorter marks between them. It follows the zoom: over a whole tape the numbers are hundreds or thousands apart, and zoomed all the way in every frame has its number.
 * The lane above the blocks holds the detection marks: a bracket at the first and at the last frame of the content, and a yellow triangle at each frame where the picture was found to move. They stay where the detection put them when a segment is changed afterwards, so the two can be compared.
 * The strip along the bottom shows what the measured frames hold: grey is picture, black is black, orange is static.
 * Hovering gives the frame, its segment (range, length, offsets), what the frame holds and, on a mark, what was detected there (how far the middle of the picture moved, and its edges before and after).
