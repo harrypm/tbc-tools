@@ -28,6 +28,7 @@ tbc-dropout-correct [options] inputs output
 - `--output-metadata <filename>`: Specify the output metadata file (default output.db)
 
 #### Processing Mode
+- `--chroma-only`: Copy phase-matched samples directly when correcting a separate chroma TBC. If no match exists, use the usual fallback. `tbc-video-export` enables this automatically for the chroma stream of Y+C sources.
 - `-i, --intra`: Force intrafield correction (default interfield)
 - `-r, --reverse`: Reverse the field order to second/first (default first/second)
 - `-o, --overcorrect`: Over correct mode (use on heavily damaged single sources)

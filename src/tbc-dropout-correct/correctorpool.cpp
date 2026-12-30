@@ -29,9 +29,9 @@
 
 CorrectorPool::CorrectorPool(QString _outputFilename, QString _outputMetadataFilename,
                              qint32 _maxThreads, QVector<TbcMetaData *> &_metaData, QVector<SourceVideo *> &_sourceVideos,
-                             bool _reverse, bool _intraField, bool _overCorrect, QObject *parent)
+                             bool _reverse, bool _intraField, bool _overCorrect, bool _chromaOnly, QObject *parent)
     : QObject(parent), outputFilename(_outputFilename), outputMetadataFilename(_outputMetadataFilename),
-      maxThreads(_maxThreads), reverse(_reverse), intraField(_intraField), overCorrect(_overCorrect),
+      maxThreads(_maxThreads), reverse(_reverse), intraField(_intraField), overCorrect(_overCorrect), chromaOnly(_chromaOnly),
       abort(false), metaData(_metaData), sourceVideos(_sourceVideos)
 {
 }

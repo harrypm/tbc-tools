@@ -148,6 +148,13 @@ void DropOutCorrect::correctField(const QVector<QVector<DropOutLocation>> &thisF
                                                     dropoutIndex, thisFieldIsFirst, true,
                                                     false, intraField, availableSourcesForFrame,
                                                     sourceFrameQuality);
+
+            // A separate chroma stream needs no composite Y/C filtering. Keep
+            // the normal fallback when no phase-matched line is available.
+            if (correctorPool.isChromaOnly() && chromaReplacement.fieldLine != -1) {
+                replacement = chromaReplacement;
+                chromaReplacement.fieldLine = -1;
+            }
         }
 
         // Correct the data
