@@ -31,6 +31,7 @@ struct ExportAdvancedOptions {
     bool forceAnamorphic = false;           // --force-anamorphic (not with letterbox crop)
     bool reverseFieldOrder = false;         // --reverse (forces --no-dropout-correct)
     bool twoStep = false;                   // --two-step
+    bool lineDouble = false;                // --line-double (progressive 240p/288p sources only)
     int outputPadding = 0;                  // --output-padding (0 = off)
     int threads = 0;                        // --threads (0 = process defaults)
     bool ignoreLossyCodecWarnings = false;  // export without the lossy-profile confirmation

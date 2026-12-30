@@ -41,6 +41,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
+#include <numeric>
 #include <signal.h>
 
 namespace {
@@ -924,6 +925,39 @@ QString outputResampleFilter(const OutputResamplePlan &plan, bool interlacedScal
         .arg(plan.sampleAspectRatio);
 }
 
+// "num/den" with the pixels twice as tall: half the width-to-height ratio
+QString halvedSampleAspectRatio(const QString &sampleAspectRatio)
+{
+    const QStringList parts = sampleAspectRatio.split(QLatin1Char('/'));
+    qint64 num = parts.value(0).toLongLong();
+    qint64 den = parts.size() > 1 ? parts.value(1).toLongLong() : 1;
+    if (num < 1 || den < 1) {
+        return sampleAspectRatio;
+    }
+    den *= 2;
+    const qint64 divisor = std::gcd(num, den);
+    return QStringLiteral("%1/%2").arg(num / divisor).arg(den / divisor);
+}
+
+// A progressive (240p/288p) source exports each field as a picture of its
+// own (tbc-video-export splits the frames): each output picture is a field
+// of the frame the plan sizes, so half its lines, each twice as tall, unless
+// line doubled back to the frame's height.
+OutputResamplePlan fieldPictureResamplePlan(OutputResamplePlan plan, bool lineDoubled)
+{
+    if (!plan.enabled || lineDoubled) {
+        return plan;
+    }
+    plan.height /= 2;
+    plan.sampleAspectRatio = halvedSampleAspectRatio(plan.sampleAspectRatio);
+    return plan;
+}
+
+bool isD10ProfileName(const QString &profileName)
+{
+    return profileName.trimmed().startsWith(QStringLiteral("d10"), Qt::CaseInsensitive);
+}
+
 bool isFfv1SlicesCompatibleWithResolutionMode(int slices, int system, const QString &resolutionMode)
 {
     if (!isSupportedFfv1SlicesValue(slices)) {
@@ -1011,7 +1045,7 @@ bool parseRealtimeProgressLine(const QString &line, ExportDialog::ExportProcessS
         return false;
     }
     static const QRegularExpression progressPattern(
-        QStringLiteral("^\\s*[/\\\\\\-|ΓùÅΓùï]?\\s*([A-Za-z0-9_.\\-]+)\\s*(?:\\(([^)]+)\\))?\\s*([A-Za-z0-9_%/\\-]+)\\s*:\\s*([0-9,]+)(?:/([0-9,]+))?.*?errors:\\s*([0-9,]+)(?:.*?fps:\\s*([0-9.,]+))?"),
+        QStringLiteral("^\\s*[/\\\\\\-|●○]?\\s*([A-Za-z0-9_.\\-]+)\\s*(?:\\(([^)]+)\\))?\\s*([A-Za-z0-9_%/\\-]+)\\s*:\\s*([0-9,]+)(?:/([0-9,]+))?.*?errors:\\s*([0-9,]+)(?:.*?fps:\\s*([0-9.,]+))?"),
         QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch match = progressPattern.match(line);
     if (!match.hasMatch()) {
@@ -1025,19 +1059,19 @@ bool parseRealtimeProgressLine(const QString &line, ExportDialog::ExportProcessS
     stat->errors = match.captured(6).trimmed();
     stat->fps = match.captured(7).trimmed();
     if (stat->tbcType.isEmpty()) {
-        stat->tbcType = QStringLiteral("ΓÇö");
+        stat->tbcType = QStringLiteral("—");
     }
     if (stat->trackedName.isEmpty()) {
-        stat->trackedName = QStringLiteral("ΓÇö");
+        stat->trackedName = QStringLiteral("—");
     }
     if (stat->total.isEmpty()) {
-        stat->total = QStringLiteral("ΓÇö");
+        stat->total = QStringLiteral("—");
     }
     if (stat->errors.isEmpty()) {
         stat->errors = QStringLiteral("0");
     }
     if (stat->fps.isEmpty()) {
-        stat->fps = QStringLiteral("ΓÇö");
+        stat->fps = QStringLiteral("—");
     }
     return !stat->process.isEmpty();
 }
@@ -1059,10 +1093,10 @@ bool parseFfmpegProgressLine(const QString &line, ExportDialog::ExportProcessSta
     }
 
     stat->process = QStringLiteral("ffmpeg");
-    stat->tbcType = QStringLiteral("ΓÇö");
+    stat->tbcType = QStringLiteral("—");
     stat->trackedName = QStringLiteral("frame");
     stat->current = match.captured(1).trimmed();
-    stat->total = QStringLiteral("ΓÇö");
+    stat->total = QStringLiteral("—");
     stat->errors = QStringLiteral("0");
     stat->fps = match.captured(2).trimmed();
     return !stat->current.isEmpty();
@@ -1080,10 +1114,10 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
     QRegularExpressionMatch match = framesProcessedPattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("ΓÇö");
+        stat->tbcType = QStringLiteral("—");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
-        stat->total = QStringLiteral("ΓÇö");
+        stat->total = QStringLiteral("—");
         stat->errors = QStringLiteral("0");
         stat->fps = match.captured(2).trimmed();
         return !stat->current.isEmpty();
@@ -1095,12 +1129,12 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
     match = writtenFramePattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("ΓÇö");
+        stat->tbcType = QStringLiteral("—");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
-        stat->total = QStringLiteral("ΓÇö");
+        stat->total = QStringLiteral("—");
         stat->errors = QStringLiteral("0");
-        stat->fps = QStringLiteral("ΓÇö");
+        stat->fps = QStringLiteral("—");
         return !stat->current.isEmpty();
     }
 
@@ -1115,12 +1149,12 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
         bool startOk = false;
         const int startFrame = startFrameDigits.remove(QLatin1Char(',')).toInt(&startOk);
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("ΓÇö");
+        stat->tbcType = QStringLiteral("—");
         stat->trackedName = QStringLiteral("frame");
         stat->current = startOk && startFrame > 0 ? QString::number(startFrame - 1) : QStringLiteral("0");
-        stat->total = totalText.isEmpty() ? QStringLiteral("ΓÇö") : totalText;
+        stat->total = totalText.isEmpty() ? QStringLiteral("—") : totalText;
         stat->errors = QStringLiteral("0");
-        stat->fps = QStringLiteral("ΓÇö");
+        stat->fps = QStringLiteral("—");
         return true;
     }
 
@@ -1130,12 +1164,12 @@ bool parseInfoProgressLine(const QString &line, ExportDialog::ExportProcessStat 
     match = dropoutWorkloadPattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-dropout-correct");
-        stat->tbcType = QStringLiteral("ΓÇö");
+        stat->tbcType = QStringLiteral("—");
         stat->trackedName = QStringLiteral("frame");
         stat->current = QStringLiteral("0");
         stat->total = match.captured(1).trimmed();
         stat->errors = QStringLiteral("0");
-        stat->fps = QStringLiteral("ΓÇö");
+        stat->fps = QStringLiteral("—");
         return true;
     }
 
@@ -1154,7 +1188,7 @@ bool parseCompletionSummaryLine(const QString &line, ExportDialog::ExportProcess
     QRegularExpressionMatch match = dropoutCompletePattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-dropout-correct");
-        stat->tbcType = QStringLiteral("ΓÇö");
+        stat->tbcType = QStringLiteral("—");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
         stat->total = stat->current;
@@ -1169,7 +1203,7 @@ bool parseCompletionSummaryLine(const QString &line, ExportDialog::ExportProcess
     match = processingCompletePattern.match(line);
     if (match.hasMatch()) {
         stat->process = QStringLiteral("tbc-chroma-decoder");
-        stat->tbcType = QStringLiteral("ΓÇö");
+        stat->tbcType = QStringLiteral("—");
         stat->trackedName = QStringLiteral("frame");
         stat->current = match.captured(1).trimmed();
         stat->total = stat->current;
@@ -2361,7 +2395,7 @@ void ExportDialog::updateRangeLengthLabel()
         return;
     }
     if (!exportAvailable) {
-        ui->rangeLengthValueLabel->setText(QStringLiteral("ΓÇö"));
+        ui->rangeLengthValueLabel->setText(QStringLiteral("—"));
         return;
     }
     const int inPoint = ui->inPointSpinBox->value();
@@ -2532,6 +2566,9 @@ void ExportDialog::updateFromSource()
     }
     updateRangeControlsForSource(sourceChanged);
     refreshResolutionOptions();
+    // Line double / reverse field order depend on the source's scan type
+    updateAdvancedOptionsSummary();
+    updateProfileDependentControls();
 
     setBusy(exportProcess->state() != QProcess::NotRunning);
     if (exportAvailable && exportProcess->state() == QProcess::NotRunning && !vbiExportActive) {
@@ -2835,7 +2872,9 @@ void ExportDialog::updateProfileDependentControls()
     if (ui->advancedOptionsButton) {
         ui->advancedOptionsButton->setEnabled(canEdit);
     }
-    const bool reverseFieldOrderActive = advancedOptions.reverseFieldOrder;
+    // Reversing does not apply to a progressive source, so it leaves the
+    // dropout correction alone there.
+    const bool reverseFieldOrderActive = advancedOptions.reverseFieldOrder && !sourceIsProgressive();
     const bool dropoutCorrectionEnabled = !ui->dropoutModeComboBox
                                           || ui->dropoutModeComboBox->currentData().toString() != QStringLiteral("disabled");
     if (ui->dropoutModeLabel) {
@@ -2869,7 +2908,8 @@ void ExportDialog::on_advancedOptionsButton_clicked()
     const bool letterboxCropAllowed =
         ExportArguments::isDefaultActiveAreaFraming(resolutionMode, hasAnyVerticalLineAdjustment);
 
-    AdvancedExportOptionsDialog dialog(advancedOptions, letterboxCropAllowed, dialogParentWidget(this));
+    AdvancedExportOptionsDialog dialog(advancedOptions, letterboxCropAllowed, sourceIsProgressive(),
+                                       dialogParentWidget(this));
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
@@ -2877,6 +2917,11 @@ void ExportDialog::on_advancedOptionsButton_clicked()
     updateAdvancedOptionsSummary();
     updateProfileDependentControls();
     emit advancedOptionsChanged(advancedOptions);
+}
+
+bool ExportDialog::sourceIsProgressive() const
+{
+    return tbcSource && tbcSource->getIsSourceLoaded() && tbcSource->getVideoParameters().isProgressive;
 }
 
 void ExportDialog::setExportAdvancedOptions(const ExportAdvancedOptions &options)
@@ -2905,11 +2950,15 @@ void ExportDialog::updateAdvancedOptionsSummary()
     if (advancedOptions.forceAnamorphic) {
         active << tr("anamorphic");
     }
-    if (advancedOptions.reverseFieldOrder) {
+    const bool progressive = sourceIsProgressive();
+    if (advancedOptions.reverseFieldOrder && !progressive) {
         active << tr("reverse field order");
     }
     if (advancedOptions.twoStep) {
         active << tr("two-step");
+    }
+    if (advancedOptions.lineDouble && progressive) {
+        active << tr("line double");
     }
     if (advancedOptions.outputPadding > 0) {
         active << tr("padding %1").arg(advancedOptions.outputPadding);
@@ -3385,13 +3434,33 @@ void ExportDialog::on_exportButton_clicked()
             && !executableSupportsOption(exportPath, QStringLiteral("--interfield"))) {
             appendLog(tr("Dropout field mode 'Interfield' selected, but no explicit inner/inter-field option is supported by the detected tbc-video-export. Using tool default correction mode."));
         }
-        const OutputResamplePlan outputResamplePlan = outputResamplePlanForModes(videoSystem,
-                                                                                  resolutionMode,
-                                                                                  outputResolutionMode);
+        const bool progressiveSource = tbcSource && tbcSource->getVideoParameters().isProgressive;
+        const bool splitsFields = progressiveSource
+                                  && executableSupportsOption(exportPath, QStringLiteral("--line-double"));
+        const bool lineDoubled = splitsFields && advancedOptions.lineDouble;
+        if (splitsFields) {
+            appendLog(lineDoubled
+                          ? tr("Progressive source (240p/288p): each field is exported as a picture of its own "
+                               "at the field rate, line doubled to the height of a frame.")
+                          : tr("Progressive source (240p/288p): each field is exported as a picture of its own "
+                               "at the field rate, at its native height."));
+            if (advancedOptions.reverseFieldOrder) {
+                appendLog(tr("Reverse field order does not apply to progressive video; not used."));
+            }
+        } else if (progressiveSource) {
+            appendLog(tr("Progressive source (240p/288p), but the detected tbc-video-export has no progressive "
+                         "support (--line-double): it will be exported as interlaced frames."));
+        }
+        const OutputResamplePlan framePlan = outputResamplePlanForModes(videoSystem,
+                                                                        resolutionMode,
+                                                                        outputResolutionMode);
+        const OutputResamplePlan outputResamplePlan = splitsFields
+                                                          ? fieldPictureResamplePlan(framePlan, lineDoubled)
+                                                          : framePlan;
         const bool useD1OutputSizing = outputResamplePlan.enabled
                                        && shouldUseD1OutputSizing(resolutionMode, outputResolutionMode)
                                        && supportsD1OutputSizing
-                                       && (outputResamplePlan.height != 480 || supportsAppendVideoFilter);
+                                       && (framePlan.height != 480 || supportsAppendVideoFilter);
         if (outputResamplePlan.enabled) {
             if (useD1OutputSizing) {
                 appendLog(tr("Output resolution mode '%1' will export %2x%3 with SAR %4 using --d1.")
@@ -4264,7 +4333,7 @@ void ExportDialog::initializeProcessStats()
     }
 
     const int totalFramesValue = qMax(0, tbcSource->getNumberOfFrames());
-    const QString totalFrames = totalFramesValue > 0 ? QString::number(totalFramesValue) : QStringLiteral("ΓÇö");
+    const QString totalFrames = totalFramesValue > 0 ? QString::number(totalFramesValue) : QStringLiteral("—");
     const TbcSource::SourceMode mode = tbcSource->getSourceMode();
     const auto seedStat = [this, &totalFrames](const QString &process,
                                                const QString &tbcType,
@@ -4276,7 +4345,7 @@ void ExportDialog::initializeProcessStats()
         stat.current = QStringLiteral("0");
         stat.total = totalFrames;
         stat.errors = QStringLiteral("0");
-        stat.fps = QStringLiteral("ΓÇö");
+        stat.fps = QStringLiteral("—");
         stat.feedTag = feedTag;
         updateProcessStat(stat);
     };
@@ -4296,7 +4365,7 @@ void ExportDialog::initializeProcessStats()
             seedStat(QStringLiteral("tbc-dropout-correct"), QStringLiteral("COMBINED"), feedTag);
             seedStat(QStringLiteral("tbc-chroma-decoder"), QStringLiteral("COMBINED"), feedTag);
         }
-        seedStat(QStringLiteral("ffmpeg"), QStringLiteral("ΓÇö"), feedTag);
+        seedStat(QStringLiteral("ffmpeg"), QStringLiteral("—"), feedTag);
     };
     seedFeed(kStatsFeedMain);
     if (splitStatsByFeed) {
@@ -4927,12 +4996,12 @@ bool ExportDialog::startProxyExport(QString *errorMessage, bool forceOverwrite)
 
     ExportProcessStat stat;
     stat.process = QStringLiteral("tbc-video-export");
-    stat.tbcType = QStringLiteral("ΓÇö");
+    stat.tbcType = QStringLiteral("—");
     stat.trackedName = QStringLiteral("frame");
     stat.current = QStringLiteral("0");
-    stat.total = QStringLiteral("ΓÇö");
+    stat.total = QStringLiteral("—");
     stat.errors = QStringLiteral("0");
-    stat.fps = QStringLiteral("ΓÇö");
+    stat.fps = QStringLiteral("—");
     stat.feedTag = kStatsFeedProxy;
     updateProcessStat(stat);
 
@@ -5104,6 +5173,19 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
     }
     const QString exportPath = resolveVideoExportPath();
     const bool deinterlacedOutputProfile = isWebProfileName(profile);
+    // Progressive (240p/288p) source: tbc-video-export (the versions with
+    // --line-double know the scanType metadata) exports each field as a
+    // picture of its own, at the field rate.
+    const bool splitsFields = tbcSource->getVideoParameters().isProgressive
+                              && executableSupportsOption(exportPath, QStringLiteral("--line-double"));
+    const bool lineDoubled = splitsFields && advancedOptions.lineDouble;
+    if (splitsFields && isD10ProfileName(profile)) {
+        if (errorMessage) {
+            *errorMessage = tr("D10 (IMX) is an interlaced format and cannot carry this progressive "
+                               "(240p/288p) source. Choose another profile.");
+        }
+        return QStringList();
+    }
     if (!configFileOverride.isEmpty()) {
         args << QStringLiteral("--config-file") << configFileOverride;
     }
@@ -5131,7 +5213,9 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
     const bool supportsDropoutInterfieldCorrection = executableSupportsOption(
         exportPath, QStringLiteral("--dropout-interfield-correction"));
     const QString outputResolutionMode = effectiveOutputResolutionMode(ui ? ui->outputResolutionModeComboBox : nullptr);
-    const bool reverseFieldOrderRequested = advancedOptions.reverseFieldOrder;
+    // Split progressive fields have no field order to reverse (the Advanced
+    // Options dialog greys the option out for them; it stays saved).
+    const bool reverseFieldOrderRequested = advancedOptions.reverseFieldOrder && !splitsFields;
     if (ExportArguments::shouldDisableDropoutCorrection(dropoutMode, startFrameOneBased, reverseFieldOrderRequested)) {
         args << QStringLiteral("--no-dropout-correct");
         if (reverseFieldOrderRequested) {
@@ -5363,15 +5447,18 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
         args << QStringLiteral("--transform-threshold") << QString::number(videoParameters.palTransformThreshold, 'f', 3);
     }
     {
-        const OutputResamplePlan outputResamplePlan = outputResamplePlanForModes(videoParameters.system,
-                                                                                  resolutionMode,
-                                                                                  outputResolutionMode);
+        const OutputResamplePlan framePlan = outputResamplePlanForModes(videoParameters.system,
+                                                                        resolutionMode,
+                                                                        outputResolutionMode);
+        const OutputResamplePlan outputResamplePlan = splitsFields
+                                                          ? fieldPictureResamplePlan(framePlan, lineDoubled)
+                                                          : framePlan;
         const bool supportsD1OutputSizing = executableSupportsD1OutputSizing(exportPath);
         const bool supportsAppendVideoFilter =
             executableSupportsOption(exportPath, QStringLiteral("--append-video-filter"));
         // Letterbox crop keeps its cropped height: tbc-video-export rejects
         // --d1 with --letterbox and applies no D1 sizing to it.
-        const bool sd480 = outputResamplePlan.height == 480;
+        const bool sd480 = framePlan.height == 480;
         const bool useD1OutputSizing = outputResamplePlan.enabled
                                        && !letterboxCropRequested
                                        && shouldUseD1OutputSizing(resolutionMode, outputResolutionMode)
@@ -5380,13 +5467,19 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
         if (useD1OutputSizing) {
             args << QStringLiteral("--d1");
             if (sd480) {
-                // Four lines off the top keeps the field order of the 486-line raster
+                // Four lines off the top keeps the field order of the 486-line
+                // raster (a split progressive field: two of its 243 lines)
+                const bool fieldPicture = splitsFields && !lineDoubled;
                 args << QStringLiteral("--append-video-filter")
-                     << QStringLiteral("crop=720:480:0:4,setsar=%1").arg(outputResamplePlan.sampleAspectRatio);
+                     << QStringLiteral("crop=720:%1:0:%2,setsar=%3")
+                            .arg(outputResamplePlan.height)
+                            .arg(fieldPicture ? 2 : 4)
+                            .arg(outputResamplePlan.sampleAspectRatio);
             }
         } else if (outputResamplePlan.enabled && !letterboxCropRequested && supportsAppendVideoFilter) {
+            // Split progressive fields are pictures already: scaled whole
             const QString filterExpr = outputResampleFilter(outputResamplePlan,
-                                                            !deinterlacedOutputProfile);
+                                                            !deinterlacedOutputProfile && !splitsFields);
             if (!filterExpr.isEmpty()) {
                 args << QStringLiteral("--append-video-filter") << filterExpr;
             }
@@ -5395,6 +5488,9 @@ QStringList ExportDialog::buildArguments(QString *errorMessage, const QString &i
 
     if (advancedOptions.twoStep && executableSupportsOption(exportPath, QStringLiteral("--two-step"))) {
         args << QStringLiteral("--two-step");
+    }
+    if (lineDoubled) {
+        args << QStringLiteral("--line-double");
     }
     if (advancedOptions.outputPadding > 0
         && executableSupportsOption(exportPath, QStringLiteral("--output-padding"))) {
@@ -5988,8 +6084,8 @@ void ExportDialog::appendFeedStatus(const QString &message, const QString &feedT
         mainFeedStatusLine = trimmed;
     }
 
-    const QString mainLine = mainFeedStatusLine.isEmpty() ? QStringLiteral("ΓÇö") : mainFeedStatusLine;
-    const QString proxyLine = proxyFeedStatusLine.isEmpty() ? QStringLiteral("ΓÇö") : proxyFeedStatusLine;
+    const QString mainLine = mainFeedStatusLine.isEmpty() ? QStringLiteral("—") : mainFeedStatusLine;
+    const QString proxyLine = proxyFeedStatusLine.isEmpty() ? QStringLiteral("—") : proxyFeedStatusLine;
     appendStatus(QStringLiteral("Main: %1\nProxy: %2").arg(mainLine, proxyLine));
 }
 

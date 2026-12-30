@@ -275,6 +275,7 @@ bool E2EExportDriver::applySpec(QString *errorMessage)
         options.reverseFieldOrder =
             advanced.value(QStringLiteral("reverseFieldOrder")).toBool(options.reverseFieldOrder);
         options.twoStep = advanced.value(QStringLiteral("twoStep")).toBool(options.twoStep);
+        options.lineDouble = advanced.value(QStringLiteral("lineDouble")).toBool(options.lineDouble);
         options.outputPadding = advanced.value(QStringLiteral("outputPadding")).toInt(options.outputPadding);
         options.threads = advanced.value(QStringLiteral("threads")).toInt(options.threads);
         options.ignoreLossyCodecWarnings = advanced.value(QStringLiteral("ignoreLossyCodecWarnings"))

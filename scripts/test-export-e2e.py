@@ -276,6 +276,7 @@ class Case:
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
     expect_modals: dict = field(default_factory=dict)  # gui: {text in a dialog: must it appear}
     page: str = ""  # gui: "vbi" drives the Tools > Export VBI... window in place of the Export tab
+    expect_refused: str = ""  # gui: the export must not start, with this text in a dialog
 
 
 @dataclass
@@ -1195,6 +1196,44 @@ def gui_cases(env: Env, level: str):
     ffv1_case("gui-mesecam-bars-dropout-heavy", [("dropoutModeComboBox", "heavy")] + secam_range,
               fixture="mesecam_yc", expect={"bars": "tfb_d1"})
 
+    # Progressive (240p/288p) sources: each field a picture, sized as a field
+    # of the chosen output frame (line doubled on request), in capture order
+    # (the field-ramp fixtures; dropout correction off so nothing is copied
+    # between their flat fields)
+    no_dropouts = [("dropoutModeComboBox", "disabled")]
+    progressive = {"field_order": "progressive", "field_ramp": True}
+    progressive_log = ["Progressive source (240p/288p)"]
+    ffv1_case("gui-progressive-pal-d1", no_dropouts, fixture="pal_ramp_prog",
+              expect={**progressive, "width": 720, "height": 288, "frames": 10, "rate": "50/1",
+                      "dar_near": 1.3675},  # D1's 128:117 pixels, as the weaved D1 export
+              expect_log=progressive_log + ["--d1"])
+    ffv1_case("gui-progressive-pal-line-double", no_dropouts, fixture="pal_ramp_prog",
+              advanced={"lineDouble": True},
+              expect={**progressive, "width": 720, "height": 576, "frames": 10, "dar_near": 1.3675},
+              expect_log=progressive_log + ["--line-double"])
+    ffv1_case("gui-progressive-ntsc-480", no_dropouts + ntsc_d1 + [("outputResolutionModeComboBox", "ntsc_480_43")],
+              fixture="ntsc_ramp_prog",
+              expect={**progressive, "width": 720, "height": 240, "frames": 2, "rate": "60000/1001",
+                      "dar_near": 4 / 3},
+              expect_log=progressive_log + ["crop=720:240:0:2,setsar=4/9"])
+    ffv1_case("gui-progressive-square-768", no_dropouts + [("resolutionModeComboBox", "active_area"),
+                                                           ("outputResolutionModeComboBox", "square_768")],
+              fixture="pal_ramp_prog",
+              expect={**progressive, "width": 768, "height": 288, "frames": 10, "dar_near": 4 / 3},
+              expect_log=progressive_log + ["scale=768:288:flags=lanczos,setsar=1/2"])
+    # reversing is for interlaced sources: saved, but not used here
+    ffv1_case("gui-progressive-reverse-unused", no_dropouts, fixture="pal_ramp_prog",
+              advanced={"reverseFieldOrder": True}, expect={**progressive, "frames": 10},
+              expect_log=["Reverse field order does not apply to progressive video"])
+    cases.append(Case("gui", "gui-progressive-web", "pal_ramp_prog",
+                      widgets=[("profileComboBox", "web"), ("webCodecComboBox", "h264")] + no_dropouts,
+                      expect={**progressive, "codec": "h264", "frames": 10}))
+    ffv1_case("gui-progressive-yc", [], fixture="ntsc_yc_prog",
+              expect={"field_order": "progressive", "width": 720, "frames": 2, "rate": "60000/1001"},
+              expect_log=progressive_log)
+    cases.append(Case("gui", "gui-progressive-d10-refused", "pal_cvbs_prog", widgets=[("profileComboBox", "d10")],
+                      expect_refused="D10 (IMX) is an interlaced format"))
+
     # Native VBI export. It has its own window (Tools > Export VBI...) with
     # the default line range of the source's line standard; the Export tab
     # only carries an "Export VBI" tick box beside Generate Proxy. Either way
@@ -1232,7 +1271,8 @@ def gui_cases(env: Env, level: str):
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
                 "framing-ntsc-", "lossy-warning-", "vbi-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
-                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only", "gui-cvbs-mono")
+                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only", "gui-cvbs-mono",
+                "gui-progressive-pal-d1", "gui-progressive-ntsc-480", "gui-progressive-d10-refused")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
     return cases
 
@@ -1250,6 +1290,17 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     if case.page:
         spec["page"] = case.page
     code, result, err, _case_dir = gui_run(env, case.name, case.fixture, spec, env.case_timeout)
+    if case.expect_refused:
+        shown = [modal.get("text", "") for modal in result.get("modals", [])]
+        written = [p.name for p in out_base.parent.glob("*") if p.suffix in VIDEO_EXTS] if out_base.parent.is_dir() else []
+        problems = []
+        if code == 0:
+            problems.append("the export ran")
+        if not any(case.expect_refused in text for text in shown):
+            problems.append(f"no dialog said {case.expect_refused!r} (dialogs: {shown})")
+        if written:
+            problems.append(f"output written: {', '.join(written)}")
+        return Outcome(case, not problems, time.monotonic() - started, "; ".join(problems))
     if code != 0:
         reason = result.get("reason") or err.strip()[-1500:]
         if "DECOY" in json.dumps(result) + err:

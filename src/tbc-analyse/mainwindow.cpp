@@ -607,6 +607,25 @@ int nominalFrameRateForSystem(VideoSystem system)
     }
 }
 
+// " 240p" / " 288p" for a progressive source (scanType metadata), "" for an
+// interlaced one: the picture height of a field of the line standard
+QString progressiveScanSuffix(const TbcMetaData::VideoParameters &videoParameters)
+{
+    if (!videoParameters.isProgressive) {
+        return QString();
+    }
+    switch (videoParameters.system) {
+    case PAL:
+    case SECAM:
+    case MESECAM:
+        return QStringLiteral(" 288p");
+    case PAL_M:
+    case NTSC:
+    default:
+        return QStringLiteral(" 240p");
+    }
+}
+
 qint32 minActiveFrameLineForSystem(VideoSystem system)
 {
     switch (system) {
@@ -2493,6 +2512,14 @@ void MainWindow::updateGuiLoaded()
     setPlaybackRunning(false);
     const bool metadataOnly = tbcSource.getIsMetadataOnly();
 
+    // Progressive (240p/288p): every field is a picture of its own, so there
+    // is no pairing of fields into frames to reverse
+    const bool progressive = tbcSource.getVideoParameters().isProgressive;
+    ui->fieldOrderPushButton->setEnabled(!progressive);
+    ui->fieldOrderPushButton->setToolTip(
+        progressive ? tr("Not used: this source is progressive (240p/288p), every field a picture of its own")
+                    : QString());
+
     if (metadataOnly) {
         ui->actionSave_frame_as_PNG->setEnabled(false);
         ui->actionLine_scope->setEnabled(false);
@@ -2768,6 +2795,9 @@ void MainWindow::updateMetadataStatusPanel()
         }
     }
     data.videoSystem = tbcSource.getSystemDescription();
+    if (videoParameters.isProgressive) {
+        data.videoSystem += tr(" (progressive%1)").arg(progressiveScanSuffix(videoParameters));
+    }
     data.chromaDecoder = formatOptionalString(videoParameters.chromaDecoder);
     data.chromaGain = formatOptionalDouble(videoParameters.chromaGain);
     data.chromaPhase = formatOptionalDouble(videoParameters.chromaPhase);
@@ -4165,6 +4195,7 @@ void MainWindow::updateBottomStatusReadout()
         sourcePrefix += tbcSource.getVideoParameters().tapeFormat + QLatin1Char(' ');
     }
     sourcePrefix += tbcSource.getSystemDescription();
+    sourcePrefix += progressiveScanSuffix(tbcSource.getVideoParameters());
     sourcePrefix += tbcSource.getIsMetadataOnly()
                         ? tr(" Metadata Duration: ")
                         : tr(" Source Duration: ");
@@ -8753,6 +8784,16 @@ void MainWindow::on_finishedLoading(bool success)
         visibleDropoutAnalysisDialog->finishUpdate(currentFrameNumber);
         blackSnrAnalysisDialog->finishUpdate(currentFrameNumber);
         whiteSnrAnalysisDialog->finishUpdate(currentFrameNumber);
+
+        // A progressive (240p/288p) source has a whole picture in every
+        // field: open it in Field view 2:1 (each field at the shape it is
+        // shown), stepping and playing field by field. Frame view stays on
+        // the View button; every load starts from Frame view otherwise
+        // (TbcSource::resetState).
+        if (tbcSource.getVideoParameters().isProgressive && !tbcSource.getIsMetadataOnly()) {
+            tbcSource.setViewMode(TbcSource::ViewMode::FIELD_VIEW);
+            tbcSource.setStretchField(true);
+        }
 
         // Update the GUI
         resetGui();

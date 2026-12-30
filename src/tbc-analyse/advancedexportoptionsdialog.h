@@ -24,8 +24,11 @@ class AdvancedExportOptionsDialog : public QDialog
     Q_OBJECT
 
 public:
+    // progressiveSource: the loaded source is progressive (240p/288p), so
+    // line doubling applies and reversing the field order does not.
     explicit AdvancedExportOptionsDialog(const ExportAdvancedOptions &current,
                                          bool letterboxCropAllowed,
+                                         bool progressiveSource,
                                          QWidget *parent = nullptr);
     ~AdvancedExportOptionsDialog() override;
 
@@ -39,6 +42,7 @@ private slots:
 private:
     ExportAdvancedOptions currentOptions;  // initial values shown when the dialog opens
     bool letterboxCropAllowed = false;
+    bool progressiveSource = false;
 
     QCheckBox *exportMetadataCheckBox = nullptr;
     QCheckBox *disableMetadataEmbeddingCheckBox = nullptr;
@@ -46,6 +50,7 @@ private:
     QCheckBox *forceAnamorphicCheckBox = nullptr;
     QCheckBox *reverseFieldOrderCheckBox = nullptr;
     QCheckBox *twoStepCheckBox = nullptr;
+    QCheckBox *lineDoubleCheckBox = nullptr;
     QCheckBox *ignoreLossyCodecWarningsCheckBox = nullptr;
     QSpinBox *outputPaddingSpinBox = nullptr;
     QSpinBox *threadsSpinBox = nullptr;

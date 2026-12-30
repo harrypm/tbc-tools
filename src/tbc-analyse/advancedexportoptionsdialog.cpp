@@ -21,8 +21,10 @@
 
 AdvancedExportOptionsDialog::AdvancedExportOptionsDialog(const ExportAdvancedOptions &current,
                                                          bool letterboxCropAllowed,
+                                                         bool progressiveSource,
                                                          QWidget *parent)
-    : QDialog(parent), currentOptions(current), letterboxCropAllowed(letterboxCropAllowed)
+    : QDialog(parent), currentOptions(current), letterboxCropAllowed(letterboxCropAllowed),
+      progressiveSource(progressiveSource)
 {
     setWindowTitle(tr("Advanced Export Options"));
     setMinimumWidth(460);
@@ -69,13 +71,32 @@ AdvancedExportOptionsDialog::AdvancedExportOptionsDialog(const ExportAdvancedOpt
            "order. Dropout correction is not supported with reversed field order, so it is "
            "disabled automatically."));
     reverseFieldOrderCheckBox->setChecked(currentOptions.reverseFieldOrder);
+    if (progressiveSource) {
+        // Kept as set (it applies again to interlaced sources), not used here.
+        reverseFieldOrderCheckBox->setEnabled(false);
+        reverseFieldOrderCheckBox->setToolTip(
+            tr("Not used for this source: it is progressive (240p/288p), so each field is exported "
+               "as a picture of its own, in the order it was captured."));
+    }
     mainLayout->addWidget(reverseFieldOrderCheckBox);
 
     reverseNoteLabel = new QLabel(
         tr("Note: dropout correction is disabled automatically while field order is reversed."), this);
     reverseNoteLabel->setWordWrap(true);
-    reverseNoteLabel->setVisible(reverseFieldOrderCheckBox->isChecked());
+    reverseNoteLabel->setVisible(reverseFieldOrderCheckBox->isChecked() && !progressiveSource);
     mainLayout->addWidget(reverseNoteLabel);
+
+    lineDoubleCheckBox = new QCheckBox(tr("Line double progressive video (240p/288p to 480/576 lines)"), this);
+    lineDoubleCheckBox->setObjectName(QStringLiteral("lineDoubleCheckBox"));
+    lineDoubleCheckBox->setToolTip(
+        progressiveSource
+            ? tr("Repeat every line of each picture, so 240p/288p video exports at 480/576 lines "
+                 "(the height of an interlaced frame) for players and editors that expect it. "
+                 "Off: the native 240/288 lines, flagged with pixels twice as tall.")
+            : tr("Only for progressive (240p/288p) sources; the loaded source is interlaced."));
+    lineDoubleCheckBox->setChecked(currentOptions.lineDouble);
+    lineDoubleCheckBox->setEnabled(progressiveSource);
+    mainLayout->addWidget(lineDoubleCheckBox);
 
     twoStepCheckBox = new QCheckBox(tr("Two-step merge (files instead of pipes)"), this);
     twoStepCheckBox->setToolTip(
@@ -149,7 +170,7 @@ void AdvancedExportOptionsDialog::onForceAnamorphicToggled(bool checked)
 
 void AdvancedExportOptionsDialog::onReverseFieldOrderToggled(bool checked)
 {
-    reverseNoteLabel->setVisible(checked);
+    reverseNoteLabel->setVisible(checked && !progressiveSource);
 }
 
 ExportAdvancedOptions AdvancedExportOptionsDialog::selectedOptions() const
@@ -161,6 +182,7 @@ ExportAdvancedOptions AdvancedExportOptionsDialog::selectedOptions() const
     result.forceAnamorphic = forceAnamorphicCheckBox->isChecked();
     result.reverseFieldOrder = reverseFieldOrderCheckBox->isChecked();
     result.twoStep = twoStepCheckBox->isChecked();
+    result.lineDouble = lineDoubleCheckBox->isChecked();
     result.outputPadding = outputPaddingSpinBox->value();
     result.threads = threadsSpinBox->value();
     result.ignoreLossyCodecWarnings = ignoreLossyCodecWarningsCheckBox->isChecked();

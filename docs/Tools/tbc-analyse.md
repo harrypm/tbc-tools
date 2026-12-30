@@ -157,6 +157,14 @@ Some sources are mastered with the expected field order reversed.  This causes t
 
 Clicking again on the same button will revert back to normal field order.  Note that switching the field order will cause tbc-analyse to return to the first frame of the TBC file.
 
+## Progressive (240p/288p) sources
+
+Game consoles, home computers and some test generators send progressive video: every field is a complete picture, drawn on the same lines as the one before it. A decode marks this in its metadata with `"scanType": "progressive"` (tape-decode's cvbs-decode 240p and 288p profiles write it). For such a source:
+
+* It opens in `Field 2:1` view. The position, the step buttons and playback go field by field, 59.94 or 50 pictures per second. The view button still cycles to Frame and Split view, which show two pictures woven together.
+* The `Normal Field-order` button is greyed out: there is no pairing of fields into frames to reverse.
+* The status bar shows the scan type after the video system, for example `NTSC 240p`. The metadata status window shows `NTSC (progressive 240p)`.
+
 # The File menu
 
 The file menu contains options for handling the loading and saving of various files.
@@ -220,6 +228,21 @@ If the active lines have been adjusted (reframed), the D1 and SD choices keep yo
 * Lines left out by the reframe are black.
 * A reframe that starts above the D1 raster moves the raster up to start with it; the field order follows the first line.
 * The picture is never resampled vertically. D1 holds 576 or 486 lines: a taller reframe loses its bottom lines, and the export log says which.
+
+### Export tab and progressive sources
+
+A progressive (240p/288p) source exports one picture per field, progressive, at the field rate. Each frame of the In/Out range gives two pictures, in the order they were captured:
+
+* The output size choices give a field of the frame they describe, with the same shape. Each option gives half the frame's lines, each line twice as tall:
+  * D1 is 720x243 (525-line; 720x244 with a black line added for 4:2:2 and 4:2:0 profiles) or 720x288 (625-line).
+  * SD 720x480 is 720x240.
+  * Native is the decoder's active area at half height.
+  * BT.601 702 and Square 768 are scaled to that width at half height.
+* `Advanced options...` → `Line double progressive video` repeats every line instead, giving the height of a frame: 486 or 576 for D1, 480 for SD. The setting is saved with the other advanced options and only applies to progressive sources.
+* `Reverse field order` is greyed out in the advanced options and not used: each field is a picture of its own. It stays saved for interlaced sources.
+* The D10 (IMX) profile is refused: it is an interlaced format.
+
+The Export log says when a source is exported this way.
 
 ### Ignore lossy codec warnings
 

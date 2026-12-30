@@ -156,6 +156,8 @@ private:
     void updateExportProfileConfigPathUi();
     void emitExportProfileConfigPreferenceChanged();
     void updateAdvancedOptionsSummary();
+    // The loaded source is progressive (240p/288p, scanType metadata)
+    bool sourceIsProgressive() const;
     void appendStatus(const QString &message);
     void appendFeedStatus(const QString &message, const QString &feedTag);
     void clearFeedStatusLines();

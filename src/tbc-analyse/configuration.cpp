@@ -131,6 +131,7 @@ void Configuration::writeConfiguration(void)
     configuration->setValue("forceAnamorphic", settings.exportAdvancedOptions.forceAnamorphic);
     configuration->setValue("reverseFieldOrder", settings.exportAdvancedOptions.reverseFieldOrder);
     configuration->setValue("twoStep", settings.exportAdvancedOptions.twoStep);
+    configuration->setValue("lineDouble", settings.exportAdvancedOptions.lineDouble);
     configuration->setValue("outputPadding", settings.exportAdvancedOptions.outputPadding);
     configuration->setValue("threads", settings.exportAdvancedOptions.threads);
     configuration->setValue("ignoreLossyCodecWarnings", settings.exportAdvancedOptions.ignoreLossyCodecWarnings);
@@ -263,6 +264,7 @@ void Configuration::readConfiguration(void)
     settings.exportAdvancedOptions.forceAnamorphic = configuration->value("forceAnamorphic", false).toBool();
     settings.exportAdvancedOptions.reverseFieldOrder = configuration->value("reverseFieldOrder", false).toBool();
     settings.exportAdvancedOptions.twoStep = configuration->value("twoStep", false).toBool();
+    settings.exportAdvancedOptions.lineDouble = configuration->value("lineDouble", false).toBool();
     settings.exportAdvancedOptions.outputPadding = configuration->value("outputPadding", 0).toInt();
     settings.exportAdvancedOptions.threads = configuration->value("threads", 0).toInt();
     settings.exportAdvancedOptions.ignoreLossyCodecWarnings =
