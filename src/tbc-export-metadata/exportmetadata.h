@@ -73,6 +73,8 @@ public:
         ExportMetaData::VideoSystem system = NTSC;
         bool isSubcarrierLocked = false;
         bool isWidescreen = false;
+        // videoParameters.scanType "progressive": each field a whole picture.
+        bool isProgressive = false;
 
         qint32 colourBurstStart = -1;
         qint32 colourBurstEnd = -1;

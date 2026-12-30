@@ -64,6 +64,10 @@ public:
         VideoSystem system = NTSC;
         bool isSubcarrierLocked = false;
         bool isWidescreen = false;
+        // Each field is a whole picture (240p/288p progressive video), not
+        // one half of an interlaced frame: videoParameters.scanType
+        // "progressive". Metadata without scanType is interlaced.
+        bool isProgressive = false;
 
         qint32 colourBurstStart = -1;
         qint32 colourBurstEnd = -1;

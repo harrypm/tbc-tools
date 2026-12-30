@@ -75,6 +75,7 @@ void MetadataConverter::convertVideoParamters(const TbcMetaData::VideoParameters
 {
 	out_VideoParameters.isSubcarrierLocked = in_VideoParameters.isSubcarrierLocked;
 	out_VideoParameters.isWidescreen = in_VideoParameters.isWidescreen;
+	out_VideoParameters.isProgressive = in_VideoParameters.isProgressive;
 	out_VideoParameters.colourBurstStart = in_VideoParameters.colourBurstStart;
 	out_VideoParameters.colourBurstEnd = in_VideoParameters.colourBurstEnd;
 	out_VideoParameters.activeVideoStart = in_VideoParameters.activeVideoStart;

@@ -205,6 +205,11 @@ void ExportMetaData::VideoParameters::read(JsonReader &reader)
         else if (member == "lastActiveFrameLine") reader.read(lastActiveFrameLine);
         else if (member == "numberOfSequentialFields") reader.read(numberOfSequentialFields);
         else if (member == "sampleRate") reader.read(sampleRate);
+        else if (member == "scanType") {
+            std::string scanType;
+            reader.read(scanType);
+            isProgressive = scanType == "progressive";
+        }
         else if (member == "system") reader.read(systemString);
         else if (member == "white16bIre") reader.read(white16bIre);
         else if (member == "tapeFormat") reader.read(tapeFormat);
@@ -258,6 +263,7 @@ void ExportMetaData::VideoParameters::write(JsonWriter &writer) const
     writer.writeMember("lastActiveFrameLine", lastActiveFrameLine);
     writer.writeMember("numberOfSequentialFields", numberOfSequentialFields);
     writer.writeMember("sampleRate", sampleRate);
+    if (isProgressive) writer.writeMember("scanType", "progressive");
     writer.writeMember("system", VIDEO_SYSTEM_DEFAULTS[system].name);
     writer.writeMember("white16bIre", white16bIre);
 	if(tapeFormat != "") {

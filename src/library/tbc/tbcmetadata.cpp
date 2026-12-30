@@ -395,6 +395,15 @@ void TbcMetaData::VideoParameters::read(JsonReader &reader)
         else if (member == "lastActiveFrameLine") reader.read(lastActiveFrameLine);
         else if (member == "numberOfSequentialFields") reader.read(numberOfSequentialFields);
         else if (member == "sampleRate") reader.read(sampleRate);
+        else if (member == "scanType") {
+            std::string scanType;
+            reader.read(scanType);
+            isProgressive = scanType == "progressive";
+            if (!isProgressive && scanType != "interlaced") {
+                qWarning() << "Unknown videoParameters.scanType" << QString::fromStdString(scanType)
+                           << "- reading the fields as interlaced";
+            }
+        }
         else if (member == "system") reader.read(systemString);
         else if (member == "white16bIre") reader.read(white16bIre);
         else if (member == "lumaNR") reader.read(lumaNR);
@@ -508,6 +517,9 @@ void TbcMetaData::VideoParameters::write(JsonWriter &writer) const
     writer.writeMember("lastActiveFrameLine", lastActiveFrameLine);
     writer.writeMember("numberOfSequentialFields", numberOfSequentialFields);
     writer.writeMember("sampleRate", sampleRate);
+    if (isProgressive) {
+        writer.writeMember("scanType", "progressive");
+    }
     writer.writeMember("system", VIDEO_SYSTEM_DEFAULTS[system].name);
     writer.writeMember("white16bIre", white16bIre);
     if (lumaNR != -1.0) {
@@ -925,6 +937,7 @@ bool TbcMetaData::read(QString fileName)
         QString userMarkerComment;
         QString userMarkersJson;
         bool isMapped, isSubcarrierLocked, isWidescreen;
+        bool isProgressive = false;
 
         // Read capture metadata
         if (!reader.readCaptureMetadata(captureId, system, decoder, gitBranch, gitCommit,
@@ -940,7 +953,7 @@ bool TbcMetaData::read(QString fileName)
                                        userEditInSelection, userEditOutSelection,
                                        userMarkerSelection, userMarkerComment,
                                        userMarkersJson,
-                                       captureNotes)) {
+                                       captureNotes, isProgressive)) {
             qCritical() << "Failed to read capture metadata from SQLite file";
             return false;
         }
@@ -954,6 +967,7 @@ bool TbcMetaData::read(QString fileName)
         }
         videoParameters.isSubcarrierLocked = isSubcarrierLocked;
         videoParameters.isWidescreen = isWidescreen;
+        videoParameters.isProgressive = isProgressive;
         videoParameters.colourBurstStart = colourBurstStart;
         videoParameters.colourBurstEnd = colourBurstEnd;
         videoParameters.activeVideoStart = activeVideoStart;
@@ -1079,6 +1093,7 @@ bool TbcMetaData::write(QString fileName) const
             QString existingUserMarkerComment;
             QString existingUserMarkersJson;
             bool existingIsMapped, existingIsSubcarrierLocked, existingIsWidescreen;
+            bool existingIsProgressive = false;
             
             if (reader.readCaptureMetadata(captureId, existingSystem, existingDecoder, 
                                          existingGitBranch, existingGitCommit, existingVideoSampleRate,
@@ -1096,7 +1111,7 @@ bool TbcMetaData::write(QString fileName) const
                                          existingUserEditInSelection, existingUserEditOutSelection,
                                          existingUserMarkerSelection, existingUserMarkerComment,
                                          existingUserMarkersJson,
-                                         existingCaptureNotes)) {
+                                         existingCaptureNotes, existingIsProgressive)) {
                 tbcDebugStream() << "Updating existing SQLite file with capture_id:" << captureId;
             } else {
                 qWarning() << "Could not read existing capture metadata, treating as new file";
@@ -1152,7 +1167,8 @@ bool TbcMetaData::write(QString fileName) const
                                             videoParameters.userMarkerSelection,
                                             videoParameters.userMarkerComment,
                                             videoParameters.userMarkersJson,
-                                            videoParameters.tapeFormat)) {
+                                            videoParameters.tapeFormat,
+                                            videoParameters.isProgressive)) {
                 writer.rollbackTransaction();
                 return false;
             }
@@ -1180,7 +1196,8 @@ bool TbcMetaData::write(QString fileName) const
                 videoParameters.userMarkerSelection,
                 videoParameters.userMarkerComment,
                 videoParameters.userMarkersJson,
-                videoParameters.tapeFormat);
+                videoParameters.tapeFormat,
+                videoParameters.isProgressive);
 
             if (captureId == -1) {
                 writer.rollbackTransaction();

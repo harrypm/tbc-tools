@@ -29,8 +29,13 @@
 
 #include <QCoreApplication>
 #include <QCommandLineParser>
+#include <QFile>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTemporaryDir>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 
@@ -56,6 +61,94 @@ void testVideoSystem() {
     assert(!b);
     b = parseVideoSystemName("SPURIOUS", system);
     assert(!b);
+}
+
+// Run unit tests for videoParameters.scanType through JSON and SQLite
+void testScanType() {
+    std::cerr << "Testing scanType\n";
+
+    QTemporaryDir dir;
+    assert(dir.isValid());
+
+    // Two fields of NTSC metadata; scanTypeMember is appended to videoParameters.
+    auto writeJson = [&](const QString &name, const std::string &scanTypeMember) {
+        const QString path = dir.filePath(name);
+        std::ofstream out(path.toStdString());
+        out << "{\"fields\":[{\"isFirstField\":true,\"seqNo\":1},{\"isFirstField\":false,\"seqNo\":2}],"
+               "\"videoParameters\":{\"numberOfSequentialFields\":2,\"system\":\"NTSC\","
+               "\"fieldWidth\":910,\"fieldHeight\":263,\"sampleRate\":14318181.0,"
+               "\"activeVideoStart\":134,\"activeVideoEnd\":894,"
+               "\"colourBurstStart\":78,\"colourBurstEnd\":110,"
+               "\"white16bIre\":51200,\"black16bIre\":17920"
+            << scanTypeMember << "}}";
+        return path;
+    };
+    auto readProgressive = [](const QString &path) {
+        TbcMetaData metaData;
+        const bool ok = metaData.read(path);
+        assert(ok);
+        return metaData.getVideoParameters().isProgressive;
+    };
+    auto fileContains = [](const QString &path, const char *text) {
+        QFile file(path);
+        const bool ok = file.open(QIODevice::ReadOnly);
+        assert(ok);
+        return file.readAll().contains(text);
+    };
+    auto convert = [](const QString &from, const QString &to) {
+        TbcMetaData metaData;
+        bool ok = metaData.read(from);
+        assert(ok);
+        ok = metaData.write(to);
+        assert(ok);
+    };
+
+    // Progressive survives JSON -> SQLite -> JSON.
+    const QString progressiveJson = writeJson("progressive.tbc.json", ",\"scanType\":\"progressive\"");
+    assert(readProgressive(progressiveJson));
+    const QString progressiveDb = dir.filePath("progressive.tbc.db");
+    convert(progressiveJson, progressiveDb);
+    assert(readProgressive(progressiveDb));
+    const QString progressiveBack = dir.filePath("progressive-back.tbc.json");
+    convert(progressiveDb, progressiveBack);
+    assert(fileContains(progressiveBack, "\"scanType\":\"progressive\""));
+
+    // Interlaced, without the key or with it, writes no scanType.
+    for (const std::string member : {std::string(), std::string(",\"scanType\":\"interlaced\"")}) {
+        const QString interlacedJson = writeJson("interlaced.tbc.json", member);
+        assert(!readProgressive(interlacedJson));
+        const QString interlacedDb = dir.filePath("interlaced.tbc.db");
+        QFile::remove(interlacedDb);
+        convert(interlacedJson, interlacedDb);
+        assert(!readProgressive(interlacedDb));
+        const QString interlacedBack = dir.filePath("interlaced-back.tbc.json");
+        convert(interlacedDb, interlacedBack);
+        assert(!fileContains(interlacedBack, "scanType"));
+    }
+
+    // An unknown scanType reads as interlaced.
+    assert(!readProgressive(writeJson("unknown.tbc.json", ",\"scanType\":\"segmented\"")));
+
+    // A database from before scan_type reads as interlaced and takes the
+    // column when progressive metadata is written over it.
+    const QString oldDb = dir.filePath("old.tbc.db");
+    convert(writeJson("old.tbc.json", ""), oldDb);
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "testScanTypeOld");
+        db.setDatabaseName(oldDb);
+        bool ok = db.open();
+        assert(ok);
+        QSqlQuery query(db);
+        ok = query.exec("ALTER TABLE capture DROP COLUMN scan_type");
+        assert(ok);
+        ok = query.exec("PRAGMA user_version = 7");
+        assert(ok);
+        db.close();
+    }
+    QSqlDatabase::removeDatabase("testScanTypeOld");
+    assert(!readProgressive(oldDb));
+    convert(progressiveJson, oldDb);
+    assert(readProgressive(oldDb));
 }
 
 int main(int argc, char *argv[])
@@ -93,6 +186,7 @@ int main(int argc, char *argv[])
     if (positionalArguments.count() == 0) {
         // Run unit tests
         testVideoSystem();
+        testScanType();
         return 0;
     }
     if (positionalArguments.count() > 2) {

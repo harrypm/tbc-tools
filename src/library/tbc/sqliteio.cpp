@@ -50,7 +50,7 @@ namespace SqliteValue
 
 // SQL schema as per documentation
 static const QString SCHEMA_SQL = R"(
-PRAGMA user_version = 7;
+PRAGMA user_version = 8;
 
 CREATE TABLE IF NOT EXISTS capture (
     capture_id INTEGER PRIMARY KEY,
@@ -97,6 +97,8 @@ CREATE TABLE IF NOT EXISTS capture (
     user_marker_selection INTEGER,
     user_marker_comment TEXT,
     user_markers_json TEXT,
+    scan_type TEXT
+        CHECK (scan_type IN ('interlaced','progressive')),
 
     capture_notes TEXT
 );
@@ -255,7 +257,7 @@ bool SqliteReader::readCaptureMetadata(int &captureId, QString &system, QString 
                                      int &userEditInSelection, int &userEditOutSelection,
                                      int &userMarkerSelection, QString &userMarkerComment,
                                      QString &userMarkersJson,
-                                     QString &captureNotes)
+                                     QString &captureNotes, bool &isProgressive)
 {
     // Check if blanking_16b_ire column exists (for backward compatibility)
     bool hasBlankingColumn = false;
@@ -277,6 +279,7 @@ bool SqliteReader::readCaptureMetadata(int &captureId, QString &system, QString 
     bool hasLastActiveFieldLineColumn = false;
     bool hasFirstActiveFrameLineColumn = false;
     bool hasLastActiveFrameLineColumn = false;
+    bool hasScanTypeColumn = false;
     QSqlQuery checkQuery(db);
     checkQuery.prepare("PRAGMA table_info(capture)");
     if (checkQuery.exec()) {
@@ -320,6 +323,8 @@ bool SqliteReader::readCaptureMetadata(int &captureId, QString &system, QString 
                 hasFirstActiveFrameLineColumn = true;
             } else if (columnName == "last_active_frame_line") {
                 hasLastActiveFrameLineColumn = true;
+            } else if (columnName == "scan_type") {
+                hasScanTypeColumn = true;
             }
         }
     }
@@ -386,6 +391,9 @@ bool SqliteReader::readCaptureMetadata(int &captureId, QString &system, QString 
     }
     if (hasUserMarkersJsonColumn) {
         queryStr += ", user_markers_json";
+    }
+    if (hasScanTypeColumn) {
+        queryStr += ", scan_type";
     }
     queryStr += ", capture_notes FROM capture LIMIT 1";
     
@@ -526,6 +534,8 @@ bool SqliteReader::readCaptureMetadata(int &captureId, QString &system, QString 
     } else {
         userMarkersJson.clear();
     }
+    // NULL (and a file from before scan_type) is interlaced.
+    isProgressive = hasScanTypeColumn && query.value("scan_type").toString() == "progressive";
     
     captureNotes = query.value("capture_notes").toString();
 
@@ -567,7 +577,8 @@ static bool ensureCaptureColumns(QSqlDatabase &db)
         {"user_edit_out_selection", "INTEGER"},
         {"user_marker_selection", "INTEGER"},
         {"user_marker_comment", "TEXT"},
-        {"user_markers_json", "TEXT"}
+        {"user_markers_json", "TEXT"},
+        {"scan_type", "TEXT CHECK (scan_type IN ('interlaced','progressive'))"}
     };
 
     bool altered = false;
@@ -585,10 +596,12 @@ static bool ensureCaptureColumns(QSqlDatabase &db)
         }
     }
 
+    // scan_type (schema 8) is the newest column of all, so a file this had
+    // to alter is at 8 now that the field_record migration (7) has run.
     if (altered) {
         QSqlQuery versionQuery(db);
-        if (!versionQuery.exec("PRAGMA user_version = 6")) {
-            qWarning() << "Failed to update SQLite user_version to 6:" << versionQuery.lastError().text();
+        if (!versionQuery.exec("PRAGMA user_version = 8")) {
+            qWarning() << "Failed to update SQLite user_version to 8:" << versionQuery.lastError().text();
         }
     }
 
@@ -895,8 +908,12 @@ bool SqliteWriter::createSchema()
     // createSchema is also used as the fallback when an existing file could not
     // be read as an update (see TbcMetaData::write). In that fallback case
     // CREATE TABLE IF NOT EXISTS is a no-op on the existing field_record table,
-    // so migrate the column explicitly. Idempotent.
+    // so migrate the column explicitly. Idempotent. The same holds for the
+    // capture columns the INSERT names (scan_type and earlier).
     if (!ensureFieldRecordColumns(db)) {
+        return false;
+    }
+    if (!ensureCaptureColumns(db)) {
         return false;
     }
 
@@ -918,7 +935,7 @@ int SqliteWriter::writeCaptureMetadata(const QString &system, const QString &dec
                                      int userEditInSelection, int userEditOutSelection,
                                      int userMarkerSelection, const QString &userMarkerComment,
                                      const QString &userMarkersJson,
-                                     const QString &captureNotes)
+                                     const QString &captureNotes, bool isProgressive)
 {
     QSqlQuery query(db);
     query.prepare("INSERT INTO capture (system, decoder, git_branch, git_commit, "
@@ -930,8 +947,8 @@ int SqliteWriter::writeCaptureMetadata(const QString &system, const QString &dec
                  "chroma_decoder, chroma_gain, chroma_phase, luma_nr, "
                  "ntsc_adaptive, ntsc_adapt_threshold, ntsc_chroma_weight, ntsc_phase_compensation, "
                  "pal_transform_threshold, user_edit_in_selection, user_edit_out_selection, "
-                 "user_marker_selection, user_marker_comment, user_markers_json, capture_notes) "
-                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                 "user_marker_selection, user_marker_comment, user_markers_json, capture_notes, scan_type) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
     query.addBindValue(system);
     query.addBindValue(decoder);
@@ -970,6 +987,7 @@ int SqliteWriter::writeCaptureMetadata(const QString &system, const QString &dec
     query.addBindValue(userMarkerComment.isEmpty() ? QVariant() : userMarkerComment);
     query.addBindValue(userMarkersJson.isEmpty() ? QVariant() : userMarkersJson);
     query.addBindValue(captureNotes.isEmpty() ? QVariant() : captureNotes);
+    query.addBindValue(isProgressive ? QVariant(QStringLiteral("progressive")) : QVariant());
 
     if (!query.exec()) {
         tbcDebugStream() << "Failed to insert capture metadata:" << query.lastError().text();
@@ -994,12 +1012,12 @@ bool SqliteWriter::updateCaptureMetadata(int captureId, const QString &system, c
                                        int userEditInSelection, int userEditOutSelection,
                                        int userMarkerSelection, const QString &userMarkerComment,
                                        const QString &userMarkersJson,
-                                       const QString &captureNotes)
+                                       const QString &captureNotes, bool isProgressive)
 {
-    if (!ensureCaptureColumns(db)) {
+    if (!ensureFieldRecordColumns(db)) {
         return false;
     }
-    if (!ensureFieldRecordColumns(db)) {
+    if (!ensureCaptureColumns(db)) {
         return false;
     }
     QSqlQuery query(db);
@@ -1012,7 +1030,7 @@ bool SqliteWriter::updateCaptureMetadata(int captureId, const QString &system, c
                  "chroma_decoder=?, chroma_gain=?, chroma_phase=?, luma_nr=?, "
                  "ntsc_adaptive=?, ntsc_adapt_threshold=?, ntsc_chroma_weight=?, ntsc_phase_compensation=?, "
                  "pal_transform_threshold=?, user_edit_in_selection=?, user_edit_out_selection=?, "
-                 "user_marker_selection=?, user_marker_comment=?, user_markers_json=?, capture_notes=? "
+                 "user_marker_selection=?, user_marker_comment=?, user_markers_json=?, capture_notes=?, scan_type=? "
                  "WHERE capture_id=?");
 
     query.addBindValue(system);
@@ -1052,6 +1070,7 @@ bool SqliteWriter::updateCaptureMetadata(int captureId, const QString &system, c
     query.addBindValue(userMarkerComment.isEmpty() ? QVariant() : userMarkerComment);
     query.addBindValue(userMarkersJson.isEmpty() ? QVariant() : userMarkersJson);
     query.addBindValue(captureNotes.isEmpty() ? QVariant() : captureNotes);
+    query.addBindValue(isProgressive ? QVariant(QStringLiteral("progressive")) : QVariant());
     query.addBindValue(captureId);
 
     if (!query.exec()) {

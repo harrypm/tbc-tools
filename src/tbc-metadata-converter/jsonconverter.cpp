@@ -180,6 +180,7 @@ void JsonConverter::reportMetadataContents(TbcMetaData &metaData)
     qInfo() << "  Is Mapped:" << (videoParams.isMapped ? "Yes" : "No");
     qInfo() << "  Is Subcarrier Locked:" << (videoParams.isSubcarrierLocked ? "Yes" : "No");
     qInfo() << "  Is Widescreen:" << (videoParams.isWidescreen ? "Yes" : "No");
+    qInfo() << "  Scan Type:" << (videoParams.isProgressive ? "Progressive" : "Interlaced");
     if (!videoParams.gitBranch.isEmpty()) {
         qInfo() << "  Git Branch:" << videoParams.gitBranch;
     }
@@ -354,6 +355,8 @@ bool JsonConverter::createSchema()
         "    ntsc_chroma_weight REAL,"
         "    ntsc_phase_compensation INTEGER,"
         "    pal_transform_threshold REAL,"
+        "    scan_type TEXT"
+        "        CHECK (scan_type IN ('interlaced','progressive')),"
         "    capture_notes TEXT"
         ");"
     )) {
@@ -549,9 +552,9 @@ bool JsonConverter::insertData(TbcMetaData &metaData)
             "is_subcarrier_locked, is_widescreen, white_16b_ire, "
             "black_16b_ire, blanking_16b_ire, chroma_decoder, chroma_gain, chroma_phase, luma_nr, "
             "ntsc_adaptive, ntsc_adapt_threshold, ntsc_chroma_weight, ntsc_phase_compensation, "
-            "pal_transform_threshold, capture_notes"
+            "pal_transform_threshold, capture_notes, scan_type"
             ") VALUES ("
-            "1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+            "1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
             ")"
         );
         
@@ -587,6 +590,7 @@ bool JsonConverter::insertData(TbcMetaData &metaData)
         query.bindValue(29, videoParams.ntscPhaseCompensation != -1 ? QVariant(videoParams.ntscPhaseCompensation) : QVariant());
         query.bindValue(30, videoParams.palTransformThreshold != -1.0 ? QVariant(videoParams.palTransformThreshold) : QVariant());
         query.bindValue(31, videoParams.tapeFormat.isEmpty() ? QVariant() : videoParams.tapeFormat);
+        query.bindValue(32, videoParams.isProgressive ? QVariant(QStringLiteral("progressive")) : QVariant());
         
         if (!query.exec()) {
             qCritical() << "Failed to insert capture record:" << query.lastError().text();

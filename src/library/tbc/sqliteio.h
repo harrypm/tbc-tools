@@ -63,7 +63,7 @@ public:
                            int &userEditInSelection, int &userEditOutSelection,
                            int &userMarkerSelection, QString &userMarkerComment,
                            QString &userMarkersJson,
-                           QString &captureNotes);
+                           QString &captureNotes, bool &isProgressive);
 
     // Read PCM audio parameters
     bool readPcmAudioParameters(int captureId, int &bits, bool &isSigned,
@@ -131,7 +131,7 @@ public:
                            int userEditInSelection, int userEditOutSelection,
                            int userMarkerSelection, const QString &userMarkerComment,
                            const QString &userMarkersJson,
-                           const QString &captureNotes);
+                           const QString &captureNotes, bool isProgressive);
 
     // Update existing capture metadata  
     bool updateCaptureMetadata(int captureId, const QString &system, const QString &decoder,
@@ -149,7 +149,7 @@ public:
                              int userEditInSelection, int userEditOutSelection,
                              int userMarkerSelection, const QString &userMarkerComment,
                              const QString &userMarkersJson,
-                             const QString &captureNotes);
+                             const QString &captureNotes, bool isProgressive);
 
     // Write PCM audio parameters
     bool writePcmAudioParameters(int captureId, int bits, bool isSigned,
