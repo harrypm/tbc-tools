@@ -314,6 +314,9 @@ void guidedFilter(const std::vector<double> &I, std::vector<double> &p, qint32 w
     for (size_t i = 0; i < n; i++) p[i] = meanA[i] * I[i] + meanB[i];
 }
 
+// Set once the composite-input guide note has been logged.
+std::atomic_flag ownGuideNoted = ATOMIC_FLAG_INIT;
+
 } // namespace
 
 void SecamDecoder::FieldWork::init(qint32 fftBlockSize, qint32 fieldHeight, qint32 fieldWidth)
@@ -1535,8 +1538,17 @@ void SecamDecoder::decodeFrames(const QVector<SourceField>& inputFields,
         // whole frame (both fields interleaved, so ry counts frame lines).
         const bool measureFrame = (secamConfig.bleedMeasure || secamConfig.lfMeasure)
             && (inputFields[fieldIndex].fieldNumber / 2) % std::max(1, secamConfig.measureStride) == 0;
+        // A composite input is its own guide: the low-passed luma the Y
+        // output carries. The guide file given with it can only be that
+        // same composite, whose FM carrier the guided stages would take for
+        // luma detail and imprint on the colour.
+        const bool ownGuide = work[0].combinedInput && work[1].combinedInput;
         if ((secamConfig.guideRadiusX > 0 || secamConfig.bleed.enabled() || measureFrame)
-            && !inputFields[fieldIndex].guide.isEmpty() && !inputFields[fieldIndex + 1].guide.isEmpty()) {
+            && (ownGuide
+                || (!inputFields[fieldIndex].guide.isEmpty() && !inputFields[fieldIndex + 1].guide.isEmpty()))) {
+            if (ownGuide && !ownGuideNoted.test_and_set()) {
+                qInfo() << "SECAM: composite input, the luma guide is the input's own low-passed luma";
+            }
             const qint32 x0 = std::max(0, videoParameters.activeVideoStart);
             const qint32 x1 = std::min(fieldWidth, videoParameters.activeVideoEnd);
             const qint32 y0 = std::max(0, videoParameters.firstActiveFrameLine - 1);
@@ -1547,13 +1559,15 @@ void SecamDecoder::decodeFrames(const QVector<SourceField>& inputFields,
                 std::vector<double> guide(static_cast<size_t>(w) * h), u(guide.size()), v(guide.size());
                 for (qint32 yy = 0; yy < h; yy++) {
                     const qint32 y = y0 + yy;
-                    const SourceVideo::Data &g = inputFields[fieldIndex + (y % 2)].guide;
-                    const quint16 *guideLine = g.data() + static_cast<size_t>(y / 2) * fieldWidth;
+                    const size_t lineStart = static_cast<size_t>(y / 2) * fieldWidth;
+                    const double *ownLine = ownGuide ? work[y % 2].lumaFiltered.data() + lineStart : nullptr;
+                    const quint16 *guideLine = ownGuide ? nullptr
+                        : inputFields[fieldIndex + (y % 2)].guide.data() + lineStart;
                     const double *uLine = componentFrames[frameIndex].u(y);
                     const double *vLine = componentFrames[frameIndex].v(y);
                     for (qint32 xx = 0; xx < w; xx++) {
                         const size_t i = static_cast<size_t>(yy) * w + xx;
-                        guide[i] = (guideLine[x0 + xx] - black) / yRange;
+                        guide[i] = ((ownGuide ? ownLine[x0 + xx] : guideLine[x0 + xx]) - black) / yRange;
                         u[i] = uLine[x0 + xx];
                         v[i] = vLine[x0 + xx];
                     }

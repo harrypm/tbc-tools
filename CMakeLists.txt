@@ -462,6 +462,7 @@ if(BUILD_TESTING)
         NAME chroma-secam-composite-luma
         COMMAND ${SCRIPTS_DIR}/test-secam-composite-luma
             --build ${CMAKE_BINARY_DIR}
+            --fixtures ${CMAKE_SOURCE_DIR}/test-data/secam
     )
     set_tests_properties(chroma-secam-composite-luma PROPERTIES DEPENDS chroma-ntsc-console)
 

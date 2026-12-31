@@ -418,7 +418,7 @@ int main(int argc, char *argv[])
 
     // Options for the SECAM luma-guided chroma reconstruction
     QCommandLineOption secamLumaGuideOption(QStringList() << "secam-luma-guide",
-                                      QCoreApplication::translate("main", "SECAM: luma TBC of the same capture, used to guide the chroma edges (luma-guided CTI; enables the stage)"),
+                                      QCoreApplication::translate("main", "SECAM: luma TBC of the same capture, used to guide the chroma edges (luma-guided CTI; enables the stage). For a composite TBC give the TBC itself: its own low-passed luma is the guide"),
                                       QCoreApplication::translate("main", "file"));
     parser.addOption(secamLumaGuideOption);
 

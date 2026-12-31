@@ -28,6 +28,12 @@ the luma output. The response must be flat in the pass band, fall and never
 rise again through the roll-off, sit near half amplitude at 3.2 MHz, and
 leave nothing at the colour block's frequencies.
 
+With --fixtures it also checks that low-passed luma as the guide of the
+luma-guided colour stage (--secam-luma-guide): a composite built from the
+etienne colour-bar pair, guided by itself, must give the colour of the
+separate chroma TBC guided by the separate luma TBC. Guiding with the
+composite's raw samples, FM carrier included, does not.
+
 Only the Python standard library is used.
 """
 
@@ -144,9 +150,99 @@ def measure_gain(rows, frequency, x_offset):
     return total / len(rows) / AMPLITUDE
 
 
+GUIDE_FIXTURE = "secam-etienne-cbars-10f"
+GUIDE_FIELDS = 4
+MAX_GUIDED_COLOUR_ERROR = 1.0  # RMS of U and V against the Y/C decode, % of the colour range
+
+
+def read_fields(path, fields):
+    data = array.array("H")
+    with open(path, "rb") as f:
+        data.frombytes(f.read(fields * WIDTH * HEIGHT * 2))
+    if sys.byteorder != "little":
+        data.byteswap()
+    return data
+
+
+def write_fields(path, data):
+    out = array.array("H", data)
+    if sys.byteorder != "little":
+        out.byteswap()
+    with open(path, "wb") as f:
+        out.tofile(f)
+
+
+def read_colour(path):
+    """First frame's U and V planes."""
+    with open(path, "rb") as f:
+        header = f.readline().split()
+        width = int(next(t[1:] for t in header if t.startswith(b"W")))
+        height = int(next(t[1:] for t in header if t.startswith(b"H")))
+        if not f.readline().startswith(b"FRAME"):
+            raise RuntimeError("no frame in the decoder output")
+        f.seek(width * height * 2, os.SEEK_CUR)
+        planes = array.array("H")
+        planes.frombytes(f.read(width * height * 4))
+    if sys.byteorder != "little":
+        planes.byteswap()
+    return width, height, planes
+
+
+def check_guide(decoder, fixtures, workdir):
+    """Composite guided by itself against chroma TBC guided by luma TBC. Returns problems."""
+    base = os.path.join(fixtures, GUIDE_FIXTURE)
+    with open(base + ".tbc.json") as f:
+        meta = json.load(f)
+    video = meta["videoParameters"]
+    meta["fields"] = meta["fields"][:GUIDE_FIELDS]
+    video["numberOfSequentialFields"] = GUIDE_FIELDS
+    luma = read_fields(base + ".tbc", GUIDE_FIELDS)
+    chroma = read_fields(base + "_chroma.tbc", GUIDE_FIELDS)
+    # Composite at broadcast level, as scripts/test-export-e2e.py builds it:
+    # the rest carrier (white bar) at 23% of black-white, peak to peak
+    bar = sorted(chroma[(f * HEIGHT + row) * WIDTH + x]
+                 for f in range(GUIDE_FIELDS) for row in range(40, 280) for x in range(190, 250))
+    rest = bar[len(bar) * 99 // 100] - bar[len(bar) // 100]
+    scale = 0.23 * (video["white16bIre"] - video["black16bIre"]) / rest
+    composite = [min(65535, max(0, round(y + scale * (c - 32768)))) for y, c in zip(luma, chroma)]
+    paths = {}
+    for name, data in (("luma", luma), ("chroma", chroma), ("composite", composite)):
+        paths[name] = os.path.join(workdir, f"guide_{name}.tbc")
+        write_fields(paths[name], data)
+        with open(paths[name] + ".json", "w") as f:
+            json.dump(meta, f)
+
+    def decode(source, guide):
+        out = os.path.join(workdir, f"guide_{source}.y4m")
+        result = subprocess.run([decoder, "--quiet", "-f", "secam", "-s", "1", "-l", "1", "-p", "y4m",
+                                 "--secam-luma-guide", paths[guide],
+                                 "--input-json", paths[source] + ".json", paths[source], out],
+                                capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+        if result.returncode != 0:
+            sys.stderr.write(result.stdout + result.stderr)
+            raise RuntimeError(f"tbc-chroma-decoder failed on the {source} TBC")
+        return read_colour(out)
+
+    width, height, reference = decode("chroma", "luma")
+    _, _, own = decode("composite", "composite")
+    total, count = 0.0, 0
+    for plane in (0, 1):
+        for row in range(40, height - 40):
+            start = (plane * height + row) * width
+            for x in range(start + 10, start + width - 10, 2):
+                total += (own[x] - reference[x]) ** 2
+                count += 1
+    error = math.sqrt(total / count) / (224 * 256) * 100
+    print(f"guided colour, composite guided by itself against Y/C: RMS error {error:.3f}% of the colour range")
+    if error > MAX_GUIDED_COLOUR_ERROR:
+        return [f"guided colour differs from the Y/C decode by {error:.3f}% (limit {MAX_GUIDED_COLOUR_ERROR}%)"]
+    return []
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--build", required=True, help="build directory (bin/tbc-chroma-decoder)")
+    parser.add_argument("--fixtures", help="test-data/secam, to check the luma guide as well")
     parser.add_argument("--keep", action="store_true", help="keep the generated files")
     args = parser.parse_args()
 
@@ -189,6 +285,9 @@ def main():
         for (f0, g0), (f1, g1) in zip(zip(FREQUENCIES, gains), zip(FREQUENCIES[1:], gains[1:])):
             if g1 > g0 + 0.01:
                 problems.append(f"the response rises from {g0:.3f} at {f0 / 1e6:g} MHz to {g1:.3f} at {f1 / 1e6:g} MHz")
+
+        if args.fixtures:
+            problems += check_guide(decoder, args.fixtures, workdir)
     finally:
         if args.keep:
             print(f"files kept in {workdir}")
@@ -198,7 +297,7 @@ def main():
     if problems:
         print("FAILED:\n  " + "\n  ".join(problems))
         return 1
-    print("composite luma response ok")
+    print("composite luma ok")
     return 0
 
 
