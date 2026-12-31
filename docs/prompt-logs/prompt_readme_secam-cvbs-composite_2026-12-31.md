@@ -439,3 +439,42 @@ Read as: C confirmed on the bars (restore point made); the red fringe looks smal
 - A CVBS capture from a decoder that writes no `tapeFormat` is measured as before; one that writes a tape name for a direct capture would be left alone. Only Tape Decode Rust's output was checked.
 - Earlier statement to correct: the full ctest after ccb54a3's last edit was 11/11 `secam|chroma` only; full 51/51 runs since: a57eeaa, e6a24c9 and this commit.
 - Left on the Decode PC in `/tmp/cvbs_progressive/quad/`: both RF clips (0.5 + 2.1 GB), TBCs (0.5 + 1.9 GB), reference frames, scripts.
+
+### 2026-12-31 (17)
+
+> commit push current work and continue
+
+#### Push
+
+- tbc-tools `feat/secam-luma-carrier-subtract` pushed to GitHub at 5ceac3f (bundle from the Decode PC fetched into `C:\Users\Harry\tbc-tools` as a branch ref, working tree there untouched, `git push origin`). All commits `[skip ci]`; `gh run list --branch` shows no run for it. Decode PC branch now tracks `origin/feat/secam-luma-carrier-subtract`.
+- `origin/main` had moved to 748c62ab (PR #43, dropout correction on Y+C, files under `src/tbc-dropout-correct` and the export wrapper only). The branch is still based on 5338460b; not rebased (hashes are referenced in the set, logs and restore point). The latest `Tests` runs on main (PR #43 merge) show failure; not ours, not looked into.
+
+#### Continue: the tape fringing has a cause
+
+- `edge_avg.py` (edge-triggered average around luma edges): at grey edges, where no colour step belongs, tape decodes show a burst of colour. 1986 countdown digits: U -1.6, V -2.5 % at rising edges for a 35 % luma step; 1972: U -5.3 % (reference capture -2.2 %); clean PM5544: flat within 0.02 %.
+- `grey_dev.py` (decoder dump + envelope of the 3.6-5.0 MHz band of the TBC), 1986 countdown: the carrier's envelope jumps to x1.46 (D'B lines) / x1.84 (D'R lines) at rising luma edges, drops to x0.73 / x0.66 at falling ones, and settles about 10-20 % higher on white than on black. The deviation moves 0.2-0.3 D units (50-90 kHz) for some 20 samples, in opposite directions on D'B and D'R lines. PM5544: envelope 1.000 throughout, deviation 0.00.
+- `rf_psd.py` on the RF during black frames (1986): FM carrier 7.759 MHz; the colour's lower sidebands (3.352 / 3.503 MHz) at -31 / -32 dB, the upper ones (12.012 / 12.163 MHz) at -41 / -40 dB. The upper sideband is 9 dB down, and the response falls away above 12.5 MHz.
+- So: the tape channel is lopsided around the FM carrier, the colour carrier comes out of the demodulator with a gain and phase that depend on the luma level, and every luma edge kicks the colour. Not a timing error.
+
+#### RF high boost (Tape Decode `boost_bpf`, profile files; `--high-boost` sets the multiplier)
+
+- The stock `SECAM_QUADRUPLEX` profile inherits a 9.5-10 MHz band with multiplier 0: no boost, and the band is below the upper sideband.
+- 1986 countdown excerpt (4 s cut from the FLAC, `x86.flac`), grey-edge colour excursion (U rising, V rising, U falling, V falling, % of range): stock -3.7 -5.5 +3.3 +4.1; wide band only -3.1 -5.0 +3.3 +3.7; 10.5-15 MHz x2 -1.9 -3.0 +2.6 +3.0; x5 -2.1 -1.7 +2.3 +1.4; x10 -2.3 -1.2 +2.4 -1.7; 10-14 MHz x5 -1.6 -1.2 +1.5 +1.4 (best of ten bands tried); 12-15 x8 worse.
+- 10-14 MHz with the stock band limits, x0 / x1 / x2 / x3 / x5:
+  - 1986 excerpt, V rising: -5.5 / -4.4 / -3.6 / -3.0 / -1.9. Noise in time Y 0.428 / 0.441 / 0.456 / 0.469 / 0.492 %, U 0.83 -> 1.01 %. Streaks (share of 32-sample runs more than 4 % off the frame median) Y 0.005 / 0.009 / 0.021 / 0.036 / 0.077 %, U 0.15 -> 0.51 %.
+  - 1972 head: grey rising U -6.2 / -5.4 / -4.5 / -3.9 / -3.4 (reference -2.9); edge medians U rising -6.5 -> -4.5 (reference -1.9), V falling +2.0 -> +0.6 (reference +0.6). Noise Y 0.980 -> 1.011, U 1.085 -> 1.186. Streaks hardly move (Y 0.74 -> 0.75, U 0.11 -> 0.18).
+- A trade: less fringing for more noise and, on the 1986 tape, more streaks. To be judged by eye; comparison set being rendered (`rf_set.sh`).
+
+#### RF boost comparison set
+
+- `rf_set.sh`: 1972 head and the whole 1986 clip decoded with boost x0 / x3 / x5 (10-14 MHz, stock band limits; profile files `profile_n3.json`, `profile_g2n.json`), colour by tbc-tools 704de77.
+- Whole-clip 1986 measures: countdown grey edges U/V rising -1.76 / -2.53 (x0), -0.57 / -1.36 (x3), -0.52 / -0.93 (x5); falling +1.57 / +1.86, +0.99 / +1.49, +0.82 / +1.21. Graphics edge medians U rising -3.3 / -2.4 / -2.2, V rising -5.2 / -4.5 / -4.2. Bars colour against luma U +0.61 / +0.22 / +0.19 (spread 1.09 / 0.56 / 0.50). Noise Y 0.433 / 0.476 / 0.500, U 0.824 / 0.947 / 1.004. Chroma streak runs U 0.17 / 0.47 / 0.51 %.
+- By eye: 1972 flag, green fringe left and red right shrink with the boost, x5 close to the reference; 1986 countdown digit, the green/magenta edge fringes shrink, one new streak each at x3 and x5.
+- Copied to `M:\Decode\240p-288p Samples\SECAM A-B-C set 2026-12-31 (...)\RF boost test (Tape Decode, Quadruplex)\` (19 files, 433 MB + README). Opened: `quad1972_yellow_flag_REF_x0_x3_x5.png`, `quad1986_countdown_digit_x0_x3_x5.png`, `quad1986_text_x0_x3_x5.png`.
+- No default changed anywhere. Tape Decode worktree `~/tape-decode-rust-inputfmt` untouched (branch `feat/input-format-from-extension` = d0112a9). `--high-boost <n>` already sets the multiplier, but the stock SECAM_QUADRUPLEX band is 9.5-10 MHz, below the upper sideband; using it for this needs the band moved to 10-14 MHz in the profile.
+
+#### State after (17)
+
+- tbc-tools `feat/secam-luma-carrier-subtract` on GitHub (5ceac3f + this log). Tape decodes as main; clean captures as C.
+- Waiting on the user's eyes: boost level for the SECAM_QUADRUPLEX profile (none / x3 / x5 / leave it to `--high-boost`).
+- Not done: the same check on PAL/NTSC Quadruplex profiles (they share the base band); a boost shaped to the measured sideband loss instead of the one-pole band; the slow U offset after edges that the boost does not remove (peak 15 samples after the edge).
