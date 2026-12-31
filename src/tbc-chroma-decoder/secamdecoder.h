@@ -89,11 +89,11 @@ public:
         // Colour step restoration on a composite input with a clean carrier
         // (see restoreColourSteps): 0 disables, 1 is the full correction.
         double stepRestore = 1.0;
-        // Delay of the colour against the luma on a composite (combined
-        // luma+chroma) input, in nanoseconds (see decodeField, phase D).
+        // Delay of the colour against the luma on a direct composite capture
+        // with a clean carrier, in nanoseconds (see decodeField, phase D).
         double compositeColourDelay = 140.0;
-        // Set when the delay was asked for by name: it then applies to any
-        // input, separate luma and chroma TBCs included.
+        // Set when the delay was asked for by name: it then applies in full
+        // to any input, tape and separate luma and chroma TBCs included.
         bool colourDelayExplicit = false;
         // Extra LF shelf de-emphasis on top of the standard one, for tapes
         // whose decoded colour still carries some LF pre-correction (the

@@ -934,11 +934,20 @@ void SecamDecoder::separateLuma(const quint16 *fieldData, qint32 numSamples, Fie
             }
         }
     }
+    // A tape recording is never trusted. Its envelope reads clean or not
+    // with the picture (a 1986 Quadruplex tape: spread 0.12 on black frames,
+    // 0.25-0.31 on graphics; a 1972 one 0.30-0.35), so the trust, and with it
+    // the luma and the colour timing, would come and go with the content.
+    // Only a direct composite capture (tapeFormat CVBS, or none given) is
+    // measured.
+    const bool tape = videoParameters.isTapeSource()
+        && videoParameters.tapeFormat.trimmed().compare(QLatin1String("cvbs"), Qt::CaseInsensitive) != 0;
+    if (tape) trust = 0.0;
     work.lumaTrust = trust;
     static std::atomic<bool> noted{false};
     if (getDebugState() && !noted.exchange(true)) {
-        std::fprintf(stderr, "SECAMLUMA trust=%.2f envelopeSpread=%.3f envelopeMedian=%.1f narrowBand=%d\n",
-                     trust, spread, envelopeMedian, work.useNarrowBand ? 1 : 0);
+        std::fprintf(stderr, "SECAMLUMA trust=%.2f envelopeSpread=%.3f envelopeMedian=%.1f narrowBand=%d tape=%d\n",
+                     trust, spread, envelopeMedian, work.useNarrowBand ? 1 : 0, tape ? 1 : 0);
     }
 
     if (trust < 1.0) {
@@ -1960,23 +1969,20 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
     // output stage expects. V-interval rows stay zeroed. With a clean carrier
     // on a composite input, the colour steps the encoder's limiter left short
     // are restored on the way (the same trust as the luma separation: a
-    // noisy or tape carrier is left as it is, there the fit finds nothing).
+    // noisy or tape carrier is left as it is).
     const double stepRestore = std::clamp(secamConfig.stepRestore, 0.0, 1.0) * work.lumaTrust;
     // The colour of a composite signal arrives ahead of its luma here: the
     // colour low-pass of this decoder has no delay, a receiver's has, and the
     // encoders time the colour for a receiver. Measured at the 50 % points of
     // the 75 % bars' edges, colour against luma: 1.7 samples early (hacktv
     // EBU bars) and 3.0 (PM5544 generator) at 17.73 MHz.
-    // It is the decoder's own lead, so it does not depend on how clean the
-    // carrier is: Quadruplex tape decoded to a composite TBC measures the
-    // same on 75 % bars (3.3 / 3.9 samples early, U / V; with the delay
-    // 0.8 / 1.5). On a 1972 Quadruplex programme it is neither better nor
-    // worse against a hardware capture of the same tape: there the colour
-    // starts early at dark-to-bright edges and ends late at bright-to-dark
-    // ones, which no delay mends.
-    // Separate luma and chroma TBCs are only delayed when asked for.
+    // Tape is not delayed unless asked: recordings differ. The 75 % bars of
+    // three Quadruplex SECAM tapes decoded to composite TBCs measure 3.3 /
+    // 3.9 samples early (U / V), 0.6 / 0.9 late, and on programme material
+    // the colour starts early at dark-to-bright edges and ends on time or
+    // late at bright-to-dark ones, which no delay mends.
     const double colourDelay = std::max(0.0, secamConfig.compositeColourDelay) * 1e-9 * sampleRate
-        * ((secamConfig.colourDelayExplicit || work.combinedInput) ? 1.0 : 0.0);
+        * (secamConfig.colourDelayExplicit ? 1.0 : work.lumaTrust);
     for (qint32 row = 0; row < fieldHeight; row++) {
         const bool isRed = work.lineIsRed[row];
         double *dst = isRed ? &work.dr[static_cast<size_t>(row) * fieldWidth]
