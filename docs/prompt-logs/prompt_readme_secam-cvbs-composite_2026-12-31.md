@@ -314,3 +314,59 @@ Read (10) as: look for the remaining 10 %. (11): improve further, then deliver a
 - tbc-tools branch `feat/secam-luma-carrier-subtract` (Decode PC `~/tbc-tools-progressive`) = main 5338460 + 78a3eb9 + a400353 + 7bbf6dc + 75f830c + ccb54a3 (+ this log), all `[skip ci]`, not pushed.
 - On the Decode PC for more tests: `/tmp/cvbs_progressive/quad/` (1972RM head FLAC, TBC, JSON), binaries `/tmp/cvbs_progressive/tbc-chroma-decoder.{old,new,c}`.
 - Open: push or not; the full-length 1972RM / 1986F3 samples (2-3 GB each through the Drive cache on C:, needs a yes); a colour delay for tape; a carrier-trust measure that does not read picture detail as a bad carrier; NES framing default; Windows build.
+- Repo copy of this log committed as 9693760 (`[skip ci]`, not pushed). Opened on the Windows PC: the set's folder, `ebu_yellow_cyan_green_A_B_C.png`, `pm5544_colour_bars_A_B_C.png`, `quad1972_right_flag_A_C_Cdelay300.png`. Waiting on the user's eyes.
+
+### 2026-12-31 (13)
+
+> bars look prefect but there is color shift issues with the real world sample
+
+### 2026-12-31 (14)
+
+> there is a ref capture
+
+Read as: the test patterns are accepted (not yet "push it"); on the 1972 Quadruplex sample the colour is displaced, and `..._1972RM-p1-..._SECAM_composite-reference.mkv` in the sample folder is the target.
+
+#### Reference capture
+
+- ffprobe: h264 High, 720x576, yuv420p, 50p (bob-deinterlaced), SAR 59:54, chroma_location left, 152 s. 16 frames from 4 s extracted (10 MB y4m, temp folder), on the Decode PC resampled to our sample rate (946 wide, `in_h_chr_pos=0`) as `quad/ref_444.y4m`. Its chroma siting leaves about +-0.7 sample of doubt.
+- Registration (`ref_shift.py`, `ref_compare.py`): ours = the reference moved 20 samples left, 1 line up, luma correlation 0.99.
+- Levels (`ref_compare.py`, 16x16 blocks): ours Y = 0.83 x reference + 4 %, U = 1.10 x, V = 1.00 x, hue of the most saturated blocks +3.6 deg, neutral blocks within 0.8 %. The capture device's settings are unknown, so not treated as our fault. On the Quadruplex 75 % bars our U and V steps are within 1-3 % of nominal.
+
+#### Colour position, measured four ways (they do not agree, which is the finding)
+
+- Whole-plane cross-correlation (`ref_shift.py`) and a least-squares kernel (`ref_kernel.py`): our colour, undelayed, sits 0.7-1.3 samples later than the reference's against the luma.
+- Centre of an object's colour against the centre of its brightness (`obj_centroid.py`): yellow flag ours -3.2, reference -2.0; red flag -3.0 / -2.6.
+- 50 % crossing of the colour against the luma's at every luma edge of 12 % or more (`pic_edges.py`), medians, samples, - = early:
+
+  | | U rising | U falling | V rising | V falling |
+  |---|---|---|---|---|
+  | reference capture | -1.9 | -0.7 | -3.1 | +0.6 |
+  | ours, no delay | -6.5 | -0.8 | -3.6 | +2.0 |
+  | ours, 140 ns | -5.0 | -0.3 | -2.1 | +2.6 |
+  | ours, 300 ns | -2.5 | -0.2 | -0.7 | +2.9 |
+
+- By eye (`quad1972_yellow_flag_REF_A_D_D300.png`): the reference is clean on both sides of the flag; ours has a green fringe left and a red one right; a delay moves one into the other.
+- So it is not a shift. Our colour starts early at dark-to-bright edges and ends late at bright-to-dark ones.
+- Decoder dump at the flag's left edge (`flag_dev.py`, temporary `SECAM_DUMP` build): the D'B lines' deviation steps about 6 samples before the luma edge, with the pre-emphasis overshoot peaking at the edge; D'R (a small step there) is on the edge.
+- Ruled out: Tape Decode's video low-pass (profile files with 5.2 / 6.2 / 7.0 MHz: same medians); bell filter tuning (rest carriers 4257.5 / 4413.8 kHz, 7.5 kHz above nominal).
+- Also seen, not followed up: row colour moves in time 3x more than in the reference (U 0.44 % against 0.13 %, `row_flicker.py`); our colour sits 1 frame line higher than the reference's (a hardware delay line shifts it down).
+
+#### Quadruplex colour bars (decode-test-data `secam_quadruplex_etienne_colorbars_50f.flac`, SECAM_QUADRUPLEX)
+
+- Carrier trust 0. Colour against luma at the bar edges (`auto_edges.py`): U -3.33, V -3.94 samples; with 140 ns -0.84 / -1.47. Same lead as the clean PM5544 capture.
+
+#### What went in: tbc-tools a57eeaa (`[skip ci]`, not pushed)
+
+- The 140 ns colour delay now applies to every composite input, not only clean carriers; separate luma/chroma TBCs only when the option is given. Clean captures bit-identical to ccb54a3; quad 1972 luma identical.
+- `scripts/test-secam-composite-luma`: guide check runs both decodes with `--secam-colour-delay 0`.
+- ctest 51/51 serial.
+
+#### Set
+
+- Added to `M:\Decode\240p-288p Samples\SECAM A-B-C set 2026-12-31 (...)\`: `quad1972_D.mkv`, `quad1972_D_full.png`, `quad1972_reference_capture_full.png`, four `*_REF_A_D_D300.png` crops (reference, A, D, D + 300 ns), README section. 38 files, 706 MB.
+
+#### State after (14)
+
+- Branch `feat/secam-luma-carrier-subtract` = ... + ccb54a3 + 9693760 + a57eeaa (+ this log), not pushed.
+- Open: cause of the early/late colour edges on the 1972 tape. Next candidates: the RF stage of Tape Decode's Quadruplex profile (de-emphasis, RF equalisation: chroma delay that depends on the luma level), the decoder's handling of a noisy carrier (click concealment, row filters), a second tape (1986F3) to see whether it is this recording.
+- Binaries on the Decode PC: `/tmp/cvbs_progressive/tbc-chroma-decoder.{old,new,ccb54a3,d}`; `quad/` has the dumps, profile variants and scripts.
