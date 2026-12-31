@@ -42,9 +42,10 @@ class CorrectorPool : public QObject
 public:
     explicit CorrectorPool(QString _outputFilename, QString _outputJsonFilename,
                            qint32 _maxThreads, QVector<TbcMetaData *> &_metaData, QVector<SourceVideo *> &_sourceVideos,
-                           bool _reverse, bool _intraField, bool _overCorrect, QObject *parent = nullptr);
+                           bool _reverse, bool _intraField, bool _overCorrect, bool _chromaOnly, QObject *parent = nullptr);
 
     bool process();
+    bool isChromaOnly() const { return chromaOnly; }
     // Process frames [startFrame, startFrame + length) only (length -1 = to the end)
     void setFrameRange(qint32 _startFrame, qint32 _length);
 
@@ -72,6 +73,7 @@ private:
     bool reverse;
     bool intraField;
     bool overCorrect;
+    const bool chromaOnly;
     QElapsedTimer totalTimer;
 
     // Atomic abort flag shared by worker threads; workers watch this, and shut

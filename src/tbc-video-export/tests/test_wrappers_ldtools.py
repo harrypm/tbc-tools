@@ -212,6 +212,7 @@ class TestWrappersDropoutCorrect:
                 {"PIPE_OUT"},
             ],
             expected_str=[".dropout.db"],
+            unexpected_opts=[{"--chroma-only"}],
             tbc_type=TBCType.LUMA,
         ),
         WrapperTestCase(
@@ -219,13 +220,20 @@ class TestWrappersDropoutCorrect:
             input_tbc=f"{get_path('pal_svideo')}.tbc",
             input_opts=[],
             expected_opts=[
-                {"-i", f"{get_path('pal_svideo')}_chroma.tbc"},
+                {"-i", "--chroma-only", f"{get_path('pal_svideo')}_chroma.tbc"},
                 {"--input-json", f"{get_path('pal_svideo')}.tbc.json"},
                 {"--output-json"},
                 {"PIPE_OUT"},
             ],
             expected_str=[".dropout.db"],
             tbc_type=TBCType.CHROMA,
+        ),
+        WrapperTestCase(
+            id="composite uses normal dropout correction",
+            input_tbc=f"{get_path('pal_composite')}.tbc",
+            input_opts=[],
+            unexpected_opts=[{"--chroma-only"}],
+            tbc_type=TBCType.COMBINED,
         ),
         WrapperTestCase(
             id="set threads (global)",

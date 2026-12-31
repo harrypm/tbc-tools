@@ -40,6 +40,7 @@ class WrapperTBCDropoutCorrect(Wrapper):
                 self._state.file_helper.tbcs[self._config.tbc_type],
                 None if self.dropout_interfield_correction else "-i",
                 "--overcorrect" if self.overcorrect else None,
+                "--chroma-only" if self.tbc_type == TBCType.CHROMA else None,
                 "--input-json",
                 self._state.file_helper.tbc_json.file_name,
                 "--output-json",

@@ -148,6 +148,13 @@ void DropOutCorrect::correctField(const QVector<QVector<DropOutLocation>> &thisF
                                                     dropoutIndex, thisFieldIsFirst, true,
                                                     false, intraField, availableSourcesForFrame,
                                                     sourceFrameQuality);
+
+            // A separate chroma stream needs no composite Y/C filtering. Keep
+            // the normal fallback when no phase-matched line is available.
+            if (correctorPool.isChromaOnly() && chromaReplacement.fieldLine != -1) {
+                replacement = chromaReplacement;
+                chromaReplacement.fieldLine = -1;
+            }
         }
 
         // Correct the data
@@ -517,7 +524,8 @@ void DropOutCorrect::correctDropOut(const DropOutLocation &dropOut,
         }
         filterLineBuf();
         for (qint32 pixel = dropOut.startx; pixel < dropOut.endx; pixel++) {
-            targetLine[pixel] += chromaLine[pixel] - lineBuf[pixel];
+            const int mixed = targetLine[pixel] + chromaLine[pixel] - lineBuf[pixel];
+            targetLine[pixel] = qBound(0, mixed, 65535);
         }
     }
 

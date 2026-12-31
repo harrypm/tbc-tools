@@ -144,6 +144,10 @@ int main(int argc, char *argv[])
                                        QCoreApplication::translate("main", "Force intrafield correction (default interfield)"));
     parser.addOption(setIntrafieldOption);
 
+    QCommandLineOption chromaOnlyOption("chroma-only",
+        QCoreApplication::translate("main", "Copy phase-matched samples directly for a separate chroma TBC"));
+    parser.addOption(chromaOnlyOption);
+
     // Option to select the number of threads (-t)
     QCommandLineOption threadsOption(QStringList() << "t" << "threads",
                                         QCoreApplication::translate(
@@ -394,7 +398,7 @@ int main(int argc, char *argv[])
     qint32 result = 0;
     CorrectorPool correctorPool(outputFilename, outputMetadataFilename, maxThreads,
                                 metaData, sourceVideos,
-                                reverse, intraField, overCorrect);
+                                reverse, intraField, overCorrect, parser.isSet(chromaOnlyOption));
     correctorPool.setFrameRange(parser.isSet(startFrameOption) ? parser.value(startFrameOption).toInt() : 1,
                                 parser.isSet(lengthOption) ? parser.value(lengthOption).toInt() : -1);
     if (!correctorPool.process()) result = 1;
