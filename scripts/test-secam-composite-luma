@@ -185,6 +185,7 @@ MAX_OVERSHOOT = 1.0          # %, beyond the levels either side of a luma edge (
 MAX_COLOUR_EDGE_ERROR = 0.15 # RMS %, within 45 samples of the slow colour step
 MAX_LIMITED_STEP_ERROR = 4.0 # RMS % of the colour step, 10 to 70 samples after it: the colour is at its new level
                              # (1.1; 14.1 with --secam-step-restore 0)
+MIN_TAPE_STEP_ERROR = 10.0   # the same step in a TBC whose metadata names a tape format: not restored
 MAX_SHARP_EDGE_ERROR = 0.12  # RMS %, within 45 samples of the sharp colour step, whose sidebands reach into the luma
                              # band: needs the lines two apart averaged where their carriers are opposite (0.22 without)
 
@@ -315,6 +316,48 @@ def make_carrier_tbc(path, fields):
         json.dump(meta, f)
 
 
+def limited_step_error(path, x_offset):
+    """Colour 10 to 70 samples after the limited step, RMS distance from its new level in % of the step."""
+    colour_width, colour_height, colour = read_colour(path)
+    limited_rows = [2 * (field_row - FIRST_FIELD_LINE) + half
+                    for field_row in range(LIMITED_FIRST + 6, LIMITED_LAST - 6) for half in (0, 1)]
+    limited = 0.0
+    for plane in (0, 1):
+        def level(first, last):
+            return [sum(colour[(plane * colour_height + row) * colour_width + x - x_offset] for row in limited_rows)
+                    / len(limited_rows) for x in range(COLOUR_STEP[0] + first, COLOUR_STEP[0] + last)]
+        before = sum(level(-70, -30)) / 40
+        settled = sum(level(140, 220)) / 80
+        short = math.sqrt(sum((value - settled) ** 2 for value in level(10, 70)) / 60)
+        limited = max(limited, short / abs(settled - before) * 100)
+    return limited
+
+
+def check_tape_label(decoder, workdir):
+    """The clean-carrier TBC again, labelled as a tape recording: nothing is restored. Returns problems."""
+    tbc = os.path.join(workdir, "carrier.tbc")
+    with open(tbc + ".json") as f:
+        meta = json.load(f)
+    meta["videoParameters"]["tapeFormat"] = "QUADRUPLEX"
+    meta["videoParameters"]["medium"] = "TAPE"
+    with open(os.path.join(workdir, "carrier_tape.json"), "w") as f:
+        json.dump(meta, f)
+    out = os.path.join(workdir, "carrier_tape.y4m")
+    result = subprocess.run([decoder, "--quiet", "-f", "secam", "-s", "1", "-l", "1", "-p", "y4m",
+                             "--input-json", os.path.join(workdir, "carrier_tape.json"), tbc, out],
+                            capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise RuntimeError("tbc-chroma-decoder failed on the tape-labelled TBC")
+    width, _, _ = read_luma(out)
+    x_offset = ACTIVE_START - (width - (ACTIVE_END - ACTIVE_START)) // 2
+    limited = limited_step_error(out, x_offset)
+    print(f"labelled as tape, colour after a step the limiter cut: {limited:.2f} % of the step from its new level")
+    if limited < MIN_TAPE_STEP_ERROR:
+        return [f"labelled as tape: the colour step was restored ({limited:.2f}%, a tape recording is to be left alone)"]
+    return []
+
+
 def check_clean_carrier(decoder, workdir):
     """Luma of a composite with a clean FM carrier against the luma it was built from. Returns problems."""
     tbc = os.path.join(workdir, "carrier.tbc")
@@ -358,18 +401,7 @@ def check_clean_carrier(decoder, workdir):
     colour_flat = rms(colour_rows, lambda x: MID, [x for x in inside if colour_distance(x) > 45])
     sharp_rows = rows_of(SHARP_FIRST, SHARP_LAST)
     sharp_edge = rms(sharp_rows, lambda x: MID, [x for x in inside if colour_distance(x) <= 45])
-    colour_width, colour_height, colour = read_colour(out)
-    limited_rows = [2 * (field_row - FIRST_FIELD_LINE) + half
-                    for field_row in range(LIMITED_FIRST + 6, LIMITED_LAST - 6) for half in (0, 1)]
-    limited = 0.0
-    for plane in (0, 1):
-        def level(first, last):
-            return [sum(colour[(plane * colour_height + row) * colour_width + x - x_offset] for row in limited_rows)
-                    / len(limited_rows) for x in range(COLOUR_STEP[0] + first, COLOUR_STEP[0] + last)]
-        before = sum(level(-70, -30)) / 40
-        settled = sum(level(140, 220)) / 80
-        short = math.sqrt(sum((value - settled) ** 2 for value in level(10, 70)) / 60)
-        limited = max(limited, short / abs(settled - before) * 100)
+    limited = limited_step_error(out, x_offset)
     print(f"clean carrier, colour after a step the limiter cut: {limited:.2f} % of the step from its new level")
     print(f"clean carrier, luma error in % of black-white: flat {flat:.3f}, beside luma edges {ring:.3f} "
           f"(overshoot {overshoot:.3f}), at the slow colour step {colour_edge:.3f}, at the sharp one {sharp_edge:.3f}, "
@@ -526,6 +558,7 @@ def main():
                 problems.append(f"the response rises from {g0:.3f} at {f0 / 1e6:g} MHz to {g1:.3f} at {f1 / 1e6:g} MHz")
 
         problems += check_clean_carrier(decoder, workdir)
+        problems += check_tape_label(decoder, workdir)
 
         if args.fixtures:
             problems += check_guide(decoder, args.fixtures, workdir)

@@ -90,7 +90,7 @@ public:
         // (see restoreColourSteps): 0 disables, 1 is the full correction.
         double stepRestore = 1.0;
         // Delay of the colour against the luma on a direct composite capture
-        // with a clean carrier, in nanoseconds (see decodeField, phase D).
+        // (not tape), in nanoseconds (see decodeField, phase D).
         double compositeColourDelay = 140.0;
         // Set when the delay was asked for by name: it then applies in full
         // to any input, tape and separate luma and chroma TBCs included.

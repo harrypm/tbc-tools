@@ -844,6 +844,14 @@ void SecamDecoder::filterRowAnalytic(const quint16 *fieldData, qint32 numSamples
     }
 }
 
+// A tape recording, going by the metadata: any tapeFormat but CVBS (a direct
+// composite capture) or LaserDisc.
+static bool isTapeRecording(const TbcMetaData::VideoParameters &videoParameters)
+{
+    return videoParameters.isTapeSource()
+        && videoParameters.tapeFormat.trimmed().compare(QLatin1String("cvbs"), Qt::CaseInsensitive) != 0;
+}
+
 // FFT one row and notch the FM block band out of it: the combined-input luma
 // (the composite with the subcarrier block removed) that replaces the raw
 // passthrough in the Y output. Same block-FFT context scheme as the analytic
@@ -940,8 +948,7 @@ void SecamDecoder::separateLuma(const quint16 *fieldData, qint32 numSamples, Fie
     // the luma and the colour timing, would come and go with the content.
     // Only a direct composite capture (tapeFormat CVBS, or none given) is
     // measured.
-    const bool tape = videoParameters.isTapeSource()
-        && videoParameters.tapeFormat.trimmed().compare(QLatin1String("cvbs"), Qt::CaseInsensitive) != 0;
+    const bool tape = isTapeRecording(videoParameters);
     if (tape) trust = 0.0;
     work.lumaTrust = trust;
     static std::atomic<bool> noted{false};
@@ -1981,8 +1988,13 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
     // 3.9 samples early (U / V), 0.6 / 0.9 late, and on programme material
     // the colour starts early at dark-to-bright edges and ends on time or
     // late at bright-to-dark ones, which no delay mends.
+    // On a direct capture the delay is all or nothing, whatever the carrier
+    // trust: noise does not move the colour, and a delay that followed the
+    // trust would shift the colour from field to field on a capture that
+    // sits between clean and noisy.
+    const bool directComposite = work.combinedInput && !isTapeRecording(secamConfig.videoParameters);
     const double colourDelay = std::max(0.0, secamConfig.compositeColourDelay) * 1e-9 * sampleRate
-        * (secamConfig.colourDelayExplicit ? 1.0 : work.lumaTrust);
+        * ((secamConfig.colourDelayExplicit || directComposite) ? 1.0 : 0.0);
     for (qint32 row = 0; row < fieldHeight; row++) {
         const bool isRed = work.lineIsRed[row];
         double *dst = isRed ? &work.dr[static_cast<size_t>(row) * fieldWidth]

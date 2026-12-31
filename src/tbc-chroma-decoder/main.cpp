@@ -387,7 +387,7 @@ int main(int argc, char *argv[])
 
     // Option to set the SECAM colour delay on composite inputs
     QCommandLineOption secamColourDelayOption(QStringList() << "secam-colour-delay",
-                                      QCoreApplication::translate("main", "SECAM: delay of the colour against the luma in ns (default: 140 on a direct composite capture with a clean carrier, none on tape; given, it applies to any input; 0 disables)"),
+                                      QCoreApplication::translate("main", "SECAM: delay of the colour against the luma in ns (default: 140 on a direct composite capture, none on tape or with separate luma and chroma TBCs; given, it applies to any input; 0 disables)"),
                                       QCoreApplication::translate("main", "number"));
     parser.addOption(secamColourDelayOption);
 
