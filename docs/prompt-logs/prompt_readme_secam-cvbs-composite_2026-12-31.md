@@ -109,9 +109,104 @@
 - Help text and README updated for `--secam-luma-guide`.
 - PNGs: `*_luma_guide_{noguide,rawguide,ownguide}.png` in the `M:\` A-B folder.
 
+### 2026-12-31 (4)
+
+> on the B/w images there is something wrong with that signal frame decoding wise luma is patchy
+
+> Yeah it is not uniform and there is shifting of the image
+
+- Read as: the PM5544 decode in the PNGs has uneven luma and horizontally displaced lines; find out why and fix it.
+- Both faults are in the luma TBC from Tape Decode Rust, before tbc-tools (`patchy.py`, `patchy2.py`: raw TBC fields as grey PNGs and level statistics).
+- Patchy luma: the capture is AC-coupled and its DC level drifts down each field with the picture content. Back porch within one field: PM5544 28 IRE peak to peak (sd 5.9), EBU 20 IRE (sd 3.6). My decodes were made without `--clamp-agc` (per-line clamp to the back porch, exists already, opt-in; launcher checkbox "Clamp + AGC"). With it: drift sd 0.35 IRE (PM5544), 0.33 (EBU). The ADC does not clip the sync tips (sync depth uniform after the clamp); the -43.5 IRE floor in the unclamped TBC is the u16 output floor.
+- Shifting (`gridshift.py`, `gridrows.py`: centre of the PM5544 vertical grid lines per row, low-passed below the colour block): row shift sd 0.52 samples, up to +2.57; left and right grid lines move together (correlation 0.99), so whole rows are displaced. Only first-field rows, in blocks (48-100, 228-240, 268-296), where the DC level is lowest. `--clamp-agc` does not change it (it runs after the timing is set); nor do `--disable-right-hsync`, `--disable-burst-hsync`, `--ire0-adjust backporch`; `--skip-hsync-refine` and `--right-hand-hsync` are worse.
+- Cause, from temporary debug output in `refine_linelocs_hsync` (`crates/tape-decode/src/decode/field.rs`; `dbg_hsync.py`, `dbg_read.py`, reverted): the refinement crosses each pulse at the field's threshold (-21.4 IRE), then at the line's own porch/sync midpoint, and accepts the second only within 0.5 us (20 samples at 40 MSPS) of the first. The field's levels come from the vertical sync area, 10-20 IRE above these lines; with the line's porch at -20 IRE the threshold cuts the pulse at its top and the two crossings are 21-41 samples apart. The line is marked bad and keeps the pulse detector's start (1-5 input samples off). The second field escaped by luck (19.6 samples at worst).
+- Fix (commit c3e731d on `feat/input-format-from-extension`): `line_start_at_own_levels` - for a baseband profile, a line marked bad is tried again at its own levels (porch and sync tip read behind the detected start, midpoint crossing, levels read again behind the crossing); used only if the pulse depth is within 40% of the field's and the crossing within 1 us of the detected start. Accepted lines and FM profiles untouched. 2 unit tests.
+- Results (`build_own_levels.sh`, `blockshift.py`, `regress_own_levels.sh`):
+  - PM5544: row shift sd 0.522 -> 0.021 samples, worst +2.57 -> +0.04; syncConf 49.9 -> 100.
+  - EBU: grey staircase rows 264-290 shift sd 1.273 -> 0.017 (first rows were 2.8 samples left); bars rows 90-220 0.035 both.
+  - Byte-identical old/new: NES 240p capture (597 fields), synthetic interlaced NTSC (174), PAL (142), SECAM (142).
+  - `cargo test --workspace`: 58 + 21 passed.
+- PNGs in the `M:\` A-B folder: `pm5544_1_before`, `pm5544_2_clamp_agc`, `pm5544_3_clamp_agc_and_line_fix` (+ `_left_4x` crops), same three for `ebu`.
+- Open: `--clamp-agc` is still opt-in; the 7 "Unable to determine start of field" warnings at the start of the PM5544 capture remain.
+
+### 2026-12-31 (5)
+
+> That is vastly better, make --clamp-agc logic stock
+
+- Confirmation of the line fix + clamp pictures. Restore point: `AI Notebook\restore-points\tape-decode-rust-cvbs-line-fix-2026-12-31-0b53a6c.{zip,md}` (`git archive` of 0b53a6c, 35 MB).
+- Read as: the per-line clamp on by default for CVBS profiles.
+- Change (commit 8a20b7a): `spec.rs` builds the clamp for every baseband profile unless `--no-clamp-agc` (new) or `--no-auto-sync` (levels as recorded; unclamped as before). `--clamp-agc` still accepted. `--agc-gain-factor` / `--agc-set-gain` no longer require `--clamp-agc`. New request field `no_clamp_agc` (`#[serde(default)]`).
+- Launcher: "Clamp + AGC" starts ticked; unticked passes `--no-clamp-agc`, or `--no-auto-sync` when Fixed levels is ticked. Fixed levels stays disabled while the clamp is ticked (as before).
+- README: CLI help block, the CVBS form paragraph, the clamp paragraph.
+- `verify_clamp_default.sh` on the PM5544 capture, new binary against the one before: default == old `--clamp-agc`; `--clamp-agc` == same; `--no-clamp-agc` == old default; `--no-auto-sync` == old `--no-auto-sync`; `--agc-gain-factor 1.15` (with or without `--clamp-agc`) == old `--clamp-agc --agc-gain-factor 1.15`; all byte-identical. Refused: `--no-clamp-agc` with `--clamp-agc` or a gain option, `--no-auto-sync` with either, and the clamp options on PAL_VHS.
+- Default decode before -> after, back porch drift down the field: PM5544 sd 5.94 -> 0.32 IRE (p-p 27.9 -> 4.1); EBU 3.52 -> 0.33 (20.4 -> 2.0); NES 240p blanking behind the burst 0.60 -> 0.27, picture within 2.3 IRE; synthetic NTSC/PAL/SECAM and PAL 288p within 0.11 IRE.
+- `cargo test --workspace` 58 + 21 passed. `scripts/dev/check_launcher_layout.py` (offscreen, `/usr/bin/python3`, binary on PATH): 31 OK, 0 FAIL, including the two new checks (ticked by default; unticked command).
+- Not yet seen by the user: the launcher with the box ticked by default.
+
 ## Status
 
-- tbc-tools: branch `fix/secam-composite-luma` on the Decode PC (`~/tbc-tools-progressive`) = origin/main ffbec47 + d745b3f (luma roll-off) + 2a523b2 (own-luma guide), both `[skip ci]`; ctest 51/51 on each. Not pushed.
-- Tape Decode Rust: branch `feat/input-format-from-extension` = master 4f967ef + 4de56ec `[skip ci]`; on the Decode PC (`~/tape-decode-rust-inputfmt`) and fetched into the Windows repo as a branch. Not pushed.
-- Waiting on the user: look at the luma before/after and guide PNGs / a real export; go-ahead to push either repo.
+### 2026-12-31 (6)
+
+> This is good commit and push
+
+- Pushed, both fast-forward, every commit `[skip ci]`, no GitHub workflow run started (checked with `gh run list`):
+  - tape-decode-rust-gui `master` 4f967ef -> d0112a9 (4de56ec input format, c3e731d line start at own levels, 8a20b7a clamp by default, three prompt-log commits).
+  - tbc-tools `main` ffbec470 -> 5338460b (d745b3f luma roll-off, 2a523b2 own-luma guide, prompt log).
+- Restore points in `AI Notebook\restore-points`: `tape-decode-rust-cvbs-clamp-default-2026-12-31-d0112a9.{zip,md}`, `tbc-tools-secam-composite-luma-2026-12-31-5338460b.{zip,md}` (changed parts only; full tree is 233 MB).
+- Work branches left in place: `feat/input-format-from-extension` (Windows repo and Decode PC worktree `~/tape-decode-rust-inputfmt`), `fix/secam-composite-luma` (Windows repo and `~/tbc-tools-progressive`).
+- Still for the user to look at: the launcher with "Clamp + AGC" ticked by default; an NES 240p export from a tbc-tools build; the launcher's 240p/288p Speed choices; tbc-analyse on progressive input.
+- Not looked into: the 7 "Unable to determine start of field" warnings at the start of the PM5544 capture.
 - No 288p or new SECAM hardware samples yet (user is making them).
+### 2026-12-31 (7)
+
+> make a build and open some tests on here
+
+- Builds on the Decode PC from the pushed commits, trees clean: tape-decode d0112a9 (`~/tape-decode-rust-inputfmt`, `cargo build --release`), tbc-tools 5338460 (`~/tbc-tools-progressive`, `ninja -C build`).
+- `stock_tests.sh`: decodes with stock options only (`cvbs-decode --profile <P> <file>`; format and rate taken from the file): PM5544 SECAM 497 fields, EBU SECAM 498, NES 240p NTSC 597. `tbc-video-export` defaults, 100 frames: SECAM 928x576 FFV1 4:2:2 10-bit 25 fps; NES native 760x244 and `--line-double` 760x488, progressive 59.94 fps, 200 pictures. All exit 0.
+- Files (125 MB): `M:\Decode\240p-288p Samples\Stock build tests 2026-12-31 (tape-decode d0112a9, tbc-tools 5338460)\` - four MKVs, three stills, logs. Folder and three videos opened on the Windows PC (Explorer + MPC-HC).
+- Windows launcher build not made: `build_windows_decode.yml` runs on `windows-2022` = the windows-pc runner on this workstation (L:\forgejo-runner), which needs the user's yes first (rule of 2026-12-15). The Forgejo mirror had not yet synced the new commits (master still 4f967ef).
+
+### 2026-12-31 (8)
+
+> Sea cam looks good and there's only a fair bit of comb filter artifacting on the green and the red and yellow to cyan transitions. 240p NES looks okay. But room for improvement, especially for framing for export. On PM5544 the only issue is the halo or ghosting artifacts on the lines.
+
+#### What the two SECAM artifacts are (measured, `pattern.py`, `pattern2d.py`, `luma_h.py` in `/tmp/cvbs_progressive/secam_real/`)
+
+- Both are in the luma (Y), not in the colour planes. U and V inside the bars have nothing above 3 MHz.
+- Dots along the colour-bar edges: Y carries 0.8-1.5 % of black-white at 0.156-0.172 cycles per sample (2.8-3.0 MHz), alternating with the line sequence: the sidebands a colour edge throws below the 3.5 MHz stop edge of the luma low-pass. Inside the bars Y has only 0.09-0.13 %.
+- Haloes beside the PM5544 grid lines: ringing of the 2.90-3.50 MHz roll-off itself (overshoot 1.73 % against carrier-free luma).
+
+#### Fix: tbc-tools branch `feat/secam-luma-carrier-subtract` (Decode PC worktree `~/tbc-tools-progressive`, from main 5338460)
+
+- `SecamDecoder::separateLuma` (new) replaces the per-row low-pass when the FM carrier is clean:
+  - steady carrier: envelope and phase smoothed, the estimate sent back through the anti-bell and subtracted from the composite under a 4.6-5.8 MHz low-pass (edges no longer ring);
+  - colour transition (frequency slew 3-9 kHz per sample, or the envelope broken), reaching 70 samples either side: low-pass 2.20-3.50 MHz instead of 2.90-3.50;
+  - "clean" = bell-filtered envelope spread (p90 - p10) / median over the middle of the picture: 0.04 (PM5544), 0.08 (EBU) -> used in full; 0.53 on the etienne VHS composite -> not used, output as before. Full below 0.15, off above 0.35, and off when the median is under 3 % of black-white or the narrow-band fallback is active.
+- Prototype first in Python (`luma_h.py`: low-pass sweeps, subtraction, hybrids; `luma_gate.py` for the gate), then C++; the decoder's output reproduces the prototype's figures.
+- Error against carrier-free luma, % of black-white, main 5338460 -> branch (`luma_dec.py`, 16 fields):
+
+  | region | within 7 samples of an edge | 8-45 samples | overshoot |
+  |---|---|---|---|
+  | PM5544 grid lines | 1.33 -> 0.88 | 1.10 -> 1.08 | 1.73 -> 0.81 |
+  | PM5544 colour bars | 1.05 -> 0.57 | 0.26 -> 0.13 | 0.16 -> 0.24 |
+  | PM5544 grey staircase | 0.18 -> 0.13 | 0.12 -> 0.12 | 0.27 -> 0.11 |
+  | PM5544 gratings | 4.41 -> 4.41 | - | 0.45 -> 0.04 |
+  | EBU bars | 1.99 -> 1.45 | 0.44 -> 0.24 | 1.25 -> 1.09 |
+  | EBU grey staircase | 0.68 -> 0.66 | 0.16 -> 0.14 | 0.60 -> 0.59 |
+
+- Costs: PM5544 colour-bar overshoot 0.16 -> 0.24 %; flat-area error EBU 0.049 -> 0.052 %. Decode time on the PM5544 capture: 1 thread 56 -> 82 ms per field, 8 threads 100 frames 2.2 -> 3.1 s wall (45 -> 32 fps), memory +5 to +20 %.
+- Dead ends kept out: subtraction alone is worse at colour edges (EBU 1.99 -> 2.2-3.2); a plain narrower low-pass is better on bars but worse on the grid lines (1.33 -> 1.91) and loses the 2.8 MHz grating (4.42 -> 6.51).
+- Slew thresholds lowered from 4/16 to 3/9 kHz per sample after the new test showed a slow colour step half subtracted (0.16 % -> 0.05 %); real captures unchanged by it.
+- `scripts/test-secam-composite-luma` (ctest `chroma-secam-composite-luma`): new clean-carrier case, a synthetic composite (constant-amplitude FM through the exact anti-bell, rest carriers and a colour step, on thin white lines and steps). main 5338460: ringing beside luma edges 0.41 %, overshoot 1.55 % (fails the new limits 0.30 / 1.0); branch: 0.21 %, 0.58 %, colour step 0.05 %, flat 0.04 %.
+- Timing mistake caught on the way: `nix develop . -c` on a modified tree adds about 5 s per call; timings taken with both binaries inside one shell.
+- ctest must be run serially: the tests share `build/testout/`, `ctest -j` makes them overwrite each other (3 unrelated failures, then an ffmpeg waiting on an overwrite prompt). Not related to this change.
+- A/B files (from the same TBCs, old = main 5338460, new = branch): `M:\Decode\240p-288p Samples\SECAM composite luma A-B 2026-12-31 (tbc-tools 5338460 vs carrier-subtract branch)\` - `*_old_above_new_4x.png` crops, full stills, `secam_pm5544_new_luma.mkv`, `secam_ebu_new_luma.mkv` (the old videos are in the stock-build folder).
+- Left: a faint remainder of the dots on the yellow-cyan edge (EBU, hacktv source). Removing it fully needs the colour edge's sidebands re-synthesised from the decoded colour, not done.
+
+#### NES 240p framing (measured, nothing changed yet)
+
+- TBC 910x263, active 134-894. Picture = field rows 20-259 (240 lines), 683 samples wide (256 pixels), black borders about 40 left / 36 right inside the 760-wide frame.
+- The export's 244 rows are rows 20-263: 4 rows below the picture. Row 261 holds the stray fragment (about 76 IRE over the last quarter of the line).
+- The fragment is in the capture, not made by the decoder: `nes_raw_lines.py` on the raw FLAC samples shows it on the line four before vertical sync in every field. It is also in every earlier decode (builds cb3659e and 4f967ef).
+- Levels: the NES has no setup; its black sits at blanking, which the NTSC TBC metadata puts 7.5 IRE below black (`black16bIre` 18048, `blanking16bIre` 15360). Not changed.
+- Framing wanted by the user not yet known: asked.
