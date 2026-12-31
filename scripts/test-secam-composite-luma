@@ -455,6 +455,8 @@ def check_guide(decoder, fixtures, workdir):
         out = os.path.join(workdir, f"guide_{source}.y4m")
         result = subprocess.run([decoder, "--quiet", "-f", "secam", "-s", "1", "-l", "1", "-p", "y4m",
                                  "--secam-luma-guide", paths[guide],
+                                 # the composite input alone gets the colour delay by default
+                                 "--secam-colour-delay", "0",
                                  "--input-json", paths[source] + ".json", paths[source], out],
                                 capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
         if result.returncode != 0:

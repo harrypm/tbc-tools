@@ -1960,18 +1960,23 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
     // output stage expects. V-interval rows stay zeroed. With a clean carrier
     // on a composite input, the colour steps the encoder's limiter left short
     // are restored on the way (the same trust as the luma separation: a
-    // noisy or tape carrier is left as it is).
+    // noisy or tape carrier is left as it is, there the fit finds nothing).
     const double stepRestore = std::clamp(secamConfig.stepRestore, 0.0, 1.0) * work.lumaTrust;
     // The colour of a composite signal arrives ahead of its luma here: the
     // colour low-pass of this decoder has no delay, a receiver's has, and the
     // encoders time the colour for a receiver. Measured at the 50 % points of
     // the 75 % bars' edges, colour against luma: 1.7 samples early (hacktv
     // EBU bars) and 3.0 (PM5544 generator) at 17.73 MHz.
-    // Tape is another matter (the first 15 s of a 1972 Quadruplex SECAM
-    // capture measured some 6 samples early on picture content), so there
-    // the delay is only applied when it is asked for.
+    // It is the decoder's own lead, so it does not depend on how clean the
+    // carrier is: Quadruplex tape decoded to a composite TBC measures the
+    // same on 75 % bars (3.3 / 3.9 samples early, U / V; with the delay
+    // 0.8 / 1.5). On a 1972 Quadruplex programme it is neither better nor
+    // worse against a hardware capture of the same tape: there the colour
+    // starts early at dark-to-bright edges and ends late at bright-to-dark
+    // ones, which no delay mends.
+    // Separate luma and chroma TBCs are only delayed when asked for.
     const double colourDelay = std::max(0.0, secamConfig.compositeColourDelay) * 1e-9 * sampleRate
-        * (secamConfig.colourDelayExplicit ? 1.0 : work.lumaTrust);
+        * ((secamConfig.colourDelayExplicit || work.combinedInput) ? 1.0 : 0.0);
     for (qint32 row = 0; row < fieldHeight; row++) {
         const bool isRed = work.lineIsRed[row];
         double *dst = isRed ? &work.dr[static_cast<size_t>(row) * fieldWidth]
