@@ -87,6 +87,49 @@ constexpr double kCombinedBandStopHz = 580000.0;
 constexpr double kCombinedLumaPassBelowHz = 1428125.0;
 constexpr double kCombinedLumaStopBelowHz = 828125.0;
 
+// Combined-input luma with a clean carrier (see separateLuma). The low-pass
+// above is a compromise with two costs measured on real CVBS captures: its
+// roll-off rings beside every sharp luma edge (haloes along the white grid
+// lines of a PM5544 card), and it still passes the sidebands a colour edge
+// throws below 3.5 MHz (line-alternating dots along the edges of colour
+// bars, 2.8-3.0 MHz). Both go when the carrier itself is taken out of the
+// composite where it is steady, and the low-pass is narrowed only where the
+// colour changes:
+//  - steady carrier: its envelope and phase are smoothed, the result is put
+//    back through the encoder's anti-bell and subtracted; what is left keeps
+//    the luma up to the wide low-pass, so edges do not ring;
+//  - colour transition (the carrier's frequency on the move, or its envelope
+//    broken): a low-pass flat to 2.20 MHz, zero from 3.50 MHz.
+// All frequencies are offsets from the FM block centre like the ones above;
+// lengths are in samples at 4fsc PAL and scale with the sample rate.
+constexpr double kCombinedLumaNarrowPassBelowHz = 2128125.0;  // 2.20 MHz
+constexpr double kLumaWidePassAboveHz = 271875.0;             // 4.60 MHz
+constexpr double kLumaWideStopAboveHz = 1471875.0;            // 5.80 MHz
+constexpr double kLumaCarrierStopBelowHz = 1728125.0;         // 2.60 MHz
+constexpr double kLumaCarrierPassBelowHz = 1328125.0;         // 3.00 MHz
+constexpr double kLumaCarrierPassAboveHz = 1271875.0;         // 5.60 MHz
+constexpr double kLumaCarrierStopAboveHz = 1671875.0;         // 6.00 MHz
+constexpr double kLumaReferenceRate = 17734375.0;
+constexpr double kLumaEnvelopeRadius = 25.0;   // envelope smoothing (three running means, sigma about the radius)
+constexpr double kLumaPhaseRadius = 4.0;       // smoothing of the carrier's phasor
+constexpr double kLumaSlewRadius = 5.0;        // smoothing of the frequency its slew is read from
+constexpr double kLumaSlewLoHz = 3000.0;       // Hz per sample: below this the carrier counts as steady
+constexpr double kLumaSlewHiHz = 9000.0;       // Hz per sample: from here it is a colour transition
+constexpr double kLumaReach = 70.0;            // how far a transition's narrow low-pass reaches either side
+constexpr double kLumaEnvelopeDrop = 0.55;     // envelope below this share of the field's median: no carrier to subtract
+constexpr double kLumaEnvelopeDropWidth = 0.25;
+// The subtraction needs a carrier that can be modelled: present, and at the
+// constant amplitude the bell leaves it with. Measured as the spread of the
+// bell-filtered envelope over the middle of the picture, (p90 - p10) / median:
+// 0.04 and 0.08 on the two CVBS captures (a PM5544 generator, hacktv bars),
+// 0.53 on the composite summed from the etienne VHS pair, whose noisy
+// colour-under carrier the subtraction turns into luma noise (error against
+// the true luma 0.22 % -> 0.84 % of black-white). Below the first figure the
+// carrier is trusted in full, above the second not at all.
+constexpr double kLumaTrustSpreadFull = 0.15;
+constexpr double kLumaTrustSpreadOff = 0.35;
+constexpr double kLumaCarrierMinLevel = 0.03;  // envelope median as a share of black-white
+
 double bandGain(double f, double stopLo, double passLo, double passHi, double stopHi)
 {
     const double af = std::abs(f);
@@ -209,6 +252,70 @@ double medianInPlace(std::vector<double> &values)
     const size_t mid = values.size() / 2;
     std::nth_element(values.begin(), values.begin() + mid, values.end());
     return values[mid];
+}
+
+/// Raised-cosine low-pass gain: 1 up to pass, 0 from stop
+double lowPassGain(double af, double pass, double stop)
+{
+    if (af <= pass) return 1.0;
+    if (af >= stop) return 0.0;
+    return 0.5 + 0.5 * std::cos(M_PI * (af - pass) / (stop - pass));
+}
+
+/// Three running means of the given radius, one after the other: close to a
+/// Gaussian whose sigma is about the radius, at a cost that does not grow
+/// with it. The ends hold their last sample.
+void smoothBox3(std::vector<float> &data, std::vector<float> &scratch, qint64 radius)
+{
+    const qint64 n = static_cast<qint64>(data.size());
+    if (radius < 1 || n < 2) return;
+    scratch.resize(data.size());
+    float *src = data.data();
+    float *dst = scratch.data();
+    const double norm = 1.0 / static_cast<double>(2 * radius + 1);
+    for (qint32 pass = 0; pass < 3; pass++) {
+        double sum = 0.0;
+        for (qint64 k = -radius; k <= radius; k++) sum += src[std::clamp<qint64>(k, 0, n - 1)];
+        for (qint64 i = 0; i < n; i++) {
+            dst[i] = static_cast<float>(sum * norm);
+            sum += static_cast<double>(src[std::min<qint64>(i + radius + 1, n - 1)])
+                   - static_cast<double>(src[std::max<qint64>(i - radius, 0)]);
+        }
+        std::swap(src, dst);
+    }
+    // Three passes leave the result in the scratch buffer
+    data.swap(scratch);
+}
+
+/// Running maximum over [i - radius, i + radius], in place. Block maxima from
+/// each block's start (ahead) and to each block's end (behind): a window
+/// spans at most two blocks, so its maximum is the larger of the two.
+void maxFilter(std::vector<float> &data, std::vector<float> &ahead, std::vector<float> &behind, qint64 radius)
+{
+    const qint64 n = static_cast<qint64>(data.size());
+    if (radius < 1 || n < 2) return;
+    const qint64 block = 2 * radius + 1;
+    ahead.resize(data.size());
+    behind.resize(data.size());
+    for (qint64 start = 0; start < n; start += block) {
+        const qint64 end = std::min(start + block, n);
+        ahead[start] = data[start];
+        for (qint64 i = start + 1; i < end; i++) ahead[i] = std::max(ahead[i - 1], data[i]);
+        behind[end - 1] = data[end - 1];
+        for (qint64 i = end - 2; i >= start; i--) behind[i] = std::max(behind[i + 1], data[i]);
+    }
+    for (qint64 i = 0; i < n; i++) {
+        const qint64 lo = i - radius;
+        const qint64 hi = i + radius;
+        if (lo < 0) {
+            // Still inside the first block: its running maximum is the window's
+            data[i] = ahead[std::min(hi, n - 1)];
+        } else if (hi > n - 1) {
+            data[i] = (lo / block == (n - 1) / block) ? behind[lo] : std::max(behind[lo], ahead[n - 1]);
+        } else {
+            data[i] = std::max(behind[lo], ahead[hi]);
+        }
+    }
 }
 
 /// Bidirectional nearest-row fill (one-line hold): rows not marked valid in
@@ -536,6 +643,9 @@ void SecamDecoder::buildChromaMasks(FieldWork &work) const
 {
     work.maskChroma.assign(blockSize, {0.0, 0.0});
     work.maskBand.assign(blockSize, 0.0);
+    work.maskLumaNarrow.assign(blockSize, 0.0);
+    work.maskLumaWide.assign(blockSize, 0.0);
+    work.maskLumaCarrier.assign(blockSize, {0.0, 0.0});
     // Band limits: libchromadec's wide band for a split-chroma input; the
     // narrow block-centred band for a combined luma+chroma input (detected
     // in decodeField; see the constants above). Both are evaluated on the
@@ -589,6 +699,28 @@ void SecamDecoder::buildChromaMasks(FieldWork &work) const
                 work.maskLuma[k] = 0.5 + 0.5 * std::cos(M_PI * t);
             } else {
                 work.maskLuma[k] = 0.0;
+            }
+            // The masks of the clean-carrier luma separation (see
+            // separateLuma): the narrow low-pass of the colour transitions,
+            // the wide one the carrier is subtracted under, and the way back
+            // into the composite for the carrier estimate - positive
+            // frequencies only, limited to where the carrier and its
+            // sidebands live, through the encoder's anti-bell (the inverse of
+            // the bell the estimate was taken behind) and the wide low-pass.
+            const double af = std::abs(f);
+            work.maskLumaNarrow[k] = lowPassGain(af, blockCentre - kCombinedLumaNarrowPassBelowHz, lumaStop);
+            const double wide = lowPassGain(af, blockCentre + kLumaWidePassAboveHz,
+                                            blockCentre + kLumaWideStopAboveHz);
+            work.maskLumaWide[k] = wide;
+            work.maskLumaCarrier[k] = {0.0, 0.0};
+            if (k > 0 && k < blockSize / 2) {
+                const double band = bandGain(af, blockCentre - kLumaCarrierStopBelowHz,
+                                             blockCentre - kLumaCarrierPassBelowHz,
+                                             blockCentre + kLumaCarrierPassAboveHz,
+                                             blockCentre + kLumaCarrierStopAboveHz);
+                if (band > 0.0 && wide > 0.0) {
+                    work.maskLumaCarrier[k] = band * wide / bellNetwork(af, kBellCentre + work.carrierOffset);
+                }
             }
         }
         // Bell-free analytic band: its real part is the plain band-filtered
@@ -687,6 +819,200 @@ void SecamDecoder::filterRowLuma(const quint16 *fieldData, qint32 numSamples, qi
     fftw_execute_dft(inversePlan, work.fftWork, work.fftOut);
     for (qint32 x = 0; x < width; x++) {
         work.lumaFiltered[static_cast<size_t>(base) + x] = work.fftOut[fftMargin + x][0] * scale;
+    }
+}
+
+// Luma of a combined (composite) input for the whole field, into
+// work.lumaFiltered. Runs once the field's masks have settled.
+//
+// With a carrier that cannot be modelled (weak, noisy, or the narrow-band
+// fallback in use) this is the plain low-pass of filterRowLuma. With a clean
+// one it is, sample by sample, a mix of the composite with the carrier
+// subtracted and of a narrower low-pass, by how much the sample belongs to a
+// colour transition (see the kLuma constants). Measured against carrier-free
+// luma (rows of a static pattern averaged so the carrier cancels), RMS error
+// in % of black-white, plain low-pass -> this:
+//   PM5544 grid lines   within 7 samples of an edge 1.33 -> 0.88, overshoot 1.73 -> 0.81
+//   PM5544 colour bars  within 7 samples 1.05 -> 0.57, 8-45 samples away 0.26 -> 0.13
+//   EBU bars (hacktv)   within 7 samples 1.99 -> 1.45, 8-45 samples away 0.44 -> 0.24
+// The slew thresholds are a balance: higher ones leave a slow colour step half
+// subtracted (the smoothed estimate lags it; scripts/test-secam-composite-luma
+// measures 0.16 % against 0.05 %), lower ones let the noise of the frequency
+// (0.2-2 kHz per sample on those captures) narrow the low-pass beside luma edges.
+void SecamDecoder::separateLuma(const quint16 *fieldData, qint32 numSamples, FieldWork &work) const
+{
+    const TbcMetaData::VideoParameters &videoParameters = secamConfig.videoParameters;
+    const qint32 width = videoParameters.fieldWidth;
+    const qint32 height = videoParameters.fieldHeight;
+    const std::complex<double> *carrier = work.analytic.data();
+
+    // How far the carrier can be trusted: the level and the spread of its
+    // bell-filtered envelope over the middle of the picture. work.analytic is
+    // that signal as long as the wide band is in use; the narrow-band
+    // fallback means the block was too weak to measure, so no subtraction.
+    double trust = 0.0, envelopeMedian = 0.0, spread = 0.0;
+    if (!work.useNarrowBand) {
+        const qint32 x0 = std::clamp<qint32>(videoParameters.activeVideoStart + 30, 0, width);
+        const qint32 x1 = std::clamp<qint32>(videoParameters.activeVideoEnd - 30, x0, width);
+        std::vector<float> &sample = work.lumaScratchA;
+        sample.clear();
+        for (qint32 row = height / 6; row < height - height / 6; row += 2) {
+            const std::complex<double> *line = carrier + static_cast<size_t>(row) * width;
+            for (qint32 x = x0; x < x1; x += 3) sample.push_back(static_cast<float>(std::abs(line[x])));
+        }
+        if (sample.size() >= 100) {
+            const auto at = [&](double share) {
+                const size_t index = static_cast<size_t>(share * static_cast<double>(sample.size() - 1));
+                std::nth_element(sample.begin(), sample.begin() + index, sample.end());
+                return static_cast<double>(sample[index]);
+            };
+            const double p10 = at(0.1);
+            const double p90 = at(0.9);
+            envelopeMedian = at(0.5);
+            const double range = static_cast<double>(videoParameters.white16bIre - videoParameters.black16bIre);
+            if (range > 0.0 && envelopeMedian > kLumaCarrierMinLevel * range) {
+                spread = (p90 - p10) / envelopeMedian;
+                trust = std::clamp((kLumaTrustSpreadOff - spread) / (kLumaTrustSpreadOff - kLumaTrustSpreadFull),
+                                   0.0, 1.0);
+            }
+        }
+    }
+    static std::atomic<bool> noted{false};
+    if (getDebugState() && !noted.exchange(true)) {
+        std::fprintf(stderr, "SECAMLUMA trust=%.2f envelopeSpread=%.3f envelopeMedian=%.1f narrowBand=%d\n",
+                     trust, spread, envelopeMedian, work.useNarrowBand ? 1 : 0);
+    }
+
+    if (trust < 1.0) {
+        for (qint32 row = 0; row < height; row++) filterRowLuma(fieldData, numSamples, row, work);
+    }
+    if (trust <= 0.0) return;
+
+    // Lengths and slews are set at 4fsc PAL
+    const double rate = sampleRate / kLumaReferenceRate;
+    const qint64 total = numSamples;
+    const size_t size = static_cast<size_t>(total);
+    work.lumaCarrier.resize(size);
+    work.lumaWeight.resize(size);
+    std::vector<float> &envelope = work.lumaScratchA;
+    std::vector<float> &bufB = work.lumaScratchB;
+    std::vector<float> &bufC = work.lumaScratchC;
+    std::vector<float> &weight = work.lumaWeight;
+    envelope.resize(size);
+    bufB.resize(size);
+    bufC.resize(size);
+
+    // The rows are contiguous in time and the mix-down is phase-continuous
+    // over the field, so everything here runs along the field as one signal.
+    // The smoothing is three running means each time (close to a Gaussian,
+    // and no dearer for being long).
+    //
+    // Envelope and unit phasor of the mixed-down carrier; the phasor smoothed
+    // (this is what takes the noise and the luma riding in the band out of
+    // the estimate's phase) and brought back to unit length.
+    for (qint64 i = 0; i < total; i++) {
+        const double re = carrier[i].real();
+        const double im = carrier[i].imag();
+        const double magnitude = std::sqrt(re * re + im * im);
+        envelope[i] = static_cast<float>(magnitude);
+        const double inverse = (magnitude > 1e-6) ? 1.0 / magnitude : 0.0;
+        bufB[i] = static_cast<float>(re * inverse);
+        bufC[i] = static_cast<float>(im * inverse);
+    }
+    const qint64 phaseRadius = std::max<qint64>(1, static_cast<qint64>(kLumaPhaseRadius * rate + 0.5));
+    smoothBox3(bufB, weight, phaseRadius);
+    smoothBox3(bufC, weight, phaseRadius);
+    for (qint64 i = 0; i < total; i++) {
+        const float magnitude = std::sqrt(bufB[i] * bufB[i] + bufC[i] * bufC[i]);
+        const float inverse = (magnitude > 1e-9f) ? 1.0f / magnitude : 0.0f;
+        work.lumaCarrier[i] = std::complex<float>(bufB[i] * inverse, bufC[i] * inverse);
+    }
+
+    // Transition weight: the slew of the smoothed instantaneous frequency
+    // (Hz per sample), or a broken envelope, spread to kLumaReach either side.
+    {
+        // work.fInst is this carrier's discriminated frequency (the caller
+        // runs this before anything rewrites it); where the envelope is gone
+        // it reads 0, a jump the envelope term covers anyway.
+        for (qint64 i = 0; i < total; i++) bufB[i] = static_cast<float>(work.fInst[i] - work.mixFrequency);
+        smoothBox3(bufB, weight, std::max<qint64>(1, static_cast<qint64>(kLumaSlewRadius * rate + 0.5)));
+        const double lo = kLumaSlewLoHz / rate;
+        const double hi = kLumaSlewHiHz / rate;
+        for (qint64 i = 0; i < total; i++) {
+            const double slew = 0.5 * std::abs(static_cast<double>(bufB[std::min<qint64>(i + 1, total - 1)])
+                                               - static_cast<double>(bufB[std::max<qint64>(i - 1, 0)]));
+            const double moving = std::clamp((slew - lo) / (hi - lo), 0.0, 1.0);
+            const double broken = std::clamp((kLumaEnvelopeDrop - envelope[i] / envelopeMedian)
+                                             / kLumaEnvelopeDropWidth, 0.0, 1.0);
+            bufC[i] = static_cast<float>(std::max(moving, broken));
+        }
+        const qint64 reach = std::max<qint64>(1, static_cast<qint64>(kLumaReach * rate + 0.5));
+        maxFilter(bufC, bufB, weight, reach);
+        smoothBox3(bufC, bufB, std::max<qint64>(1, reach / 2));
+        weight.swap(bufC);
+    }
+
+    // The carrier estimate, still mixed down: the smoothed envelope on the
+    // smoothed phasor.
+    smoothBox3(envelope, bufB, std::max<qint64>(1, static_cast<qint64>(kLumaEnvelopeRadius * rate + 0.5)));
+    for (qint64 i = 0; i < total; i++) work.lumaCarrier[i] *= envelope[i];
+
+    // Row by row: the composite under the narrow low-pass, and under the wide
+    // one with the carrier estimate (mixed back up, through its mask) taken
+    // out of it in the frequency domain; then the blend.
+    work.lumaRowNarrow.resize(width);
+    const double scale = 1.0 / blockSize;
+    const double wMix = 2.0 * M_PI * work.mixFrequency / sampleRate;
+    const double stepRe = std::cos(wMix), stepIm = std::sin(wMix);
+    for (qint32 row = 0; row < height; row++) {
+        const qint64 base = static_cast<qint64>(row) * width;
+        for (qint32 i = 0; i < blockSize; i++) {
+            const qint64 s = std::clamp<qint64>(base - fftMargin + i, 0, total - 1);
+            work.fftIn[i][0] = static_cast<double>(fieldData[s]);
+            work.fftIn[i][1] = 0.0;
+        }
+        fftw_execute_dft(forwardPlan, work.fftIn, work.fftFreq);
+        for (qint32 k = 0; k < blockSize; k++) {
+            work.fftWork[k][0] = work.fftFreq[k][0] * work.maskLumaNarrow[k];
+            work.fftWork[k][1] = work.fftFreq[k][1] * work.maskLumaNarrow[k];
+        }
+        fftw_execute_dft(inversePlan, work.fftWork, work.fftOut);
+        for (qint32 x = 0; x < width; x++) work.lumaRowNarrow[x] = work.fftOut[fftMargin + x][0] * scale;
+        for (qint32 k = 0; k < blockSize; k++) {
+            work.fftWork[k][0] = work.fftFreq[k][0] * work.maskLumaWide[k];
+            work.fftWork[k][1] = work.fftFreq[k][1] * work.maskLumaWide[k];
+        }
+
+        // The mix-down multiplied sample n by exp(-j wMix n); undo it
+        const double startPhase = std::fmod(wMix * static_cast<double>(base - fftMargin), 2.0 * M_PI);
+        double phasorRe = std::cos(startPhase), phasorIm = std::sin(startPhase);
+        for (qint32 i = 0; i < blockSize; i++) {
+            const qint64 s = std::clamp<qint64>(base - fftMargin + i, 0, total - 1);
+            const double re = work.lumaCarrier[s].real();
+            const double im = work.lumaCarrier[s].imag();
+            work.fftIn[i][0] = re * phasorRe - im * phasorIm;
+            work.fftIn[i][1] = re * phasorIm + im * phasorRe;
+            const double nextRe = phasorRe * stepRe - phasorIm * stepIm;
+            phasorIm = phasorRe * stepIm + phasorIm * stepRe;
+            phasorRe = nextRe;
+        }
+        fftw_execute_dft(forwardPlan, work.fftIn, work.fftFreq);
+        // Only the positive half carries the mask
+        for (qint32 k = 1; k < blockSize / 2; k++) {
+            const double maskRe = work.maskLumaCarrier[k].real();
+            const double maskIm = work.maskLumaCarrier[k].imag();
+            work.fftWork[k][0] -= work.fftFreq[k][0] * maskRe - work.fftFreq[k][1] * maskIm;
+            work.fftWork[k][1] -= work.fftFreq[k][0] * maskIm + work.fftFreq[k][1] * maskRe;
+        }
+        fftw_execute_dft(inversePlan, work.fftWork, work.fftOut);
+        for (qint32 x = 0; x < width; x++) {
+            const size_t i = static_cast<size_t>(base) + x;
+            const double w = weight[i];
+            const double separated = (1.0 - w) * (work.fftOut[fftMargin + x][0] * scale) + w * work.lumaRowNarrow[x];
+            work.lumaFiltered[i] = (trust >= 1.0)
+                ? separated
+                : trust * separated + (1.0 - trust) * work.lumaFiltered[i];
+        }
     }
 }
 
@@ -838,14 +1164,6 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
         for (qint32 row = 0; row < fieldHeight; row++) {
             filterRowAnalytic(fieldData, numSamples, row, work);
         }
-        // Combined-input luma: notch the FM block band out of the composite
-        // (maskLuma follows the measured block and is rebuilt with the masks
-        // on recentre). A split chroma TBC has no luma to filter.
-        if (work.combinedInput) {
-            for (qint32 row = 0; row < fieldHeight; row++) {
-                filterRowLuma(fieldData, numSamples, row, work);
-            }
-        }
         for (qint32 row = 0; row < fieldHeight; row++) {
             discriminateRow(work.analytic.data(), numSamples, row,
                             &work.fInst[static_cast<size_t>(row) * fieldWidth], work);
@@ -976,6 +1294,11 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
         }
         break;
     }
+
+    // Combined-input luma, once the masks have settled (they follow the
+    // measured block and are rebuilt on recentre): the composite with the FM
+    // block taken out. A split chroma TBC has no luma to separate.
+    if (work.combinedInput) separateLuma(fieldData, numSamples, work);
 
     if (work.calibrated) {
         work.lastGoodFob = work.fob;

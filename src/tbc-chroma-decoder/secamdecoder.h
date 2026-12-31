@@ -196,7 +196,7 @@ private:
         std::vector<double> fInstRef;                  // Hz, bell-free path
         std::vector<double> demod;      // deviation in D'B/D'R units, pre-concealment
         std::vector<double> deemph;     // after the exact LF de-emphasis
-        std::vector<double> lumaFiltered; // composite low-passed below the FM block (combined input)
+        std::vector<double> lumaFiltered; // luma of a combined input: the composite without the FM block (separateLuma)
         std::vector<double> dr;         // (R'-Y'), filled to every line
         std::vector<double> db;         // (B'-Y'), filled to every line
         std::vector<bool> lineIsRed;
@@ -206,6 +206,18 @@ private:
         std::vector<std::complex<double>> maskChroma;  // analytic x band x bell
         std::vector<double> maskBand;                  // analytic x band (bell-free)
         std::vector<double> maskLuma;                  // low-pass below the block (combined luma)
+        std::vector<double> maskLumaNarrow;            // narrower low-pass, at colour transitions
+        std::vector<double> maskLumaWide;              // low-pass the carrier is subtracted under
+        std::vector<std::complex<double>> maskLumaCarrier; // carrier estimate back into the composite
+
+        // Combined-input luma with a clean carrier (separateLuma); the
+        // field-sized ones are only sized when that path runs
+        std::vector<std::complex<float>> lumaCarrier;  // carrier estimate, mixed down
+        std::vector<float> lumaWeight;                 // 0 = carrier subtracted ... 1 = narrow low-pass
+        std::vector<float> lumaScratchA;
+        std::vector<float> lumaScratchB;
+        std::vector<float> lumaScratchC;
+        std::vector<double> lumaRowNarrow;
         double carrierOffset = 0.0;                    // Hz from nominal block centre
         double mixFrequency = 0.0;                     // baseband mix, follows the offset
 
@@ -252,6 +264,11 @@ private:
     /// the composite with the subcarrier block removed, so no luma dots)
     void filterRowLuma(const quint16 *fieldData, qint32 numSamples, qint32 row,
                        FieldWork &work) const;
+
+    /// Luma of a combined input for the whole field into work.lumaFiltered:
+    /// the low-pass of filterRowLuma, or with a clean carrier the composite
+    /// with the carrier subtracted, narrowed at colour transitions
+    void separateLuma(const quint16 *fieldData, qint32 numSamples, FieldWork &work) const;
 
     /// Instantaneous frequency (Hz) over one row of an analytic signal via
     /// the differentiating FIR on the mixed-down analytic signal
