@@ -235,21 +235,12 @@ QVector<DropOutCorrect::DropOutLocation> DropOutCorrect::setDropOutLocations(QVe
                 }
             }
 
-            // Does the drop-out start in the active video area?
-            // Note: Here we use the colour burst end as the active video start (to prevent a case where the
-            // drop out begins between the colour burst level end and active video start and would go undetected)
-            else if (dropOuts[index].startx > videoParameters[0].colourBurstEnd && dropOuts[index].startx <= videoParameters[0].activeVideoEnd) {
+            // Correct flagged samples after the burst through the end of the stored line.
+            // Full-frame exports can show samples beyond the active picture window.
+            else if (dropOuts[index].startx > videoParameters[0].colourBurstEnd &&
+                     dropOuts[index].startx < videoParameters[0].fieldWidth) {
                 dropOuts[index].location = Location::visibleLine;
-
-                // Does the drop-out end in the active video area?
-                if (dropOuts[index].endx > videoParameters[0].activeVideoEnd) {
-                    // No need to split as we don't care about the sync area
-
-                    // Shorten the original drop out
-                    dropOuts[index].endx = videoParameters[0].activeVideoEnd;
-
-                    splitCount++;
-                }
+                dropOuts[index].endx = qMin(dropOuts[index].endx, videoParameters[0].fieldWidth);
             }
         }
     } while (splitCount != 0);
