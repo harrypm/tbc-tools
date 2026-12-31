@@ -210,3 +210,41 @@
 - The fragment is in the capture, not made by the decoder: `nes_raw_lines.py` on the raw FLAC samples shows it on the line four before vertical sync in every field. It is also in every earlier decode (builds cb3659e and 4f967ef).
 - Levels: the NES has no setup; its black sits at blanking, which the NTSC TBC metadata puts 7.5 IRE below black (`black16bIre` 18048, `blanking16bIre` 15360). Not changed.
 - Framing wanted by the user not yet known: asked.
+
+#### State after (8)
+
+- tbc-tools branch `feat/secam-luma-carrier-subtract` on the Decode PC = main 5338460 + 78a3eb9 (carrier subtraction, test) + a400353 (prompt log), both `[skip ci]`. ctest 51/51 run serially; etienne composite output bit-identical to main (md5), U and V bit-identical on both CVBS captures. Not pushed: waiting for the user's look at the A/B and a go-ahead.
+- A/B folder and the two main comparison PNGs opened on the Windows PC.
+
+### 2026-12-31 (9)
+
+> Good direction continue
+
+Read as: carry on with the same work. Not read as a go-ahead to push, a choice of NES framing, or a yes to the Windows build.
+
+#### SECAM: the remaining dots at colour edges (tbc-tools commit 7bbf6dc on `feat/secam-luma-carrier-subtract`)
+
+- Measured first (`pattern2d.py`, Y at the EBU bar edges, the part that varies by row): main 0.83-1.48 % -> 78a3eb9 0.45-0.98 %. Still there, so worth a second step.
+- Line-pair cancellation: the subcarrier restarts each line at 0 or 180 degrees (two lines one way, the third the other), so lines two apart in the field with the same colour carry the same carrier, same or opposite sign; the mean of an opposite pair has no carrier or sidebands. Used only at the core of a colour transition (20 samples), only on the band of the narrow low-pass above 1-2 MHz, only where the two carriers correlate below -0.90 and the low-frequency luma agrees within 2-5 %.
+- Prototype `luma_comb.py`, then C++ (`separateLuma` second pass); decoder output matches the prototype.
+- Error against carrier-free luma, % of black-white, main -> 78a3eb9 -> 7bbf6dc:
+  - EBU bars: within 7 samples 1.99 -> 1.45 -> 0.95; 8-45 samples 0.44 -> 0.24 -> 0.13; overshoot 1.25 -> 1.09 -> 0.76.
+  - PM5544 colour bars: 1.05 -> 0.57 -> 0.18; 0.26 -> 0.13 -> 0.10.
+  - PM5544 grid lines, gratings and both grey staircases: same as 78a3eb9.
+  - Dots at the EBU bar edges: 0.83-1.48 -> 0.45-0.98 -> 0.12-0.28 %.
+- U and V bit-identical; etienne composite bit-identical to main (md5). Stills checked at the top/bottom edges of the bars (where neighbouring lines differ): no ghosting seen.
+- Cost on the PM5544 capture: one thread 56 -> 82 -> 94 ms per field; 100 frames on 8 threads 2.3 -> 3.2 -> 3.5 s.
+- Test: the synthetic carrier follows the line phase sequence and has a sharp colour step; error there main 0.34 %, 78a3eb9 0.22 %, 7bbf6dc 0.05 % (limit 0.12). ctest 51/51 (serial).
+- Not verified: natural pictures (no clean-carrier SECAM capture of one yet). The risk there is a half-strength copy of luma detail from the line two away, limited to 20 samples around strong colour edges whose neighbour line has the same colour and similar low-frequency luma.
+- A/B files refreshed in `M:\Decode\240p-288p Samples\SECAM composite luma A-B 2026-12-31 (tbc-tools 5338460 vs carrier-subtract branch)\` (new = 7bbf6dc; two more crops at the bars' top/bottom edges).
+
+#### NES 240p framing candidates (no code change; tbc-video-export options on the stock decode)
+
+- The console sends a one-pixel pulse just before its left border; it lands on the first 2 samples of the exported frame (TBC x 133-135, active start 134) as a thin grey line down the left edge.
+- `nes_framing.sh`, 100 frames each, all exit 0, in `M:\Decode\240p-288p Samples\NES 240p export framing candidates 2026-12-31 (tape-decode d0112a9)\`:
+  - A `A_now_760x244`: as now.
+  - B `B_240_lines` (`--ffrl 40 --lfrl 520`): 760x240, the 4 lines below the picture and the stray fragment gone (checked in the crop).
+  - C `C_240_lines_nes_frame` (B + `--append-video-filter "crop=752:ih:3:0"`): without the pulse line.
+  - D `D_picture_only` (B + `crop=684:ih:42:0`): the 256x240 picture alone, 584x480 at display aspect.
+  - B and D line-doubled as well.
+- Pixel aspect is kept by the crops (81:190 per half-height picture).
