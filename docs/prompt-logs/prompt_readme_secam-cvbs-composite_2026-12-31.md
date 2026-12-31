@@ -248,3 +248,69 @@ Read as: carry on with the same work. Not read as a go-ahead to push, a choice o
   - D `D_picture_only` (B + `crop=684:ih:42:0`): the 256x240 picture alone, 584x480 at display aspect.
   - B and D line-doubled as well.
 - Pixel aspect is kept by the crops (81:190 per half-height picture).
+
+#### State after (9)
+
+- tbc-tools branch `feat/secam-luma-carrier-subtract` (Decode PC `~/tbc-tools-progressive`) = main 5338460 + 78a3eb9 + a400353 + 7bbf6dc + 75f830c (prompt log), all `[skip ci]`, tree clean. Not pushed.
+- Opened on the Windows PC: the EBU yellow-cyan-green crop (old above new), the NES candidates folder, stills B and D.
+- Waiting on the user: look at the SECAM A/B (push or not), which NES framing should be the default, the Windows launcher build.
+
+### 2026-12-31 (10)
+
+> I would say this is now 90% the way there improvement wise
+
+### 2026-12-31 (11)
+
+> Make an A/B/C collection set after more improvement
+
+### 2026-12-31 (12)
+
+> G:\Shared drives\001 The RF Capture Archives\000 Public\0000 RF Media & CVBS Samples\000 Quadruplex Samples\MISRC V2.5 - use this real sample to test
+
+Read (10) as: look for the remaining 10 %. (11): improve further, then deliver a three-way set. (12): test on the real Quadruplex SECAM captures in that folder.
+
+#### What was left at colour edges (measured on the EBU bars, `chroma_edges.py`)
+
+- Colour made part of a large step at once and crept to the new level over 20-40 samples (V yellow->cyan 10-90 % width 29.8 samples): the bluish band right of yellow->cyan.
+- Colour edges 1-3 samples ahead of the luma edges: a thin light sliver at the edge.
+- Cause of the first (`dev_profile.py`, decoder dumps via a temporary `SECAM_DUMP` patch): the encoder's LF pre-emphasis triples a colour step and its deviation limiter cuts the top off; the D'R deviation sits at the rail for ~25 samples after yellow->cyan.
+
+#### Tried and dropped
+
+- `--secam-luma-guide` (the existing guided filter) as a default: removes the sliver, leaves the band, puts false colour into the PM5544 gratings. rx 32/48 sharpen more but shrink the steps and undershoot.
+- `--secam-auto`: worse on these clean captures (blue->black U overshoot 47 %).
+- Putting the cut-off overshoot back on the deviation (`limiter2.py`): the backward extrapolation overshoots on steps that were hardly cut.
+- Tail fit of the de-emphasised colour with the theoretical time constant (`limiter_proto.py`, `limiter3.py`): right on PM5544, overshoots 5-13 % on the hacktv EBU bars, whose decay is slower than BT.470's 11 samples.
+
+#### What went in: tbc-tools ccb54a3 (branch `feat/secam-luma-carrier-subtract`, `[skip ci]`, not pushed)
+
+- `restoreColourSteps` (reference `limiter5.py`; C++ equal to it to 3e-14): per large step of the deviation, fit level + overshoot * exp(-t/tau) to its decay (tau the best of 8-24 samples), raise the de-emphasised colour to that level from the end of the rise while it is short of it. Never past the level, never more than 3/4 of the step; weights for step size, sharpness, fit residual, overshoot.
+- Colour delay 140 ns (cubic interpolation) on a composite input with a clean carrier.
+- Both scale with the carrier trust of the luma separation. Options `--secam-step-restore <0..1>`, `--secam-colour-delay <ns>` (given by name, the delay applies to any input).
+- Results, 7bbf6dc -> ccb54a3:
+  - EBU bars, colour distance from the settled level 6-75 samples after a large step: mean 5.6 % -> 2.5 % of the step; yellow->cyan D'R 15.6 -> 4.0 %.
+  - 10-90 % widths (samples): V yellow-cyan 29.8 -> 15.2, V green-magenta 19.9 -> 8.6, U white-yellow 21.9 -> 10.1.
+  - Colour against luma at the 50 % points (samples): EBU U -1.25 -> +0.67, V -0.89 -> +0.51; PM5544 about -3.0 -> U -0.8, V -1.2.
+  - Y bit-identical to 7bbf6dc; both options at 0: U/V bit-identical too. Etienne composite fixture: md5 identical to main.
+  - Cost: one thread 20 frames 4.05 -> 4.4 s; 8 threads 100 frames 3.5 -> 3.75 s.
+- Test: `scripts/test-secam-composite-luma` has rows with a pre-emphasised, limited colour step; colour 10-70 samples after it 14.1 % (7bbf6dc) -> 1.1 % of the step (limit 4). ctest 51/51 serial on the build before the last small edit (explicit delay applies to any input), 11/11 `secam|chroma` after it; defaults verified unchanged by that edit (cmp).
+
+#### The real sample (12)
+
+- Folder holds three Quadruplex SECAM RF captures (MISRC, 40 MHz 16-bit FLAC: 1972RM 3.09 GB, 1986F3 1.97 GB, colorbars 5.93 GB) and `..._1972RM-p1-..._SECAM_composite-reference.mkv` (454 MB). The colorbars capture was already on the Decode PC (`~/Desktop/SECAM/`).
+- Disk: nothing saved on this PC. First 480 MB (15 s) of the 1972RM FLAC streamed `ffmpeg -c copy -fs 480000000 -f flac - | ssh ... cat >` to `/tmp/cvbs_progressive/quad/1972RM_head.flac`. Google Drive's cache on C: is the only local write; C: free 21.8 GB before, 22.4 GB after.
+- Decode: `tape-decode decode --profile SECAM_QUADRUPLEX --input-format flac --frequency 40MHz --luma-out 1972RM.tbc --metadata-out 1972RM.tbc.json` -> 679 fields in 54 s, one composite TBC (without `--metadata-out` no JSON is written).
+- Decoder on it: `SECAMINPUT combined=1`, `SECAMLUMA trust=0.05 envelopeSpread=0.340`. So none of the clean-carrier work switches on: ccb54a3 against main Y 0.037 %, U 0.063 %, V 0.066 % RMS.
+- Forced on (temporary `SECAM_FORCE_TRUST=1` build): Y changes 0.5 % RMS and a fine mesh of carrier residue appears over the picture. Worse. The gate is right for this tape.
+- Colour parts alone (temporary `SECAM_FORCE_CHROMA=1`): step restore changes almost nothing (U/V 0.02 % RMS); natural picture and tape noise rarely pass its checks.
+- Colour timing on picture content (`chroma_lag.py`, cross-correlation of |dY/dx| with |dU/dx|, |dV/dx|; reads about 1-1.5 samples more negative than the 50 % method on the bars): Quad 1972 U -7.2, V -6.0 samples; with `--secam-colour-delay 300` U -1.9, V -0.7. By eye the yellow flag's colour sits better on the flag at 300 ns. Not made a default: one tape, one method.
+
+#### A/B/C set
+
+- `abc_set.sh` -> `M:\Decode\240p-288p Samples\SECAM A-B-C set 2026-12-31 (A main 5338460, B 7bbf6dc, C ccb54a3)\` (31 files, 572 MB, README.txt inside): EBU and PM5544 as A/B/C (videos, full stills, 9 three-way crops); the Quadruplex sample as A, C and C with a 300 ns colour delay (videos, stills, 3 crops).
+
+#### State after (12)
+
+- tbc-tools branch `feat/secam-luma-carrier-subtract` (Decode PC `~/tbc-tools-progressive`) = main 5338460 + 78a3eb9 + a400353 + 7bbf6dc + 75f830c + ccb54a3 (+ this log), all `[skip ci]`, not pushed.
+- On the Decode PC for more tests: `/tmp/cvbs_progressive/quad/` (1972RM head FLAC, TBC, JSON), binaries `/tmp/cvbs_progressive/tbc-chroma-decoder.{old,new,c}`.
+- Open: push or not; the full-length 1972RM / 1986F3 samples (2-3 GB each through the Drive cache on C:, needs a yes); a colour delay for tape; a carrier-trust measure that does not read picture detail as a bad carrier; NES framing default; Windows build.
