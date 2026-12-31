@@ -478,3 +478,16 @@ Read as: C confirmed on the bars (restore point made); the red fringe looks smal
 - tbc-tools `feat/secam-luma-carrier-subtract` on GitHub (5ceac3f + this log). Tape decodes as main; clean captures as C.
 - Waiting on the user's eyes: boost level for the SECAM_QUADRUPLEX profile (none / x3 / x5 / leave it to `--high-boost`).
 - Not done: the same check on PAL/NTSC Quadruplex profiles (they share the base band); a boost shaped to the measured sideband loss instead of the one-pole band; the slow U offset after edges that the boost does not remove (peak 15 samples after the edge).
+
+### 2026-12-31 (18)
+
+> 1
+
+(Option 1 of: move the boost band only / default x3 / leave it.)
+
+- Tape Decode, new branch `feat/secam-quadruplex-boost-band` from d0112a9 in `~/tape-decode-rust-inputfmt` (the worktree now sits on it):
+  - 9893b38 `SECAM_QUADRUPLEX: put the RF high-boost band on the upper colour sideband [skip ci]`: `profiles.json`, SECAM_QUADRUPLEX only, `boost_bpf` 10-14 MHz multiplier 0 (5 lines, CRLF kept; a first attempt through Python text mode had turned the whole file to LF and was redone byte-exact). README: paragraph on the fringes and `--high-boost 3`-`5` per tape, launcher Extra arguments.
+  - 23c2524 prompt log `prompt_logs/SECAM_QUADRUPLEX_BOOST_BAND_20261231.md`.
+- Checks (`td_check.sh`, 1986F3 excerpt): default decode vs d0112a9 binary `.tbc` and `.tbc.json` identical; `--high-boost 3` / `5` `.tbc` identical to the x3 / x5 test-profile decodes (JSON differs only in `tapeFormat`, "custom" for profile files); PAL_QUADRUPLEX identical; no NTSC Quadruplex profile exists. `cargo test --release -p tape-decode-cli` 21 passed.
+- Pushed the branch to `harrypm/tape-decode-rust-gui` (not master; fork master stays d0112a9). Its workflows run only on `workflow_dispatch` and `v*` tags; `gh run list` shows no new run.
+- Waiting on: the user's own try of `--high-boost 3` / `5` on a Quadruplex SECAM tape (CLI or launcher Extra arguments), and whether to merge the branch into master.
