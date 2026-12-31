@@ -28,6 +28,7 @@
 #include "decoderpool.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <atomic>
@@ -242,6 +243,33 @@ constexpr double kDevDbLo = -350000.0 / kDeviationDb;
 constexpr double kDevDbHi =  506000.0 / kDeviationDb;
 constexpr double kDevDrLo = -506000.0 / kDeviationDr;
 constexpr double kDevDrHi =  350000.0 / kDeviationDr;
+
+// Colour step restoration (see restoreColourSteps). Lengths in samples at the
+// reference rate, levels in D'B / D'R units.
+constexpr double kStepReferenceRate = 17734375.0;
+constexpr double kStepSpan = 4.0;          // a step is measured as d(x + span) - d(x - span) ...
+constexpr double kStepEdgeLo = 0.45;       // ... and counts from here,
+constexpr double kStepEdgeHi = 0.65;       // in full from here
+constexpr double kStepApart = 6.0;         // the largest within this many samples either side
+constexpr double kStepMargin = 10.0;       // steps this close to the ends of the active line are left alone
+constexpr double kStepPre = 8.0;           // the level before the step is read this far ahead of it
+constexpr double kStepLook = 48.0;         // the overshoot is looked for this far past the step
+constexpr double kStepFar = 6.0;           // the last samples of that stretch: the far level
+constexpr double kStepPlateau = 0.10;      // within this of its extreme the overshoot has arrived ...
+constexpr double kStepLag = 3.0;           // ... and the de-emphasised colour this much later
+constexpr double kStepRelease = 0.25;      // ... and has let go once it is this share of the way back to the far level
+constexpr double kStepSkip = 10.0;         // the decay is fitted from this far after it let go,
+constexpr double kStepFit = 34.0;          // over this many samples
+constexpr std::array<double, 8> kStepTaus = {8.0, 9.5, 11.07, 13.0, 15.0, 17.0, 20.0, 24.0};
+constexpr double kStepResidualLo = 0.02;   // RMS residual of the fit: used in full below this,
+constexpr double kStepResidualHi = 0.05;   // not at all above this
+constexpr double kStepSizeLo = 0.25;       // the same for the size of the colour step
+constexpr double kStepSizeHi = 0.40;
+constexpr double kStepOvershootLo = 0.01;  // and for the fitted overshoot: without one it is not
+constexpr double kStepOvershootHi = 0.04;  // a pre-emphasised step
+constexpr double kStepMaxShare = 0.75;     // never raised by more than this share of the step
+constexpr double kStepMaxGain = 3.0;       // nor the rise stretched by more than this
+constexpr double kStepFade = 10.0;         // the correction fades out over the end of the fitted stretch
 
 // Colour killer: below this fraction of the field's median carrier envelope
 // there is no carrier to read a frequency from, so the reading is noise.
@@ -906,6 +934,7 @@ void SecamDecoder::separateLuma(const quint16 *fieldData, qint32 numSamples, Fie
             }
         }
     }
+    work.lumaTrust = trust;
     static std::atomic<bool> noted{false};
     if (getDebugState() && !noted.exchange(true)) {
         std::fprintf(stderr, "SECAMLUMA trust=%.2f envelopeSpread=%.3f envelopeMedian=%.1f narrowBand=%d\n",
@@ -1187,9 +1216,156 @@ void SecamDecoder::filterRowDeemphasis(FieldWork &work, qint32 numSamples, qint3
     }
 }
 
-void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) const
+// Colour step restoration, one de-emphasised row (work.deemph, D units).
+//
+// The encoder's LF pre-emphasis turns a colour step into three times the
+// step, decaying to the new level with a time constant of 0.62 us; its
+// deviation limiter (BT.470 Table 4) cuts the top of that off. What the
+// limiter took, the de-emphasis cannot give back: the colour makes part of
+// the step at once and creeps to the new level over tens of samples - a
+// band of the wrong colour right of the edge (yellow to cyan in 75 % bars:
+// half the step, then 40 samples for the rest). The larger the step, the
+// longer the cut.
+//
+// The level itself is still in the signal: the deviation settles at it. So,
+// per step of the deviation (the largest |d(x + 4) - d(x - 4)| around, 0.45
+// or more):
+//   - find the overshoot's extreme within 48 samples, where the deviation
+//     first comes within 0.10 of it (the end of its rise; the colour's is 3
+//     samples later) and where it lets go again (a quarter of the way back
+//     to the level 48 samples on);
+//   - fit c + B exp(-t / tau) to the deviation over 34 samples from 10 past
+//     that point, tau the best of a few around the pre-emphasis's 11 samples
+//     (encoders differ); c is the level the colour is heading for;
+//   - from the end of the rise to the end of the fitted stretch, raise the
+//     colour to c wherever it is short of it, and stretch the rise to meet
+//     it. Never past c, never by more than 3/4 of the step.
+// Everything is weighted by how large and sharp the step is and how well the
+// decay fits an exponential (a colour that is not flat after the edge does
+// not), so nothing switches from one line to the next; where the colour is
+// not short, nothing changes at all.
+void SecamDecoder::restoreColourSteps(FieldWork &work, qint32 row, double strength) const
 {
     const TbcMetaData::VideoParameters &videoParameters = secamConfig.videoParameters;
+    const qint32 width = videoParameters.fieldWidth;
+    const double rate = sampleRate / kStepReferenceRate;
+    const auto samples = [&](double count) { return std::max<qint32>(1, static_cast<qint32>(count * rate + 0.5)); };
+    const qint32 span = samples(kStepSpan), apart = samples(kStepApart), margin = samples(kStepMargin);
+    const qint32 pre = samples(kStepPre), look = samples(kStepLook), far = samples(kStepFar);
+    const qint32 skip = samples(kStepSkip), fit = samples(kStepFit), fade = samples(kStepFade);
+    const qint32 lag = samples(kStepLag);
+    const qint32 x0 = std::clamp<qint32>(videoParameters.activeVideoStart, 0, width);
+    const qint32 x1 = std::clamp<qint32>(videoParameters.activeVideoEnd, x0, width);
+    const qint32 first = std::max(x0 + margin, std::max(span + apart, pre));
+    const qint32 last = std::min(x1 - margin, width - span - apart);
+    if (last <= first) return;
+
+    const double *d = &work.demod[static_cast<size_t>(row) * width];
+    double *y = &work.deemph[static_cast<size_t>(row) * width];
+
+    // exp(-t / tau) over the fitted stretch, per time constant
+    if (work.stepDecay.size() != kStepTaus.size() * static_cast<size_t>(fit)) {
+        work.stepDecay.resize(kStepTaus.size() * static_cast<size_t>(fit));
+        for (size_t k = 0; k < kStepTaus.size(); k++) {
+            for (qint32 i = 0; i < fit; i++) {
+                work.stepDecay[k * fit + i] = std::exp(-static_cast<double>(skip + i) / (kStepTaus[k] * rate));
+            }
+        }
+    }
+
+    std::vector<double> &gradient = work.stepGradient;
+    gradient.assign(width, 0.0);
+    const auto smoothed = [&](qint32 x) {
+        return (x <= 0 || x >= width - 1) ? d[x] : (d[x - 1] + d[x] + d[x + 1]) / 3.0;
+    };
+    for (qint32 x = std::max(span, first - apart); x < std::min(width - span, last + apart + 1); x++) {
+        gradient[x] = smoothed(x + span) - smoothed(x - span);
+    }
+    const auto ramp = [](double value, double lo, double hi) { return std::clamp((value - lo) / (hi - lo), 0.0, 1.0); };
+
+    qint32 x = first;
+    while (x < last) {
+        const double size = std::abs(gradient[x]);
+        bool largest = size >= kStepEdgeLo;
+        for (qint32 k = x - apart; largest && k <= x + apart; k++) largest = std::abs(gradient[k]) <= size;
+        if (!largest) {
+            x++;
+            continue;
+        }
+        const qint32 step = x;
+        x += apart + 1;
+        const double sign = gradient[step] > 0.0 ? 1.0 : -1.0;
+        const qint32 end = step + look;
+        if (end + skip + fit >= width - 2) continue;
+        const qint32 start = step - pre;
+        const double before = sign * y[start];
+
+        double extreme = sign * d[step], farLevel = 0.0;
+        for (qint32 t = step; t < end; t++) extreme = std::max(extreme, sign * d[t]);
+        for (qint32 t = end - far; t < end; t++) farLevel += sign * d[t];
+        farLevel /= far;
+        qint32 risen = step;
+        while (sign * d[risen] < extreme - kStepPlateau) risen++;
+        risen += lag;
+        const double releaseLevel = extreme - std::max(kStepPlateau, kStepRelease * (extreme - farLevel));
+        qint32 released = end - 1;
+        while (sign * d[released] < releaseLevel) released--;
+
+        // Least squares of the deviation on level + overshoot * exp(-t / tau)
+        const qint32 fitStart = released + skip, fitEnd = fitStart + fit;
+        double residual = -1.0, level = 0.0, overshoot = 0.0;
+        for (size_t k = 0; k < kStepTaus.size(); k++) {
+            const double *decay = &work.stepDecay[k * fit];
+            double s1 = 0.0, s2 = 0.0, sy = 0.0, sey = 0.0;
+            for (qint32 i = 0; i < fit; i++) {
+                const double value = sign * d[fitStart + i];
+                s1 += decay[i];
+                s2 += decay[i] * decay[i];
+                sy += value;
+                sey += decay[i] * value;
+            }
+            const double det = fit * s2 - s1 * s1;
+            if (det <= 1e-12) continue;
+            const double c = (s2 * sy - s1 * sey) / det;
+            const double b = (fit * sey - s1 * sy) / det;
+            double sum = 0.0;
+            for (qint32 i = 0; i < fit; i++) {
+                const double miss = sign * d[fitStart + i] - c - b * decay[i];
+                sum += miss * miss;
+            }
+            const double rms = std::sqrt(sum / fit);
+            if (residual < 0.0 || rms < residual) {
+                residual = rms;
+                level = c;
+                overshoot = b;
+            }
+        }
+        if (residual < 0.0 || overshoot <= 0.0) continue;
+        const double weight = strength * ramp(size, kStepEdgeLo, kStepEdgeHi)
+            * (1.0 - ramp(residual, kStepResidualLo, kStepResidualHi))
+            * ramp(level - before, kStepSizeLo, kStepSizeHi)
+            * ramp(overshoot, kStepOvershootLo, kStepOvershootHi);
+        if (weight <= 0.0) continue;
+        const double atRise = sign * y[risen];
+        const double target = std::min(level, atRise + kStepMaxShare * (level - before));
+        if (target <= atRise) continue;
+
+        for (qint32 t = risen; t < fitEnd; t++) {
+            const double value = sign * y[t];
+            const double shortfall = target - value;
+            if (shortfall > 0.0) {
+                y[t] = sign * (value + weight * shortfall * ramp(static_cast<double>(fitEnd - t), 0.0, static_cast<double>(fade)));
+            }
+        }
+        if (atRise - before > 0.05 * (level - before)) {
+            const double gain = std::min((sign * y[risen] - before) / (atRise - before), kStepMaxGain);
+            for (qint32 t = start; t < risen; t++) y[t] = sign * (before + (sign * y[t] - before) * gain);
+        }
+    }
+}
+
+void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) const
+{    const TbcMetaData::VideoParameters &videoParameters = secamConfig.videoParameters;
     const qint32 fieldWidth = videoParameters.fieldWidth;
     const qint32 fieldHeight = videoParameters.fieldHeight;
     const qint32 firstLine = videoParameters.firstActiveFieldLine;
@@ -1410,6 +1586,7 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
     // Combined-input luma, once the masks have settled (they follow the
     // measured block and are rebuilt on recentre): the composite with the FM
     // block taken out. A split chroma TBC has no luma to separate.
+    work.lumaTrust = 0.0;
     if (work.combinedInput) separateLuma(fieldData, numSamples, work);
 
     if (work.calibrated) {
@@ -1780,7 +1957,21 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
 
     // Phase D: exact LF de-emphasis (frequency-domain inverse of the encoder
     // pre-correction) + scale from D'B/D'R to the colour-difference units the
-    // output stage expects. V-interval rows stay zeroed.
+    // output stage expects. V-interval rows stay zeroed. With a clean carrier
+    // on a composite input, the colour steps the encoder's limiter left short
+    // are restored on the way (the same trust as the luma separation: a
+    // noisy or tape carrier is left as it is).
+    const double stepRestore = std::clamp(secamConfig.stepRestore, 0.0, 1.0) * work.lumaTrust;
+    // The colour of a composite signal arrives ahead of its luma here: the
+    // colour low-pass of this decoder has no delay, a receiver's has, and the
+    // encoders time the colour for a receiver. Measured at the 50 % points of
+    // the 75 % bars' edges, colour against luma: 1.7 samples early (hacktv
+    // EBU bars) and 3.0 (PM5544 generator) at 17.73 MHz.
+    // Tape is another matter (the first 15 s of a 1972 Quadruplex SECAM
+    // capture measured some 6 samples early on picture content), so there
+    // the delay is only applied when it is asked for.
+    const double colourDelay = std::max(0.0, secamConfig.compositeColourDelay) * 1e-9 * sampleRate
+        * (secamConfig.colourDelayExplicit ? 1.0 : work.lumaTrust);
     for (qint32 row = 0; row < fieldHeight; row++) {
         const bool isRed = work.lineIsRed[row];
         double *dst = isRed ? &work.dr[static_cast<size_t>(row) * fieldWidth]
@@ -1790,10 +1981,27 @@ void SecamDecoder::decodeField(const SourceVideo::Data &data, FieldWork &work) c
             continue;
         }
         filterRowDeemphasis(work, numSamples, row, isRed);
+        if (stepRestore > 0.0) restoreColourSteps(work, row, stepRestore);
         const double unit = isRed ? 1.0 / kDrScale : 1.0 / kDbScale;
         const double *deemphLine = &work.deemph[static_cast<size_t>(row) * fieldWidth];
+        if (colourDelay <= 0.0) {
+            for (qint32 x = 0; x < fieldWidth; x++) {
+                dst[x] = deemphLine[x] * unit * secamConfig.chromaGain;
+            }
+            continue;
+        }
+        // Delayed by a fraction of a sample: cubic (Lagrange) interpolation,
+        // the colour being many times oversampled
+        const qint32 whole = static_cast<qint32>(std::floor(colourDelay));
+        const double f = 1.0 - (colourDelay - whole);          // position between the taps at -1 - whole and -whole
+        const double w0 = -f * (f - 1.0) * (f - 2.0) / 6.0;
+        const double w1 = (f + 1.0) * (f - 1.0) * (f - 2.0) / 2.0;
+        const double w2 = -(f + 1.0) * f * (f - 2.0) / 2.0;
+        const double w3 = (f + 1.0) * f * (f - 1.0) / 6.0;
+        const auto at = [&](qint32 x) { return deemphLine[std::clamp<qint32>(x, 0, fieldWidth - 1)]; };
         for (qint32 x = 0; x < fieldWidth; x++) {
-            dst[x] = deemphLine[x] * unit * secamConfig.chromaGain;
+            const qint32 i = x - whole - 1;
+            dst[x] = (w0 * at(i - 1) + w1 * at(i) + w2 * at(i + 1) + w3 * at(i + 2)) * unit * secamConfig.chromaGain;
         }
     }
 

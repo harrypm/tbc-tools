@@ -33,7 +33,10 @@ known luma (thin white lines and steps on grey). With a carrier like that the
 decoder subtracts it instead of low-passing it away and narrows the low-pass
 only where the colour changes; the luma must come out close to what went in:
 no carrier left in flat areas, no ringing beside the luma edges, and a bounded
-error at the colour step.
+error at the colour step. Some of its rows carry a colour step as an encoder
+sends it, through the LF pre-emphasis and the deviation limiter that cuts the
+overshoot off; the decoded colour must be at the new level right after the
+step, not creep to it.
 
 With --fixtures it also checks that low-passed luma as the guide of the
 luma-guided colour stage (--secam-luma-guide): a composite built from the
@@ -171,10 +174,17 @@ STEPS = ((560, WHITE), (700, BLACK), (840, MID))
 COLOUR_STEP = (520, 800)
 COLOUR_RISE = 24
 SHARP_RISE = 5
+LIMITED_FIRST, LIMITED_LAST = 24, 56     # field rows of the colour step the encoder's limiter cuts
+LIMITED_RISE = 6
+D_UNIT_R, D_UNIT_B = 280000.0, 230000.0  # deviation for D'R = 1 and D'B = 1
+RAILS_R, RAILS_B = (-506000.0, 350000.0), (-350000.0, 506000.0)  # the limiter (BT.470 Table 4)
+PRE_TAU = SAMPLE_RATE / (2 * math.pi * 255000.0)                 # the LF pre-emphasis pole, in samples
 MAX_FLAT_ERROR = 0.25        # RMS % of black-white, away from every edge: the carrier is gone
 MAX_RING_ERROR = 0.30        # RMS %, 8 to 45 samples from a luma edge: no ringing beside it (the plain low-pass: 0.41)
 MAX_OVERSHOOT = 1.0          # %, beyond the levels either side of a luma edge (the plain low-pass: 1.55)
 MAX_COLOUR_EDGE_ERROR = 0.15 # RMS %, within 45 samples of the slow colour step
+MAX_LIMITED_STEP_ERROR = 4.0 # RMS % of the colour step, 10 to 70 samples after it: the colour is at its new level
+                             # (1.1; 14.1 with --secam-step-restore 0)
 MAX_SHARP_EDGE_ERROR = 0.12  # RMS %, within 45 samples of the sharp colour step, whose sidebands reach into the luma
                              # band: needs the lines two apart averaged where their carriers are opposite (0.22 without)
 
@@ -232,16 +242,26 @@ def pattern_luma(x):
     return value
 
 
-def carrier_line(red, rise):
+def carrier_line(red, rise, limited=False):
     """One line of FM carrier as the encoder sends it: constant amplitude, at rest (rise 0) or
-    deviated between the COLOUR_STEP samples with that rise, then through the anti-bell."""
+    deviated between the COLOUR_STEP samples with that rise, then through the anti-bell.
+    limited: the deviation is a colour step of D'R = 1 / D'B = -1 through the LF pre-emphasis
+    (1 + jf / 85 kHz) / (1 + jf / 255 kHz) and the limiter."""
     rest = F_OR if red else F_OB
     deviation = 200000.0 if red else -150000.0
     size = 2048
     signal, phase = [0j] * size, 0.0
+    lowpassed = 0.0
     for x in range(WIDTH):
         frequency = rest
-        if rise:
+        if limited:
+            level = (1.0 if red else -1.0) * (soft_step(x, COLOUR_STEP[0], LIMITED_RISE)
+                                              - soft_step(x, COLOUR_STEP[1], LIMITED_RISE))
+            lowpassed += (1 - math.exp(-1 / PRE_TAU)) * (level - lowpassed)
+            emphasised = (level + 2 * (level - lowpassed)) * (D_UNIT_R if red else D_UNIT_B)
+            low, high = RAILS_R if red else RAILS_B
+            frequency += min(max(emphasised, low), high)
+        elif rise:
             frequency += deviation * (soft_step(x, COLOUR_STEP[0], rise) - soft_step(x, COLOUR_STEP[1], rise))
         phase += 2 * math.pi * frequency / SAMPLE_RATE
         gate = soft_step(x, CARRIER_START, 16) - soft_step(x, CARRIER_END, 16)
@@ -260,8 +280,8 @@ def make_carrier_tbc(path, fields):
     built = {}
     for red in (False, True):
         for kind, luma, rise in (("grey", grey, 0), ("lines", lines, 0), ("colour", grey, COLOUR_RISE),
-                                 ("sharp", grey, SHARP_RISE)):
-            carrier = carrier_line(red, rise)
+                                 ("sharp", grey, SHARP_RISE), ("limited", grey, 0)):
+            carrier = carrier_line(red, rise, kind == "limited")
             # the subcarrier starts a line at 0 or at 180 degrees
             for sign in (1, -1):
                 built[red, kind, sign] = array.array("H", [int(round(y + sign * c)) for y, c in zip(luma, carrier)])
@@ -271,7 +291,8 @@ def make_carrier_tbc(path, fields):
             for row in range(HEIGHT):
                 kind = ("lines" if LINES_FIRST <= row < LINES_LAST
                         else "colour" if COLOUR_FIRST <= row < COLOUR_LAST
-                        else "sharp" if SHARP_FIRST <= row < SHARP_LAST else "grey")
+                        else "sharp" if SHARP_FIRST <= row < SHARP_LAST
+                        else "limited" if LIMITED_FIRST <= row < LIMITED_LAST else "grey")
                 # the colour sequence runs on through the fields (313 lines each); two lines
                 # start one way up, the third the other (BT.470)
                 field.extend(built[(row + index) % 2 == 0, kind, -1 if row % 3 == 2 else 1])
@@ -337,6 +358,19 @@ def check_clean_carrier(decoder, workdir):
     colour_flat = rms(colour_rows, lambda x: MID, [x for x in inside if colour_distance(x) > 45])
     sharp_rows = rows_of(SHARP_FIRST, SHARP_LAST)
     sharp_edge = rms(sharp_rows, lambda x: MID, [x for x in inside if colour_distance(x) <= 45])
+    colour_width, colour_height, colour = read_colour(out)
+    limited_rows = [2 * (field_row - FIRST_FIELD_LINE) + half
+                    for field_row in range(LIMITED_FIRST + 6, LIMITED_LAST - 6) for half in (0, 1)]
+    limited = 0.0
+    for plane in (0, 1):
+        def level(first, last):
+            return [sum(colour[(plane * colour_height + row) * colour_width + x - x_offset] for row in limited_rows)
+                    / len(limited_rows) for x in range(COLOUR_STEP[0] + first, COLOUR_STEP[0] + last)]
+        before = sum(level(-70, -30)) / 40
+        settled = sum(level(140, 220)) / 80
+        short = math.sqrt(sum((value - settled) ** 2 for value in level(10, 70)) / 60)
+        limited = max(limited, short / abs(settled - before) * 100)
+    print(f"clean carrier, colour after a step the limiter cut: {limited:.2f} % of the step from its new level")
     print(f"clean carrier, luma error in % of black-white: flat {flat:.3f}, beside luma edges {ring:.3f} "
           f"(overshoot {overshoot:.3f}), at the slow colour step {colour_edge:.3f}, at the sharp one {sharp_edge:.3f}, "
           f"in flat colour {colour_flat:.3f}")
@@ -347,6 +381,9 @@ def check_clean_carrier(decoder, workdir):
                                ("at the sharp colour step", sharp_edge, MAX_SHARP_EDGE_ERROR)):
         if value > limit:
             problems.append(f"clean carrier: luma error {name} {value:.3f}% (limit {limit}%)")
+    if limited > MAX_LIMITED_STEP_ERROR:
+        problems.append(f"clean carrier: colour {limited:.2f}% of the step from its new level after a limited step "
+                        f"(limit {MAX_LIMITED_STEP_ERROR}%)")
     if overshoot > MAX_OVERSHOOT:
         problems.append(f"clean carrier: overshoot beside a luma edge {overshoot:.3f}% (limit {MAX_OVERSHOOT}%)")
     return problems

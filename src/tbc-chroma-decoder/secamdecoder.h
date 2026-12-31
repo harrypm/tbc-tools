@@ -86,6 +86,15 @@ public:
         // FM click ("SECAM fire") concealment level. 0 bypasses the stage;
         // 1.0 is the default. Higher = more aggressive detection.
         double clickNrLevel = 1.0;
+        // Colour step restoration on a composite input with a clean carrier
+        // (see restoreColourSteps): 0 disables, 1 is the full correction.
+        double stepRestore = 1.0;
+        // Delay of the colour against the luma on a composite input with a
+        // clean carrier, in nanoseconds (see decodeField, phase D).
+        double compositeColourDelay = 140.0;
+        // Set when the delay was asked for by name: it then applies in full
+        // to any input, clean carrier or not.
+        bool colourDelayExplicit = false;
         // Extra LF shelf de-emphasis on top of the standard one, for tapes
         // whose decoded colour still carries some LF pre-correction (the
         // colour overshoots after every colour edge, then settles over a few
@@ -217,6 +226,9 @@ private:
         std::vector<float> lumaWeight;                 // 0 = carrier subtracted ... 1 = narrow low-pass
         std::vector<float> lumaPairWeight;             // the core of a transition: line-pair cancellation
         std::vector<float> lumaScratchA;
+        double lumaTrust = 0.0;                        // how far the carrier is trusted (separateLuma), 0..1
+        std::vector<double> stepGradient;              // restoreColourSteps: the deviation's step measure
+        std::vector<double> stepDecay;                 // its decay table, per time constant
         std::vector<float> lumaScratchB;
         std::vector<float> lumaScratchC;
         double carrierOffset = 0.0;                    // Hz from nominal block centre
@@ -278,6 +290,10 @@ private:
 
     /// Apply the exact LF de-emphasis mask to one row of the deviation signal
     void filterRowDeemphasis(FieldWork &work, qint32 numSamples, qint32 row, bool isRed) const;
+
+    /// Raise one de-emphasised row to the level its deviation settles at
+    /// after a large colour step (the encoder's limiter left it short)
+    void restoreColourSteps(FieldWork &work, qint32 row, double strength) const;
 
     /// (Re)build maskChroma/maskBand and mixFrequency for work.carrierOffset
     /// and work.useNarrowBand

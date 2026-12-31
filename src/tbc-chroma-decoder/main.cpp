@@ -379,6 +379,18 @@ int main(int argc, char *argv[])
                                       QCoreApplication::translate("main", "number"));
     parser.addOption(secamClickNrOption);
 
+    // Option to set the SECAM colour step restoration
+    QCommandLineOption secamStepRestoreOption(QStringList() << "secam-step-restore",
+                                      QCoreApplication::translate("main", "SECAM: restore the colour steps the encoder's limiter left short, on a composite input with a clean carrier (0 disables; default 1.0)"),
+                                      QCoreApplication::translate("main", "number"));
+    parser.addOption(secamStepRestoreOption);
+
+    // Option to set the SECAM colour delay on composite inputs
+    QCommandLineOption secamColourDelayOption(QStringList() << "secam-colour-delay",
+                                      QCoreApplication::translate("main", "SECAM: delay of the colour against the luma in ns (default: 140 on a composite input with a clean carrier, none otherwise; given, it applies to any input; 0 disables)"),
+                                      QCoreApplication::translate("main", "number"));
+    parser.addOption(secamColourDelayOption);
+
     // Options for an extra SECAM LF shelf de-emphasis
     QCommandLineOption secamLfExtraBreakOption(QStringList() << "secam-lf-extra-break",
                                       QCoreApplication::translate("main", "SECAM: extra LF shelf de-emphasis break frequency in Hz, on top of the standard one (default 0 = off)"),
@@ -566,6 +578,25 @@ int main(int argc, char *argv[])
             return -1;
         }
         secamConfig.clickNrLevel = value;
+    }
+
+    if (parser.isSet(secamStepRestoreOption)) {
+        const double value = parser.value(secamStepRestoreOption).toDouble();
+        if (value < 0.0 || value > 1.0) {
+            qCritical("SECAM colour step restoration must be between 0 and 1");
+            return -1;
+        }
+        secamConfig.stepRestore = value;
+    }
+
+    if (parser.isSet(secamColourDelayOption)) {
+        const double value = parser.value(secamColourDelayOption).toDouble();
+        if (value < 0.0 || value > 1000.0) {
+            qCritical("SECAM colour delay must be between 0 and 1000 ns");
+            return -1;
+        }
+        secamConfig.compositeColourDelay = value;
+        secamConfig.colourDelayExplicit = true;
     }
 
     if (parser.isSet(secamLfExtraBreakOption)) {
