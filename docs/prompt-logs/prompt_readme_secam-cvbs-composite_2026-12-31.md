@@ -415,3 +415,27 @@ Read as: C confirmed on the bars (restore point made); the red fringe looks smal
 - Branch `feat/secam-luma-carrier-subtract` = ... + a57eeaa + bb72e3b + e6a24c9 (+ this log), not pushed. Push, NES framing, Windows build: tabled by the user.
 - Open: on tape the colour crosses 50 % some 4-5 samples earlier at dark-to-bright edges than at bright-to-dark ones, on both tapes, not on clean captures, less in the hardware capture. Not the video low-pass, RF band-pass or RF boost of the profile, not the bell tuning. Not yet looked at: the FM demodulator and de-emphasis of the Quadruplex path (limiter, differential gain), the chroma decoder on a carrier whose amplitude follows the luma, and whether Tape Decode's TBC itself shows the gap with an independent demodulator.
 - On the Decode PC: `/tmp/cvbs_progressive/quad/` has both RF clips, TBCs, the reference frames, profile variants and all scripts; binaries `tbc-chroma-decoder.{old,new,ccb54a3,d,e}` (e = e6a24c9).
+
+### 2026-12-31 (16)
+
+> do a check pass
+
+#### Checked
+
+- Decode PC `~/tbc-tools-progressive`: branch `feat/secam-luma-carrier-subtract`, worktree clean, nothing on any remote (origin = GitHub, head not contained in a remote branch), no `SECAM_DUMP` / `SECAM_FORCE` hooks in committed source, `git diff --check` clean, build binary = the tested one.
+- Set folder on M: 45 files, none empty; README read through (D marked as withdrawn).
+- Restore-point zip: bundle + changed parts present.
+- `tbc-video-export --dry-run`: the decoder gets `--input-json <tbc>.json`, so the tape rule sees the same `tapeFormat` in normal use. Tape Decode writes `tapeFormat` CVBS for `SECAM_CVBS`, QUADRUPLEX for `SECAM_QUADRUPLEX`.
+
+#### Found and fixed (tbc-tools, next commit, `[skip ci]`, not pushed)
+
+- The colour delay followed the per-field carrier trust: on a direct capture between clean and noisy it would have moved the colour by a varying part of 2.5 samples field to field. Now all or nothing: direct composite capture yes, tape and separate luma/chroma TBCs no, option given yes.
+- No test covered the tape rule. `scripts/test-secam-composite-luma` now decodes its clean-carrier TBC a second time labelled QUADRUPLEX and requires the colour step to stay unrestored (14.11 %, limit 10).
+- Verified after both: EBU / PM5544 bit-identical to ccb54a3; 1972, 1986 (three segments), Quadruplex bars and both Y/C fixtures bit-identical to main; ctest 51/51 serial.
+
+#### Found, not changed
+
+- In `.db` metadata `tapeFormat` is read from the capture-notes column. A direct capture whose notes hold other text would be taken for tape (existing `isTapeSource()` has the same convention).
+- A CVBS capture from a decoder that writes no `tapeFormat` is measured as before; one that writes a tape name for a direct capture would be left alone. Only Tape Decode Rust's output was checked.
+- Earlier statement to correct: the full ctest after ccb54a3's last edit was 11/11 `secam|chroma` only; full 51/51 runs since: a57eeaa, e6a24c9 and this commit.
+- Left on the Decode PC in `/tmp/cvbs_progressive/quad/`: both RF clips (0.5 + 2.1 GB), TBCs (0.5 + 1.9 GB), reference frames, scripts.
