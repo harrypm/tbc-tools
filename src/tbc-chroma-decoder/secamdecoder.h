@@ -209,15 +209,16 @@ private:
         std::vector<double> maskLumaNarrow;            // narrower low-pass, at colour transitions
         std::vector<double> maskLumaWide;              // low-pass the carrier is subtracted under
         std::vector<std::complex<double>> maskLumaCarrier; // carrier estimate back into the composite
+        std::vector<double> maskLumaPairBand;          // the band two matching lines are averaged over
 
         // Combined-input luma with a clean carrier (separateLuma); the
         // field-sized ones are only sized when that path runs
         std::vector<std::complex<float>> lumaCarrier;  // carrier estimate, mixed down
         std::vector<float> lumaWeight;                 // 0 = carrier subtracted ... 1 = narrow low-pass
+        std::vector<float> lumaPairWeight;             // the core of a transition: line-pair cancellation
         std::vector<float> lumaScratchA;
         std::vector<float> lumaScratchB;
         std::vector<float> lumaScratchC;
-        std::vector<double> lumaRowNarrow;
         double carrierOffset = 0.0;                    // Hz from nominal block centre
         double mixFrequency = 0.0;                     // baseband mix, follows the offset
 

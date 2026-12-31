@@ -164,15 +164,19 @@ F_OR, F_OB = 4406250.0, 4250000.0        # D'R and D'B rest carriers
 CARRIER_LEVEL = 0.115 * (WHITE - BLACK)  # peak at the bell's centre: 23 % of black-white, peak to peak
 CARRIER_START, CARRIER_END = 104, 1120
 LINES_FIRST, LINES_LAST = 60, 140        # field rows of the luma pattern
-COLOUR_FIRST, COLOUR_LAST = 170, 250     # field rows of the colour step
+COLOUR_FIRST, COLOUR_LAST = 160, 210     # field rows of the slow colour step
+SHARP_FIRST, SHARP_LAST = 220, 290       # field rows of the sharp colour step
 THIN_LINES = (300, 420)                  # white lines 4 samples wide on grey, like a test card's grid
 STEPS = ((560, WHITE), (700, BLACK), (840, MID))
 COLOUR_STEP = (520, 800)
 COLOUR_RISE = 24
+SHARP_RISE = 5
 MAX_FLAT_ERROR = 0.25        # RMS % of black-white, away from every edge: the carrier is gone
 MAX_RING_ERROR = 0.30        # RMS %, 8 to 45 samples from a luma edge: no ringing beside it (the plain low-pass: 0.41)
 MAX_OVERSHOOT = 1.0          # %, beyond the levels either side of a luma edge (the plain low-pass: 1.55)
-MAX_COLOUR_EDGE_ERROR = 0.15 # RMS %, within 45 samples of the colour step
+MAX_COLOUR_EDGE_ERROR = 0.15 # RMS %, within 45 samples of the slow colour step
+MAX_SHARP_EDGE_ERROR = 0.12  # RMS %, within 45 samples of the sharp colour step, whose sidebands reach into the luma
+                             # band: needs the lines two apart averaged where their carriers are opposite (0.22 without)
 
 
 def anti_bell(frequency):
@@ -228,17 +232,17 @@ def pattern_luma(x):
     return value
 
 
-def carrier_line(red, coloured):
-    """One line of FM carrier as the encoder sends it: constant amplitude, at rest or deviated
-    between the COLOUR_STEP samples, then through the anti-bell."""
+def carrier_line(red, rise):
+    """One line of FM carrier as the encoder sends it: constant amplitude, at rest (rise 0) or
+    deviated between the COLOUR_STEP samples with that rise, then through the anti-bell."""
     rest = F_OR if red else F_OB
     deviation = 200000.0 if red else -150000.0
     size = 2048
     signal, phase = [0j] * size, 0.0
     for x in range(WIDTH):
         frequency = rest
-        if coloured:
-            frequency += deviation * (soft_step(x, COLOUR_STEP[0], COLOUR_RISE) - soft_step(x, COLOUR_STEP[1], COLOUR_RISE))
+        if rise:
+            frequency += deviation * (soft_step(x, COLOUR_STEP[0], rise) - soft_step(x, COLOUR_STEP[1], rise))
         phase += 2 * math.pi * frequency / SAMPLE_RATE
         gate = soft_step(x, CARRIER_START, 16) - soft_step(x, CARRIER_END, 16)
         signal[x] = complex(gate * CARRIER_LEVEL * math.sin(phase), 0)
@@ -255,17 +259,22 @@ def make_carrier_tbc(path, fields):
     lines = [SYNC_TIP if x < SYNC_END else pattern_luma(x) for x in range(WIDTH)]
     built = {}
     for red in (False, True):
-        for kind, luma, coloured in (("grey", grey, False), ("lines", lines, False), ("colour", grey, True)):
-            carrier = carrier_line(red, coloured)
-            built[red, kind] = array.array("H", [int(round(y + c)) for y, c in zip(luma, carrier)])
+        for kind, luma, rise in (("grey", grey, 0), ("lines", lines, 0), ("colour", grey, COLOUR_RISE),
+                                 ("sharp", grey, SHARP_RISE)):
+            carrier = carrier_line(red, rise)
+            # the subcarrier starts a line at 0 or at 180 degrees
+            for sign in (1, -1):
+                built[red, kind, sign] = array.array("H", [int(round(y + sign * c)) for y, c in zip(luma, carrier)])
     with open(path, "wb") as f:
         for index in range(fields):
             field = array.array("H")
             for row in range(HEIGHT):
                 kind = ("lines" if LINES_FIRST <= row < LINES_LAST
-                        else "colour" if COLOUR_FIRST <= row < COLOUR_LAST else "grey")
-                # the colour sequence runs on through the fields (313 lines each)
-                field.extend(built[(row + index) % 2 == 0, kind])
+                        else "colour" if COLOUR_FIRST <= row < COLOUR_LAST
+                        else "sharp" if SHARP_FIRST <= row < SHARP_LAST else "grey")
+                # the colour sequence runs on through the fields (313 lines each); two lines
+                # start one way up, the third the other (BT.470)
+                field.extend(built[(row + index) % 2 == 0, kind, -1 if row % 3 == 2 else 1])
             if sys.byteorder != "little":
                 field.byteswap()
             field.tofile(f)
@@ -326,12 +335,16 @@ def check_clean_carrier(decoder, workdir):
     colour_distance = lambda x: min(abs(x - at) for at in COLOUR_STEP)  # noqa: E731
     colour_edge = rms(colour_rows, lambda x: MID, [x for x in inside if colour_distance(x) <= 45])
     colour_flat = rms(colour_rows, lambda x: MID, [x for x in inside if colour_distance(x) > 45])
+    sharp_rows = rows_of(SHARP_FIRST, SHARP_LAST)
+    sharp_edge = rms(sharp_rows, lambda x: MID, [x for x in inside if colour_distance(x) <= 45])
     print(f"clean carrier, luma error in % of black-white: flat {flat:.3f}, beside luma edges {ring:.3f} "
-          f"(overshoot {overshoot:.3f}), at the colour step {colour_edge:.3f}, in flat colour {colour_flat:.3f}")
+          f"(overshoot {overshoot:.3f}), at the slow colour step {colour_edge:.3f}, at the sharp one {sharp_edge:.3f}, "
+          f"in flat colour {colour_flat:.3f}")
     problems = []
     for name, value, limit in (("away from edges", flat, MAX_FLAT_ERROR), ("in flat colour", colour_flat, MAX_FLAT_ERROR),
                                ("beside luma edges", ring, MAX_RING_ERROR),
-                               ("at the colour step", colour_edge, MAX_COLOUR_EDGE_ERROR)):
+                               ("at the slow colour step", colour_edge, MAX_COLOUR_EDGE_ERROR),
+                               ("at the sharp colour step", sharp_edge, MAX_SHARP_EDGE_ERROR)):
         if value > limit:
             problems.append(f"clean carrier: luma error {name} {value:.3f}% (limit {limit}%)")
     if overshoot > MAX_OVERSHOOT:
