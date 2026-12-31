@@ -370,3 +370,48 @@ Read as: the test patterns are accepted (not yet "push it"); on the 1972 Quadrup
 - Branch `feat/secam-luma-carrier-subtract` = ... + ccb54a3 + 9693760 + a57eeaa (+ this log), not pushed.
 - Open: cause of the early/late colour edges on the 1972 tape. Next candidates: the RF stage of Tape Decode's Quadruplex profile (de-emphasis, RF equalisation: chroma delay that depends on the luma level), the decoder's handling of a noisy carrier (click concealment, row filters), a second tape (1986F3) to see whether it is this recording.
 - Binaries on the Decode PC: `/tmp/cvbs_progressive/tbc-chroma-decoder.{old,new,ccb54a3,d}`; `quad/` has the dumps, profile variants and scripts.
+
+### 2026-12-31 (15)
+
+> C looks very accurate on the bars
+>
+> 1, the red fringing looks reduced
+>
+> 2 yes
+>
+> 3 lets tab that
+
+Read as: C confirmed on the bars (restore point made); the red fringe looks smaller to the user in the delayed versions; yes to pulling the 1986 clip through the Drive cache; push / NES framing / Windows build are tabled, not to be asked again until the user brings them up.
+
+#### Restore point
+
+- `AI Notebook\restore-points\tbc-tools-secam-colour-steps-2026-12-31-ccb54a3-a57eeaa.zip` + `.md`: git bundle of the unpushed branch and the changed parts. Confirmed state = ccb54a3.
+
+#### 1986F3 clip
+
+- 1,969 MB streamed with `quad\send_1986.cmd` (ffmpeg `-c copy` piped over ssh) to `/tmp/cvbs_progressive/quad/1986F3.flac`. C: free 22.3 GB before, 21.0 GB after (Drive cache).
+- Decode: SECAM_QUADRUPLEX, 2655 fields in 200 s. Content: bars with grey staircase (frames ~50-150), countdown on black (200-500), "Coups de Soleil" graphics (600-1100), FR3 idents (1200+).
+- Carrier trust moves with the picture: 0.23-0.26 on the bars, 1.00 on the black countdown frames (spread 0.12-0.15), 0.2-0.5 on graphics. 1972 clip: 0.01 / 0.05 / 0.15 / 0.27 at frames 20 / 100 / 200 / 300. Clean captures: spread 0.084-0.089 (EBU), 0.036-0.040 (PM5544).
+- Bars, colour against luma (`auto_edges.py`, rows 60-330): main U +0.61, V +0.90; a57eeaa (140 ns) +3.09 / +3.35. So a57eeaa made this tape worse.
+- Graphics frame 1100 (`pic_edges.py`, FRAMES=1), main: U rising -3.3, falling +0.3; V rising -5.2, falling -0.5.
+- Clean PM5544 the same way: U -3.2 / -3.4, V -3.5 / -3.0 (no gap between rising and falling). So the gap is a tape matter.
+
+#### Tape Decode profile variants on the 1972 head (`--profile-file`, `pic_edges.py`)
+
+- `video_lpf_freq` 5.2 -> 6.2 / 7.0 MHz: no change. `video_eq`: only used with `--sharpness`, not active. `video_bpf` low 1.5 -> 0.5 MHz: no change. RF band wider (18 MHz, `video_lpf_extra` 19 MHz): all four medians +0.2-0.3. Wider + `boost_bpf` 10.5-15 MHz x2: all four +0.6-0.9. Narrower (10.5 MHz order 3): -0.1 to -0.5. The rising/falling gap stays 4-5.7 samples in every variant.
+- Chroma blurred to the reference's softness (`blur_chroma.py`: gaussian, box, one-sided RC): a causal RC of 6 samples plus 2 samples advance brings V to the reference (-3.2 / +0.6) and overshoots on U; the medians are too noisy to tune a filter with.
+
+#### What went in: tbc-tools e6a24c9 (`[skip ci]`, not pushed)
+
+- A TBC whose metadata names a tape format (any `tapeFormat` but CVBS / LaserDisc) gets trust 0: no clean-carrier luma, no step restoration, no default delay. The delay follows the trust again (as in ccb54a3); `--secam-colour-delay` given by name still applies to anything. Takes back a57eeaa's tape delay.
+- Checked: EBU and PM5544 bit-identical to ccb54a3; 1972, 1986 (three segments) and the Quadruplex bars bit-identical to main 5338460; ctest 51/51 serial.
+
+#### Set
+
+- Added `quad1986_*` (full clip mkv 110 MB, three stills, three as-decoded / 140 ns crops) and a README correction about D.
+
+#### State after (15)
+
+- Branch `feat/secam-luma-carrier-subtract` = ... + a57eeaa + bb72e3b + e6a24c9 (+ this log), not pushed. Push, NES framing, Windows build: tabled by the user.
+- Open: on tape the colour crosses 50 % some 4-5 samples earlier at dark-to-bright edges than at bright-to-dark ones, on both tapes, not on clean captures, less in the hardware capture. Not the video low-pass, RF band-pass or RF boost of the profile, not the bell tuning. Not yet looked at: the FM demodulator and de-emphasis of the Quadruplex path (limiter, differential gain), the chroma decoder on a carrier whose amplitude follows the luma, and whether Tape Decode's TBC itself shows the gap with an independent demodulator.
+- On the Decode PC: `/tmp/cvbs_progressive/quad/` has both RF clips, TBCs, the reference frames, profile variants and all scripts; binaries `tbc-chroma-decoder.{old,new,ccb54a3,d,e}` (e = e6a24c9).
