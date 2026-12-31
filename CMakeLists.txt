@@ -457,6 +457,14 @@ if(BUILD_TESTING)
     )
     set_tests_properties(chroma-ntsc-console PROPERTIES DEPENDS chroma-pal-ycbcr)
 
+    # SECAM decoder on a composite input: the luma low-pass below the FM block
+    add_test(
+        NAME chroma-secam-composite-luma
+        COMMAND ${SCRIPTS_DIR}/test-secam-composite-luma
+            --build ${CMAKE_BINARY_DIR}
+    )
+    set_tests_properties(chroma-secam-composite-luma PROPERTIES DEPENDS chroma-ntsc-console)
+
     # Tests using pre-generated TBC files (ld-decode/ld-cut not part of this repo)
     # Note: These tests were previously named ld-cut-ntsc and decode-ntsc-cav but both
     # used the same source file. Now using pre-generated TBC, they test the same pipeline.

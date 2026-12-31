@@ -32,6 +32,8 @@ tbc-chroma-decoder [options] <input.tbc> <output.rgb>
 
 The `secam` decoder FM-demodulates the restored studio SECAM chroma block (FM rest carriers 4.25/4.40625 MHz) that vhs-decode writes for SECAM/MESECAM sources; `secam-predemod` is for chroma TBCs that already carry pre-demodulated Dr/Db.
 
+A composite (CVBS) SECAM TBC carries the luma and the FM block in one signal. The `secam` decoder recognises it by its sync tips and also outputs the luma, low-passed below the block: flat to 2.9 MHz, half amplitude at 3.2 MHz, nothing from 3.5 MHz up. Luma inside the block's band cannot be told from colour and is not recovered.
+
 #### Output Control
 - `-p, --output-format <format>`: Output format (rgb, yuv, y4m; default rgb); RGB48, YUV444P16, GRAY16 pixel formats are supported
 - `-r, --reverse`: Reverse the field order to second/first (default first/second)

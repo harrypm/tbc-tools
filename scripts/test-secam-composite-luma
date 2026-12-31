@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+#
+# test-secam-composite-luma - luma response of the SECAM decoder on composite input
+#
+# This file is part of tbc-tools.
+#
+# test-secam-composite-luma is free software: you can redistribute it and/or
+# modify it under the terms of the GNU General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+"""Measure the luma low-pass the SECAM decoder applies to a composite input.
+
+A composite (CVBS) SECAM TBC carries luma and the FM colour block together,
+and the decoder outputs the luma low-passed below the block. This writes a
+composite-style TBC (sync tips, so the decoder takes it for composite) whose
+rows carry sine waves of known amplitude, a frequency per band of rows,
+decodes it with the secam decoder, and reads the gain at each frequency from
+the luma output. The response must be flat in the pass band, fall and never
+rise again through the roll-off, sit near half amplitude at 3.2 MHz, and
+leave nothing at the colour block's frequencies.
+
+Only the Python standard library is used.
+"""
+
+import argparse
+import array
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+WIDTH, HEIGHT = 1135, 313
+SAMPLE_RATE = 4 * 4433618.75
+BLACK, WHITE = 16384.0, 54016.0
+SYNC_TIP = 2000
+SYNC_END = 84
+ACTIVE_START, ACTIVE_END = 185, 1107
+FIRST_FIELD_LINE = 22  # field row of the output's first row
+TONE_START, TONE_END = 260, 1040
+AMPLITUDE = 0.2 * (WHITE - BLACK)
+MID = BLACK + 0.5 * (WHITE - BLACK)
+FREQUENCIES = [0.5e6, 1.5e6, 2.5e6, 2.9e6, 3.05e6, 3.15e6, 3.2e6, 3.3e6, 3.4e6, 3.6e6, 3.8e6, 4.3e6, 5.0e6]
+FIRST_ROW, ROWS_PER_TONE = 40, 20
+
+PASS_BAND_END = 2.5e6    # gain at least 0.98 up to here
+STOP_BAND_START = 3.8e6  # gain at most 0.01 from here (the FM block's lower edge)
+HALF_FREQUENCY = 3.2e6   # gain 0.3 to 0.7 here
+
+
+def tone_of_row(row):
+    index = (row - FIRST_ROW) // ROWS_PER_TONE
+    return index if row >= FIRST_ROW and index < len(FREQUENCIES) else None
+
+
+def make_tbc(path, fields):
+    lines = []
+    for frequency in FREQUENCIES:
+        line = []
+        for x in range(WIDTH):
+            if x < SYNC_END:
+                line.append(SYNC_TIP)
+                continue
+            value = MID if ACTIVE_START <= x < ACTIVE_END else BLACK
+            if TONE_START <= x < TONE_END:
+                # raised-cosine ends over 40 samples
+                edge = min(x - TONE_START, TONE_END - 1 - x, 40) / 40
+                taper = 0.5 - 0.5 * math.cos(math.pi * edge)
+                value += taper * AMPLITUDE * math.sin(2 * math.pi * frequency * x / SAMPLE_RATE)
+            line.append(int(round(value)))
+        lines.append(array.array("H", line))
+    plain = array.array("H", [SYNC_TIP if x < SYNC_END else int(MID if ACTIVE_START <= x < ACTIVE_END else BLACK)
+                              for x in range(WIDTH)])
+    field = array.array("H")
+    for row in range(HEIGHT):
+        tone = tone_of_row(row)
+        field.extend(plain if tone is None else lines[tone])
+    if sys.byteorder != "little":
+        field.byteswap()
+    with open(path, "wb") as f:
+        for _ in range(fields):
+            field.tofile(f)
+    meta = {
+        "videoParameters": {
+            "numberOfSequentialFields": fields, "system": "SECAM", "medium": "CVBS",
+            "fieldWidth": WIDTH, "fieldHeight": HEIGHT, "sampleRate": SAMPLE_RATE,
+            "black16bIre": BLACK, "white16bIre": WHITE, "blanking16bIre": BLACK,
+            "colourBurstStart": 98, "colourBurstEnd": 138,
+            "activeVideoStart": ACTIVE_START, "activeVideoEnd": ACTIVE_END, "tapeFormat": "CVBS",
+        },
+        "pcmAudioParameters": {"bits": 16, "isLittleEndian": True, "isSigned": True, "sampleRate": 0},
+        "fields": [{"isFirstField": i % 2 == 0, "isDuplicateField": False, "syncConf": 100,
+                    "seqNo": i + 1, "fieldPhaseID": (i % 8) + 1} for i in range(fields)],
+    }
+    with open(path + ".json", "w") as f:
+        json.dump(meta, f)
+
+
+def read_luma(path):
+    """First frame's luma as rows of 16-bit samples, in TBC units."""
+    with open(path, "rb") as f:
+        header = f.readline().split()
+        width = int(next(t[1:] for t in header if t.startswith(b"W")))
+        height = int(next(t[1:] for t in header if t.startswith(b"H")))
+        if not f.readline().startswith(b"FRAME"):
+            raise RuntimeError("no frame in the decoder output")
+        plane = array.array("H")
+        plane.frombytes(f.read(width * height * 2))
+    if sys.byteorder != "little":
+        plane.byteswap()
+    scale = (WHITE - BLACK) / (219 * 256)
+    return width, height, [[(plane[r * width + x] - 16 * 256) * scale + BLACK for x in range(width)]
+                           for r in range(height)]
+
+
+def measure_gain(rows, frequency, x_offset):
+    """Amplitude of the tone in the rows (output coordinates) against the generated one."""
+    x0, x1 = TONE_START + 60 - x_offset, TONE_END - 60 - x_offset
+    n = x1 - x0
+    total = 0.0
+    for row in rows:
+        mean = sum(row[x0:x1]) / n
+        s = c = ws = wc = 0.0
+        for i in range(n):
+            window = 0.5 - 0.5 * math.cos(2 * math.pi * (i + 0.5) / n)
+            angle = 2 * math.pi * frequency * (x0 + i + x_offset) / SAMPLE_RATE
+            value = (row[x0 + i] - mean) * window
+            s += value * math.sin(angle)
+            c += value * math.cos(angle)
+            ws += window * math.sin(angle) ** 2
+            wc += window * math.cos(angle) ** 2
+        total += math.hypot(s / ws, c / wc)
+    return total / len(rows) / AMPLITUDE
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--build", required=True, help="build directory (bin/tbc-chroma-decoder)")
+    parser.add_argument("--keep", action="store_true", help="keep the generated files")
+    args = parser.parse_args()
+
+    decoder = os.path.join(args.build, "bin", "tbc-chroma-decoder")
+    if not os.path.exists(decoder):
+        decoder = os.path.join(args.build, "src", "tbc-chroma-decoder", "tbc-chroma-decoder")
+    workdir = tempfile.mkdtemp(prefix="test-secam-composite-luma-")
+    problems = []
+    try:
+        tbc = os.path.join(workdir, "tones.tbc")
+        out = os.path.join(workdir, "tones.y4m")
+        make_tbc(tbc, 4)
+        result = subprocess.run([decoder, "--quiet", "-f", "secam", "-s", "1", "-l", "1", "-p", "y4m",
+                                 "--input-json", tbc + ".json", tbc, out],
+                                capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+        if result.returncode != 0:
+            sys.stderr.write(result.stdout + result.stderr)
+            raise RuntimeError("tbc-chroma-decoder failed")
+        width, height, luma = read_luma(out)
+        x_offset = ACTIVE_START - (width - (ACTIVE_END - ACTIVE_START)) // 2
+
+        gains = []
+        for index, frequency in enumerate(FREQUENCIES):
+            first = FIRST_ROW + index * ROWS_PER_TONE
+            # the band's middle field rows, both fields
+            rows = [luma[2 * (field_row - FIRST_FIELD_LINE) + half]
+                    for field_row in range(first + 5, first + ROWS_PER_TONE - 5) for half in (0, 1)]
+            gains.append(measure_gain(rows, frequency, x_offset))
+            print(f"{frequency / 1e6:5.2f} MHz: gain {gains[-1]:.3f}")
+
+        for frequency, gain in zip(FREQUENCIES, gains):
+            if frequency <= PASS_BAND_END and gain < 0.98:
+                problems.append(f"pass band: gain {gain:.3f} at {frequency / 1e6:g} MHz")
+            if frequency <= PASS_BAND_END and gain > 1.02:
+                problems.append(f"pass band: gain {gain:.3f} at {frequency / 1e6:g} MHz")
+            if frequency >= STOP_BAND_START and gain > 0.01:
+                problems.append(f"colour block: gain {gain:.3f} at {frequency / 1e6:g} MHz")
+            if frequency == HALF_FREQUENCY and not 0.3 <= gain <= 0.7:
+                problems.append(f"gain {gain:.3f} at {frequency / 1e6:g} MHz, expected about 0.5")
+        for (f0, g0), (f1, g1) in zip(zip(FREQUENCIES, gains), zip(FREQUENCIES[1:], gains[1:])):
+            if g1 > g0 + 0.01:
+                problems.append(f"the response rises from {g0:.3f} at {f0 / 1e6:g} MHz to {g1:.3f} at {f1 / 1e6:g} MHz")
+    finally:
+        if args.keep:
+            print(f"files kept in {workdir}")
+        else:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    if problems:
+        print("FAILED:\n  " + "\n  ".join(problems))
+        return 1
+    print("composite luma response ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

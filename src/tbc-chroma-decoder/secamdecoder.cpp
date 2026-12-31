@@ -81,6 +81,12 @@ constexpr double kBandStopHi = 5700000.0;
 constexpr double kCombinedBandFlatHz = 450000.0;
 constexpr double kCombinedBandStopHz = 580000.0;
 
+// Combined-input luma low-pass, as offsets below the FM block centre (Hz):
+// flat to 2.90 MHz, raised-cosine to zero at 3.50 MHz for a block at its
+// nominal place (half amplitude at 3.20 MHz). See buildChromaMasks.
+constexpr double kCombinedLumaPassBelowHz = 1428125.0;
+constexpr double kCombinedLumaStopBelowHz = 828125.0;
+
 double bandGain(double f, double stopLo, double passLo, double passHi, double stopHi)
 {
     const double af = std::abs(f);
@@ -549,23 +555,35 @@ void SecamDecoder::buildChromaMasks(FieldWork &work) const
         const double fShifted = std::abs(f) - work.carrierOffset;
         work.maskChroma[k] = analyticFactor * bandGain(fShifted, stopLo, passLo, passHi, stopHi)
                              * bellNetwork(std::abs(f), kBellCentre + work.carrierOffset);
-        // Combined-input luma path: a STEEP low-pass below the FM block.
-        // A notch around the steady block cannot catch the transient
-        // sidebands a colour edge sweeps across the band skirts (dot crawl
-        // on colour transitions), and luma inside/above the block band is
-        // unrecoverable in a CVBS source. Corner + steepness match the
-        // separated-mode decode the user validated (3.2 MHz order-12 luma
-        // LPF: pass to ~3.1 MHz, stopped by ~3.35 MHz), anchored on the
-        // measured block centre + offset like the chroma masks. Real
-        // symmetric gain: applied to the raw composite.
+        // Combined-input luma path: a low-pass below the FM block. A notch
+        // around the steady block cannot catch the transient sidebands a
+        // colour edge sweeps across the band skirts (dot crawl on colour
+        // transitions), and luma inside/above the block band is
+        // unrecoverable in a CVBS source. Half amplitude is at 3.2 MHz, the
+        // corner of the separated-mode decode the user validated (a 3.2 MHz
+        // order-12 luma LPF), with a raised-cosine roll-off from 2.90 to
+        // 3.50 MHz, anchored on the measured block centre + offset like the
+        // chroma masks. Real symmetric gain: applied to the raw composite.
+        //
+        // The roll-off must FALL from 1 at lumaPass to 0 at lumaStop. It was
+        // written rising (0.5 - 0.5 cos), which made the gain drop to 0 at
+        // 3.10 MHz, climb back to 1 at 3.35 MHz and drop again: two brick
+        // walls, measured in the output as 3.3 MHz ringing for some 100
+        // samples after every strong vertical edge and a faint carrier-locked
+        // pattern inside flat colour. Measured against carrier-free luma on
+        // two real CVBS captures (hacktv EBU bars, a PM5544 card) and the
+        // etienne composite, 2.90-3.50 MHz then has a lower error than the
+        // former 3.10-3.35 MHz edges on each; a lower pass edge costs real
+        // detail (the card's 2.8 MHz grating), a higher stop edge lets in
+        // more of the colour edges' sidebands.
         {
             const double blockCentre = 0.5 * (kNominalFob + kNominalFor) + work.carrierOffset;
-            const double lumaPass = blockCentre - 1230000.0;
-            const double lumaStop = blockCentre - 980000.0;
+            const double lumaPass = blockCentre - kCombinedLumaPassBelowHz;
+            const double lumaStop = blockCentre - kCombinedLumaStopBelowHz;
             if (std::abs(f) <= lumaPass) work.maskLuma[k] = 1.0;
             else if (std::abs(f) < lumaStop) {
                 const double t = (std::abs(f) - lumaPass) / (lumaStop - lumaPass);
-                work.maskLuma[k] = 0.5 - 0.5 * std::cos(M_PI * t);
+                work.maskLuma[k] = 0.5 + 0.5 * std::cos(M_PI * t);
             } else {
                 work.maskLuma[k] = 0.0;
             }
