@@ -44,6 +44,10 @@
 
 > alright commit and push improvements to tbc-tools
 
+### 2027-01-01 12:30
+
+> yes merge into main
+
 <!-- ai-notebook-log: new prompts are added above this line -->
 
 ## Work log
@@ -306,9 +310,14 @@ C++ decoder, mean over the 10 held-out clips, Y error %:
 - `git fetch`: origin/main still `001ae0a`, branch `feat/transform-pal-full-spec` two commits ahead, tree clean; no rebase needed. Build, `ci/check_ci_contracts.py` and `ctest -j 1` (54/54) were run on this base for the code commit `2917a9e`; the later commits are prompt log only.
 - The only remote is GitHub (`origin`). `.github/workflows/tests.yml` runs on every push, so the head commit carries `[skip ci]`; no GitHub-hosted run is wanted for this (not a release).
 - Pushed the branch `feat/transform-pal-full-spec` to origin. Not merged into main.
+### User: "yes merge into main"
+
+- `git fetch`: origin/main still `001ae0a`, the base of the branch, so the merged tree is the tested branch tree (only prompt log commits after the tested code commit `2917a9e`).
+- Merge made in the `~/tbc-tools-transform` worktree on a detached `origin/main` (`git merge --no-ff feat/transform-pal-full-spec`), so the `~/tbc-tools` worktree another session uses was not touched; it needs a `git pull` to see the merge.
+- Pushed to `origin main` with `[skip ci]` on the merge and on this log commit; no GitHub-hosted run wanted (not a release).
 ## Status
 
-- tbc-tools branch eat/transform-pal-full-spec pushed to origin (level mode, NTSC 2D/3D combs, chroma-crawl test, docs, prompt log). Not merged into main.
+- Merged into tbc-tools main and pushed: level mode for the PAL Transform decoders, NTSC 2D/3D combs without dot crawl, chroma-crawl test, docs, prompt log.
 - No decoder change came out of the threshold study.
 - vhs-decode: float64 patch tested, not committed anywhere.
-- Open: merge into main; which capture Stephen was looking at; what is wrong with transform2d for the user.
+- Open: which capture Stephen was looking at; what is wrong with transform2d for the user.
