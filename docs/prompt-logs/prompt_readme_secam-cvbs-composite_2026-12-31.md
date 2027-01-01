@@ -491,3 +491,21 @@ Read as: C confirmed on the bars (restore point made); the red fringe looks smal
 - Checks (`td_check.sh`, 1986F3 excerpt): default decode vs d0112a9 binary `.tbc` and `.tbc.json` identical; `--high-boost 3` / `5` `.tbc` identical to the x3 / x5 test-profile decodes (JSON differs only in `tapeFormat`, "custom" for profile files); PAL_QUADRUPLEX identical; no NTSC Quadruplex profile exists. `cargo test --release -p tape-decode-cli` 21 passed.
 - Pushed the branch to `harrypm/tape-decode-rust-gui` (not master; fork master stays d0112a9). Its workflows run only on `workflow_dispatch` and `v*` tags; `gh run list` shows no new run.
 - Waiting on: the user's own try of `--high-boost 3` / `5` on a Quadruplex SECAM tape (CLI or launcher Extra arguments), and whether to merge the branch into master.
+
+### 2027-01-01 (19)
+
+> Merge current code into master
+
+- Tape Decode: checked the fork's master was still d0112a9, added a merge note to `prompt_logs/SECAM_QUADRUPLEX_BOOST_BAND_20261231.md` (92b4bab, `[skip ci]`), and fast-forwarded `harrypm/tape-decode-rust-gui` master d0112a9 -> 92b4bab (no merge commit; 9893b38 profile + README, 23c2524 and 92b4bab prompt log). Branch pushed to the same commit. `gh run list`: no new run (workflows only on dispatch / `v*` tags).
+- Local refs in the Decode PC repo (`~/tape-decode-rust-progressive` worktrees) left alone; `~/tape-decode-rust-inputfmt` stays on `feat/secam-quadruplex-boost-band` = 92b4bab.
+- tbc-tools `feat/secam-luma-carrier-subtract` (b64e605) is not merged into tbc-tools main (main moved to 748c62ab); left for the user to decide.
+- The user has not yet tried `--high-boost` on their own capture.
+
+### 2027-01-01 (20)
+
+> Fast forward and merge the SECAM bits
+
+- tbc-tools: origin/main = 748c62a (PR #43: dropout correction on Y+C, files under `src/tbc-dropout-correct` and the export wrapper/test); no files shared with the branch. A pure fast-forward was not possible, so: merge commit 222c84d (parents 748c62a, b64e605; `main` first) `Merge branch 'feat/secam-luma-carrier-subtract': SECAM composite decoding [skip ci]`, made in the Decode PC worktree from a detached origin/main, then the branch moved to it.
+- Checks on the merged tree: build clean; full serial ctest 51/51 (49 "Test Passed" + 2 help tests that pass by regex, rerun to confirm; `LastTestsFailed.log` naming `chroma-secam-composite-luma` was stale from 12-31 07:49, the test passed in this run); merged `tbc-chroma-decoder` vs the 704de77 binary bit-identical on EBU, PM5544, 1986F3 and 1972RM (6 frames each); `tbc-video-export --dry-run` passes `--input-json <tbc>.json` to the chroma decoder.
+- Pushed from the Decode PC: `main` 748c62a -> (this log commit, `[skip ci]`), fast-forward; branch to the same commit. `tests.yml` runs on every push; the tip commit carries `[skip ci]`; other workflows run only on dispatch / tags.
+- Windows clone `C:\Users\Harry\tbc-tools` left alone (its checked-out main has another session's uncommitted changes).
