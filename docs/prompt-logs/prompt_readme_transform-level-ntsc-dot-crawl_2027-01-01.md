@@ -16,6 +16,26 @@
 
 > use the HackDAC MISRC V2.5 samples for this task both local and on the shared drive if need be
 
+### 2027-01-01 10:11
+
+> ah I miss quoted
+> 
+> 
+> Stephen_Neal:
+> 
+> Though a baseband run through a BBC PAL Transform 3D hardware decoder is likely to still have an edge as it has tuned thresholds, which the current software implementation doesn't
+> 
+> Be great if we could get rid of that constant repeating HF patterning and LF rumble in cvbs-decode (unless it's baked into the capture) 
+> 
+> R|B — Yesterday at 07:59 AM
+> Is that a result of the capture setup?
+> 
+> Stephen_Neal — Yesterday at 08:04 AM
+> I can't say - LF rumbling could be capture quality or dodgy line-by-line clamping in software or poor quality analogue stages - though it only seems to impact subcarrier - so it may be more to do with dodgy retiming.  The HF patterning is more complex I suspect - though could be some kind of aliasing.
+> 
+> EDIT - actually it looks like the LF rumble is chroma only and may align with the HF artefacts so the two may be the same issue  
+> It's a long way from good though.
+
 <!-- ai-notebook-log: new prompts are added above this line -->
 
 ## Work log
@@ -163,8 +183,114 @@
 - "Fix 2D": what is wrong with `transform2d` for the user was not stated. Measured: it is weak only at colour changes from line to line (inherent to a one-field Transform filter); level mode is the only measured gain (10 % on natural pictures). Nothing else changed.
 - tbc-analyse control for the Transform mode; `ntsc1d`; PAL default threshold (0.6 is better overall on clean synthetic pictures, worse for chroma left in luma).
 - `ntsc_ref` / `pal_ref` HackDAC clips (0.42 s) not used.
+## Correction from the user (after the first commit)
+
+> ah I miss quoted
+
+The quote behind "missing weights" (Stephen_Neal, Discord):
+
+> Though a baseband run through a BBC PAL Transform 3D hardware decoder is likely to still have an edge as it has tuned thresholds, which the current software implementation doesn't
+>
+> Be great if we could get rid of that constant repeating HF patterning and LF rumble in cvbs-decode (unless it's baked into the capture)
+>
+> [...] LF rumbling could be capture quality or dodgy line-by-line clamping in software or poor quality analogue stages - though it only seems to impact subcarrier - so it may be more to do with dodgy retiming. The HF patterning is more complex I suspect - though could be some kind of aliasing. EDIT - actually it looks like the LF rumble is chroma only and may align with the HF artefacts so the two may be the same issue
+
+- So the missing piece is a tuned per-bin threshold table (`--transform-thresholds` exists, no table ships), not the level rule. The level mode already committed stays (it is the original tool's other mode).
+- Second point: chroma-only "HF patterning and LF rumble" in cvbs-decode. Which capture and which cvbs-decode (vhs-decode's, or Tape Decode's) is not stated.
+
+### Tuned thresholds: method (`tune.py`)
+
+- Ten natural clips now (added from Xiph derf, first 131 MB each, Decode PC only: ducks_take_off, in_to_tree, old_town_cross, park_joy, stockholm, FourPeople, vidyo4), 24 interlaced PAL frames each, through `tbc-chroma-encoder`.
+- For every bin pair of every tile, r = smaller / larger magnitude, and the true luma L, chroma C and added noise N (0, 0.5, 1.5 IRE): keeping costs |L|^2 + |L+N|^2, dropping costs 2|C|^2. Histograms per bin over r give the cost of any table; the best threshold per bin is the cheapest bucket edge. Tables are smoothed over neighbouring bins. 3D (768 values) and 2D (80 values) alike.
+- Leave-one-clip-out, in the numpy model and then in the C++ decoder (`cvcpp.sh`, `aggr.py`).
+
+### Tuned thresholds: first result (least total error)
+
+C++ decoder, mean over the 10 held-out clips, Y error %:
+
+| 3D | full picture | colour only: chroma left in luma | luma only: luma taken as chroma |
+|---|---|---|---|
+| uniform 0.4 (default) | 1.139 | 0.156 | 0.955 |
+| uniform 0.6 | 0.942 | 0.244 | 0.674 |
+| tuned, least error (smooth2) | 0.866 | 0.399 | 0.468 |
+| tuned, chroma counted 4x | 1.012 | 0.264 | 0.765 |
+
+| 2D | full picture | colour only | luma only |
+|---|---|---|---|
+| uniform 0.4 (default) | 1.664 | 0.207 | 1.464 |
+| uniform 0.6 | 1.390 | 0.344 | 1.045 |
+| tuned, least error (smooth2) | 1.244 | 0.629 | 0.805 |
+
+- The tuned table does generalise now (all 10 held-out clips better in 3D, total error -24 %), but most bins far from the carriers get threshold 1.0 (never chroma), so a picture of colour alone keeps 2.6 times more chroma in its luma: more dot crawl at colour edges, the opposite of the aim. Weighting chroma in the full-picture cost does not repair it (worse than uniform 0.6 on both counts).
+- Next: tune for least luma taken at no more chroma left than uniform 0.4 (colour-only and luma-only versions of each clip in the cost), and compare the two trade-off curves.
+
+### cvbs-decode "HF patterning / LF rumble" (`chroma_flat.py`)
+
+- Measure: decoded U/V inside the flat bars of the HackDAC PAL EBU capture, 40 frames, each bar's mean taken away; split into the part fixed on the picture and the part that moves, and each into line means (streaks) and the rest. RMS, % of chroma range; the bars are 31 % saturation.
+
+| TBC from | decoder | fixed: lines | fixed: along line | moving: lines | moving: along line |
+|---|---|---|---|---|---|
+| Tape Decode cvbs-decode | pal2d | 0.002 | 0.017 | 0.009 | 0.053 |
+| Tape Decode cvbs-decode | transform3d | 0.002 | 0.016 | 0.008 | 0.016 |
+| vhs-decode cvbs-decode (15970dab) | pal2d | 0.007 | 0.017 | 0.025 | 0.059 |
+| vhs-decode cvbs-decode | transform3d | 0.007 | 0.017 | 0.022 | 0.029 |
+
+- On this capture neither decoder shows a pattern or rumble of a visible size (all under 0.06 % of chroma range, 60 dB below the chroma). vhs-decode's line-to-line chroma wander is 3 times Tape Decode's, still 0.025 %.
+- That measure looks at decoded U/V only and missed the fault: see "cvbs-decode patterning: cause found" below.
+### Tuned thresholds: second round, and the result
+
+- `tune.py` extended: colour-only and luma-only versions of every clip in the statistics, weight `--mu` on chroma left; `front` prints the held-out trade-off; `cvcpp.sh` / `cvu.sh` / `aggr.py` run leave-one-clip-out tables and uniform thresholds through the C++ decoder, the patterns and the HackDAC captures.
+- transform3d, mean of 10 held-out clips, Y error %:
+
+| | chroma left in luma | luma taken as chroma | full picture |
+|---|---|---|---|
+| uniform 0.3 | 0.120 | 1.140 | 1.300 |
+| uniform 0.4 (default) | 0.156 | 0.955 | 1.139 |
+| uniform 0.6 | 0.244 | 0.674 | 0.942 |
+| table, least error | 0.399 | 0.468 | 0.866 |
+| table, mu 16 | 0.229 | 0.704 | 0.962 |
+| table, mu 64 | 0.144 | 0.974 | 1.161 |
+| table, mu 128 | 0.114 | 1.146 | 1.308 |
+
+- A per-bin table moves along the same curve as the single threshold (mu 64 = uniform 0.4, mu 128 = uniform 0.3, mu 16 = uniform 0.6). transform2d the same (mu 128: 0.157 / 1.828 against uniform 0.3: 0.154 / 1.729).
+- Least-error table on the real test cards, crawl at colour edges %: EBU 3D 0.200 -> 1.299, EBU 2D 0.227 -> 3.124, Philips 3D 0.415 -> 1.383, Philips 2D 1.192 -> 2.726. Worse by 2 to 14 times.
+- Decision: no table shipped, decoder defaults unchanged, nothing added to the repo for this. A table fitted to measured error does not reproduce whatever the BBC hardware's tuning bought; that tuning was presumably done by eye and no copy of it is public.
+
+### cvbs-decode patterning: cause found (vhs-decode 15970dab)
+
+- `spur.py`: in flat colour bars a line is a level plus a sine at fs/4; fit that, average the spectrum of what is left, relative to the subcarrier. vhs-decode against Tape Decode on the HackDAC PAL EBU capture (40 MSPS):
+
+| field lines | tones in vhs-decode's TBC | Tape Decode |
+|---|---|---|
+| 30-69 | none | noise floor (-61 dBc) |
+| 75-119 | -52 dBc at fsc +/- 3.1 MHz | noise floor |
+| 125-219 | -49 dBc at fsc +/- 1.56 MHz | noise floor |
+| 230-299 | -45.5 dBc at fsc +/- 1.56 MHz | noise floor |
+
+- Cause: `lddecode/utils.py` `scale_field()`, `coord = np.float32(interpolated_pixel_locs[i])`. 24 bits: past input sample 2^18 the position is rounded to 1/32 sample, past 2^19 to 1/16. 40 MSPS is 2560 samples a line, so the steps fall at field lines 102 and 205, which is where the tones change. Predicted tone for 1/16 steps: frac(16 x 40/17.734475) x 17.73 MHz = 1.56 MHz; for 1/32: 3.12 MHz. Both match.
+- Fix tested: keep the position in float64 (one line). Worktree `/tmp/transform_fullspec/vhsd-f64` (detached, not committed). Result: noise floor in every band, same as Tape Decode. Fine luma pattern in the decoded bars (pal2d, bottom of picture): Tape Decode 0.095 %, vhs-decode 0.377 %, patched 0.144 %.
+- The function is shared by vhs-decode, cvbs-decode and ld-decode in that tree.
+
+### cvbs-decode "LF rumble"
+
+- `burst_stab.py`, `sync_stab.py`, `levels.py`: per-line burst phase, sync edge position, sync tip and back porch level.
+- DC-coupled HackDAC EBU capture: burst phase down a field 0.16 degrees rms (Tape Decode), 0.24 (vhs-decode). No rumble.
+- Hellsing, 20 MSPS: the raw capture is AC coupled, back porch -14 to +9.5 IRE down every field.
+
+| | level left in the TBC | burst phase down a field | burst |
+|---|---|---|---|
+| Tape Decode | 0.05 IRE | 0.62 deg rms, 3.3 max | 16.38 IRE |
+| vhs-decode cvbs-decode | +/-2 IRE slow wave | 4.94 deg rms, 25 max | 14.47 IRE |
+| vhs-decode cvbs-decode `-C` | 0.03 IRE | 2.39 deg rms, 9.9 max | 16.41 IRE |
+
+- `--skip_hsync_refine` changes nothing; `--right_hand_hsync` makes it far worse (92 degrees rms).
+- vhs-decode also logged "Unable to find any sync pulses, skipping one field" several times on this capture without `-C`.
+
+### Delivered
+
+- `M:\Decode\Bits of Development\2027-01-01 Transform thresholds study + cvbs-decode patterning AB` (14 files, README.txt): patterning stills, the vhs-decode patch, threshold crops and tables (not recommended), measurement text files.
 ## Status
 
-- Branch `feat/transform-pal-full-spec` in `~/tbc-tools-transform` (Decode PC): one commit `[skip ci]`, rebased onto origin/main 001ae0a (22 commits newer than the 4b20029 the work started from; no conflicts). After the rebase: full build exit 0, `ci/check_ci_contracts.py` passed, `ctest -j 1` 54/54 passed. Not pushed.
-- A/B set: `M:\Decode\Bits of Development\2027-01-01 Transform level + NTSC dot crawl AB` (29 files, 6.3 MB, README.txt inside).
-- Waiting for the user's look at the A/B set and a go-ahead before any push.
+- tbc-tools branch eat/transform-pal-full-spec: one code commit (level mode, NTSC combs), not pushed. No decoder change came out of the threshold study.
+- vhs-decode: patch tested, not committed anywhere.
+- Open: which capture Stephen was looking at; what is wrong with transform2d for the user; push go-ahead; whether to send the vhs-decode patch upstream.
