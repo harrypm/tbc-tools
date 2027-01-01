@@ -36,6 +36,14 @@
 > EDIT - actually it looks like the LF rumble is chroma only and may align with the HF artefacts so the two may be the same issue  
 > It's a long way from good though.
 
+### 2027-01-01 11:18
+
+> I want to use my new CVBS-Decode Rust
+
+### 2027-01-01 12:28
+
+> alright commit and push improvements to tbc-tools
+
 <!-- ai-notebook-log: new prompts are added above this line -->
 
 ## Work log
@@ -289,8 +297,18 @@ C++ decoder, mean over the 10 held-out clips, Y error %:
 ### Delivered
 
 - `M:\Decode\Bits of Development\2027-01-01 Transform thresholds study + cvbs-decode patterning AB` (14 files, README.txt): patterning stills, the vhs-decode patch, threshold crops and tables (not recommended), measurement text files.
+### User: "I want to use my new CVBS-Decode Rust"
+
+- Checked: every real-capture TBC in this task (`real/pal_ebu`, `pal_philips`, `pal_ref`, `pal_hellsing`, `ntsc_smpte`, `ntsc_philips`, `ntsc_ref`) was already decoded with the Rust `tape-decode cvbs-decode` (`decode_real.sh`, profiles `PAL_CVBS` / `NTSC_CVBS`, stock options), binary `~/tape-decode-rust-inputfmt/target-v3/release/tape-decode` built 2026-12-31 12:29 from fork/master. The three commits after that build touch only the SECAM_QUADRUPLEX tape profile, the README and prompt logs.
+- vhs-decode's Python `cvbs-decode` was run only as the comparison for the patterning / rumble question. "Tape Decode" in the tables and stills is the Rust decoder.
+### User: "alright commit and push improvements to tbc-tools"
+
+- `git fetch`: origin/main still `001ae0a`, branch `feat/transform-pal-full-spec` two commits ahead, tree clean; no rebase needed. Build, `ci/check_ci_contracts.py` and `ctest -j 1` (54/54) were run on this base for the code commit `2917a9e`; the later commits are prompt log only.
+- The only remote is GitHub (`origin`). `.github/workflows/tests.yml` runs on every push, so the head commit carries `[skip ci]`; no GitHub-hosted run is wanted for this (not a release).
+- Pushed the branch `feat/transform-pal-full-spec` to origin. Not merged into main.
 ## Status
 
-- tbc-tools branch eat/transform-pal-full-spec: one code commit (level mode, NTSC combs), not pushed. No decoder change came out of the threshold study.
-- vhs-decode: patch tested, not committed anywhere.
-- Open: which capture Stephen was looking at; what is wrong with transform2d for the user; push go-ahead; whether to send the vhs-decode patch upstream.
+- tbc-tools branch eat/transform-pal-full-spec pushed to origin (level mode, NTSC 2D/3D combs, chroma-crawl test, docs, prompt log). Not merged into main.
+- No decoder change came out of the threshold study.
+- vhs-decode: float64 patch tested, not committed anywhere.
+- Open: merge into main; which capture Stephen was looking at; what is wrong with transform2d for the user.
