@@ -112,7 +112,21 @@ VBI export writes the Vertical Blanking Interval field lines of the luma TBC as 
   - The log ends with an `ffplay` command for the file, which has no header, e.g.
     `ffplay -f rawvideo -pixel_format gray16le -framerate 59.94 -video_size 910x16 -i output.y16`.
   - `Cancel` stops after the current field and keeps the part that was written. `Close` only closes the window.
-- The Export tab has an `Export VBI` tick box beside `Generate Proxy`. When ticked, a video export also writes `<output base>.y16` with the default field lines, for the same frames as the video (the In/Out range). It is written while `tbc-video-export` runs and has a row of its own in the process stats.
+- The Export tab has an `Export VBI` tick box beside `Generate Proxy`. When ticked, a video export also writes `<output base>.y16` with the default field lines, for the same frames as the video: the In/Out range, or the export segments when the source has them. It is written while `tbc-video-export` runs and has a row of its own in the process stats.
+
+### Edit tab (export segments)
+The `Edit` tab, between `Viewer` and `Export`, cuts a source into segments that an export renders in order and joins into one file; the frames between them are left out. Full description: `docs/Tools/tbc-analyse.md`, "Edit tab (export segments)".
+
+- `Segments` row: `Segment start` / `Segment end` / `Remove`, `< Boundary` / `Boundary >`, and `Start`, `End`, `X offset`, `Y offset` for the segment under the current frame. A segment's offsets move the active area for its frames only (Y is even, so the field order is kept).
+- `Detect` row: `Auto segment` makes the segments from the picture (first to last frame of content, a new one each time the picture moves sideways, each centred on its picture); `Find first frame` / `Find last frame`; `Content` and `Minimum shift` set what it looks for; `Markers from segments` puts a marker on each segment's first frame.
+- The timeline shows the segments as numbered blocks over a ruler of frame numbers, with the detection marks above them; the mouse wheel zooms it.
+- Segments are saved in the metadata as `UserSegmentsJson` (SQLite column `user_segments_json`). `tbc-video-export` honours them by itself; `--ignore-segments` exports the plain range.
+- Code: `editsegmentswidget.cpp` (tab and timeline), `picturescan.cpp` / `pictureanalysis.cpp` (detection), `src/tbc-video-export/src/tbc_video_export/process/segments.py` (export). Tests: `testpictureanalysis`, the `segments-*` / `gui-segments*` cases of `scripts/test-export-e2e.py`.
+
+### Windows and file dialogs
+- Sub-windows open centred over the main window, on the monitor it is on (`tbc::ui::centerDialogOverParent`, applied by the main window's show filter; `testsubwindowplacement` runs it on two screens).
+- On Linux, file dialogs come from the desktop's portal service (`QT_QPA_PLATFORMTHEME=xdgdesktopportal`, set in `tbc::ui::prepareStockThemeEnvironment`), so they are the desktop's own picker. Without a portal, Qt's dialog shows.
+- The Teletext Viewer's file pickers start in the folder of the loaded source, and opening it finds teletext pages in any sub-folder of that folder named for teletext.
 
 ## Troubleshooting
 

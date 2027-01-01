@@ -34,6 +34,7 @@ Options:
   --timecode-csv <file>     Write the per-frame timecode track rebuilt from VITC as CSV
   --timecode-mov <file>     Write the timecode track as a QuickTime file holding only a timecode track, one sample per unbroken run (for muxing into a MOV)
   --timecode-srt <file>     Write the timecode track as SubRip text, one cue per frame (for muxing into an MKV)
+  --timecode-ranges <ranges>  The frames --timecode-mov and --timecode-srt cover, in place of --start/--length: 1-based first-last ranges joined in the order given, e.g. 1-250,400-600
   --start <frame>           FFMETADATA and timecode track export start frame (1-based)
   --length <frames>         FFMETADATA and timecode CSV export frame length
   --closed-captions <file>  Write closed captions as Scenarist SCC V1.0 format
@@ -76,12 +77,14 @@ A start timecode alone is wrong from the first break in the timecode onwards. Th
 
 Neither writes a file when the range has no usable VITC (an existing file of that name is removed).
 
+`--timecode-ranges <first-last,first-last,...>` gives them several stretches of frames in place of `--start`/`--length`, for an export that cuts frames out and joins the rest (the export segments of `tbc-analyse`). The frames are 1-based and inclusive, and the stretches are joined in the order given. The track breaks where two stretches meet, unless the timecode happens to run on across the join.
+
 What an export made with `tbc-video-export --export-metadata` carries:
 
 | Container | Timecode in the file |
 | --- | --- |
-| MOV | A timecode track with one sample per run, copied from the `--timecode-mov` file. |
-| MKV | A subtitle track named `Timecode` with one cue per frame, not shown unless selected, plus the `TIMECODE` tag with the start timecode. The cue file is kept beside the export as `<name>.timecode.srt`. |
+| MOV | A timecode track with one sample per run, copied from the `--timecode-mov` file. A file joined from export segments gets one track for the frames kept. |
+| MKV | A subtitle track named `Timecode` with one cue per frame, not shown unless selected, plus the `TIMECODE` tag with the start timecode. The cue file is kept beside the export as `<name>.timecode.srt` (not for a file joined from export segments). |
 | MP4, MXF | The start timecode only, as before. |
 
 Matroska has no timecode track type, which is why MKV gets a text track. Players list it with the subtitles; editors do not read it as timecode.

@@ -259,13 +259,15 @@ class ProgramState:
             )
             end = frame_first + height
 
+        # an export segment's framing moves the raster (see segments.py)
+        offset_x, offset_y = getattr(self.opts, "segment_d1_offset", (0, 0))
         return (
-            first_sample,
-            end_sample,
-            frame_first,
-            frame_first + height,
-            first,
-            end,
+            first_sample + offset_x,
+            end_sample + offset_x,
+            frame_first + offset_y,
+            frame_first + height + offset_y,
+            first + offset_y,
+            end + offset_y,
         )
 
     @cached_property

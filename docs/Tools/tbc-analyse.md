@@ -193,6 +193,62 @@ This preserves a rollback copy while avoiding partial writes.
 
 JSON metadata remains JSON throughout this workflow, including temporary and backup file names such as `.json.new` and `.json.bup`.
 
+## Edit tab (export segments)
+
+The main window has three tabs: **Viewer**, **Edit** and **Export**. The Edit tab shows the same picture as the Viewer, with a segment timeline underneath and two rows of controls under that: **Segments**, to make and adjust them by hand, and **Detect**, to have them made from the picture. Each row ends with what it has to say: the segment you are on and how many frames are exported, and what the detection found. A message too long for the window ends in `…`; hover over it to read it whole.
+
+* **Segment start** and **Segment end** mark a segment at the current frame. The timeline shows each segment as a numbered block across the whole source; the gaps between them are cut from the export. Clicking or dragging on the timeline moves the playhead.
+* The timeline zooms. The mouse wheel over it zooms in and out about the pointer, and with Shift (or turned sideways) moves along it; the **−**, **+** and **All** buttons under it zoom about the current frame and go back to the whole source. Zoomed in, the scroll bar under the timeline shows and sets which part of the source is in view, the frames shown are named beside it, and the view goes with the current frame when that leaves it. The closest zoom is 20 frames across; from about 6 pixels a frame, each frame is drawn apart and the current one is filled.
+* With the playhead inside a segment, the picture shows that segment's active area: the boundary, the Hybrid view's levelled window and the Active-only view's trim all follow it. Dragging the area's left, right or top edge moves it for that segment only (its X and Y offsets), and the Video Parameters dialog shows and edits that segment's area (other parameters still apply to the whole source). The **Start** and **End** fields fine-tune the segment under the playhead; **Remove** deletes it.
+* Y offsets are even: an odd line shift would swap the field order. Every segment exports at the same size; where a moved area goes past the picture edge, the gap is black. An offset that moves the whole area off the picture is refused.
+* When segments exist, the export renders them in timeline order and joins them into one file, keeping the parts' field order (MXF is re-flagged after the join), display aspect and metadata tags. With no segments the export uses the in/out range as before.
+* With a D1 output size the offsets move the D1 raster itself, in the same samples and lines, so the size and the pixel aspect stay those of D1.
+* With `Include FFmpeg metadata + CC`, a joined MOV or MKV carries the timecode of the frames kept: a cut is a break in the timecode track at that frame. Other containers have the start timecode of the first segment only, which is wrong after the first cut.
+* Segments are saved in the metadata (`UserSegmentsJson`) and recorded in MKV exports (`tbc_segments` tag and the attached metadata JSON). `tbc-video-export --ignore-segments` exports the plain range instead.
+
+### Detection: Auto segment, Find first frame, Find last frame
+
+The **Detect** row works from the picture itself. A progress bar shows while it reads (**Cancel** stops it); what it measured is kept until another source is loaded, so the next button reads only what is still missing.
+
+* **Find first frame** looks from the first frame of the source forward, and **Find last frame** from the last frame backward, and each stops where the content is: a tape that starts and ends with picture takes a few frames to read, and one with static at an end reads only as far as the static goes, then places the exact frame. **Content** says what counts: `Picture` leaves out the black and the static at the ends, `Picture and black` leaves out only the static.
+* **Auto segment** reads the whole source (one frame in 25 at first, then the frames around each change) and makes the segments: from the first frame of the content to the last, with a new segment each time the picture moves left or right on the line (a recording from another machine or source, or a time base that flips between two positions). Each boundary is on the exact frame. Each segment's X offset puts the active area in the middle of its picture, so the black at the left and at the right of it is the same; how much black that is depends on how wide the picture is against the active area. Existing segments are replaced after a question (they keep the Y offset of the segment you are on). A source whose picture fills it, sits in the middle of the active area and never moves gets no segments.
+* **Minimum shift** is how far the picture must move for a new segment, measured at the middle of its left and right edges (1 sample by default). A move of 1 sample takes a sample of black from one side and gives it to the other, so at 1 the black on the two sides of a segment stays within about 2 samples of equal. A higher number makes fewer segments and lets the black get more uneven before a new one.
+
+What it looks at, and what it cannot see:
+
+* A frame is static when its lines do not resemble their neighbours, black when nothing in it rises above black, and picture otherwise. A single frame of picture inside static is not taken as the start.
+* The edges are where the picture rises out of the blanking on each side, and the position of the picture is the middle of the two. Both count because both show as black: on a real tape a move steps the left edge cleanly (each line of the TBC starts at its sync, a few microseconds before it), the right edge follows by anything from a tenth of that to all of it, and recordings also differ by a few samples in where their right edge is.
+* A picture that gets narrower or wider about the same middle has not moved. Each edge is taken as it is up to 8 samples from where it was, which is as far as one recording differs from the next; a picture that moves further is followed when both edges go the same way. An edge far further in than that, without the other, is dark content hiding it: a dark scene, a pillarboxed film or colour bars ending in black do not make a segment and do not move the area. Where a recording starts like that (a fade in, a title on black), its segment is placed by the frames that show its whole picture. A scene that is a little dark at one edge for a while, within those 8 samples, cannot be told from a narrower picture and gets a segment moved a few samples towards the other side.
+* A position that is held for less than 12 frames is a dropout or a glitch and is ignored: the frames either side of it are read to tell. A position that comes back (the picture flips between two places) is a segment each time.
+* The offset of a segment is the middle of its picture (the median over the segment) less the middle of the active area, rounded to a whole sample, so the black on the two sides of it differs by up to a sample from the rounding, and by more on frames where an edge wanders within the segment. Where the picture slides over a few frames instead of stepping, the boundary is in the middle of the slide.
+* PAL black is at blanking level, so black frames have no edges; NTSC black stands on its setup and does.
+* A move of about the minimum is on the edge of what is told from noise: the edges of a capture wander by a fraction of a sample (the right one by more), so a move of 1 sample is found some of the time and one of 2 or more always.
+* More segments make the export longer: each one is rendered on its own and costs a few seconds over its frames. If that matters more than the last sample of black, raise the minimum shift.
+* A position held for a few dozen frames is found; one held for less than the 25 frames between the first readings only if a reading falls in it.
+* Only the left and right position is followed, not a vertical one.
+
+### Checking and adjusting the segments
+
+The timeline carries what is needed to check the result by eye:
+
+* Each block shows its number and, where it has room, its offsets (`2  X+12`).
+* The ruler under the blocks gives the frame numbers, at round steps (1, 2, 5, 10, 20, 50 and so on) as close together as they fit, with shorter marks between them. It follows the zoom: over a whole tape the numbers are hundreds or thousands apart, and zoomed all the way in every frame has its number.
+* The lane above the blocks holds the detection marks: a bracket at the first and at the last frame of the content, and a yellow triangle at each frame where the picture was found to move. They stay where the detection put them when a segment is changed afterwards, so the two can be compared.
+* The strip along the bottom shows what the measured frames hold: grey is picture, black is black, orange is static.
+* Hovering gives the frame, its segment (range, length, offsets), what the frame holds and, on a mark, what was detected there (how far the middle of the picture moved, and its edges before and after).
+* Zoom in on a cut to see its frames one by one (see the timeline zoom above).
+
+To adjust:
+
+* **< Boundary** and **Boundary >** jump to the segment start or end before and after the current frame: the last frame of one segment, then the first of the next.
+* **Start** and **End** change the segment under the current frame. A segment that touches its neighbour keeps touching it (the boundary between them moves, no frame is dropped or doubled), and a segment cannot run into the next one.
+* **X offset** and **Y offset** set how far the active area is moved for that segment, the same values as dragging the area sets. Y is even.
+
+To jump from segment to segment:
+
+* **Markers from segments** puts a marker on the first frame of each segment, named `Segment 1`, `Segment 2` and so on. They are ordinary markers: blue lines on the position slider, listed in the Marker Viewer, and the skip buttons beside Play go to the previous and the next one (on a source without LaserDisc chapters). Press it again after changing the segments: the markers it made before are replaced, and markers you added or renamed yourself stay. Save the metadata to keep them.
+* An export with metadata writes every marker as a chapter of the file, so a player can jump the same way. A chapter runs from its marker to the next one, and the frames before the first marker are a chapter called `Start`. In a segmented export the chapters are at the places their frames have in the joined file, and a marker on a frame that is cut has none.
+
 ## Export tab and unsaved metadata changes
 
 When exporting from inside tbc-analyse, the current in-memory settings are used even if you have not run Save Metadata.

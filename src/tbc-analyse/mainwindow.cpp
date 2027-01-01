@@ -418,6 +418,20 @@ QString resolveTeletextHtmlDirectoryFromHint(const QString &pathHint)
     }
     appendUniqueCandidate(candidateDirectories, baseDirectory.filePath(QStringLiteral("teletext_html")));
     appendUniqueCandidate(candidateDirectories, baseDirectory.filePath(QStringLiteral("teletext")));
+    // Then any other sub-folder of it named for teletext, those named for
+    // the source first
+    const QStringList teletextFolders = baseDirectory.entryList(QStringList() << QStringLiteral("*teletext*"),
+                                                                 QDir::Dirs | QDir::NoDotAndDotDot,
+                                                                 QDir::Name | QDir::IgnoreCase);
+    for (const bool ofSource : {true, false}) {
+        for (const QString &folder : teletextFolders) {
+            bool named = false;
+            for (const QString &baseName : baseNames) {
+                named = named || (!baseName.isEmpty() && folder.startsWith(baseName, Qt::CaseInsensitive));
+            }
+            if (named == ofSource) appendUniqueCandidate(candidateDirectories, baseDirectory.filePath(folder));
+        }
+    }
 
     for (const QString &candidate : candidateDirectories) {
         const QDir candidateDirectory(candidate);
@@ -1490,6 +1504,59 @@ MainWindow::MainWindow(QString inputFilenameParam, bool metadataOnlyParam, QWidg
                 updateTimelineMarkers();
                 updateNotesViewerState();
             });
+    // Edit tab (Viewer / Edit / Export): export segments with per-segment framing
+    editSegmentsWidget = new EditSegmentsWidget(this);
+    ui->mainTabWidget->addTab(editSegmentsWidget, tr("Edit"));
+    // The Edit tab shows the Viewer's picture: move it with the tab
+    connect(ui->mainTabWidget, &QTabWidget::currentChanged, this, [this](int) {
+        if (ui->mainTabWidget->currentWidget() == editSegmentsWidget) {
+            editSegmentsWidget->viewerSlot()->addWidget(ui->scrollArea);
+        } else if (ui->mainTabWidget->currentWidget() == ui->viewerTab) {
+            ui->viewerTabLayout->addWidget(ui->scrollArea);
+        }
+    });
+    connect(editSegmentsWidget, &EditSegmentsWidget::segmentsChanged, this, [this](const QString &segmentsJson) {
+        if (!tbcSource.getIsSourceLoaded()) return;
+        TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
+        if (videoParameters.userSegmentsJson == segmentsJson) return;
+        videoParameters.userSegmentsJson = segmentsJson;
+        tbcSource.setVideoParameters(videoParameters);
+        ui->actionSave_Metadata->setEnabled(true);
+        updateMetadataStatusPanel();
+        updateImage();
+    });
+    connect(editSegmentsWidget, &EditSegmentsWidget::markersRequested, this, [this](const QVector<qint32> &segmentStarts) {
+        if (!tbcSource.getIsSourceLoaded()) return;
+        const qint32 totalFrames = qMax<qint32>(1, tbcSource.getNumberOfFrames());
+        TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
+        // The markers made here before go; the ones the user added or renamed stay
+        static const QRegularExpression madeHere(QStringLiteral("^Segment \\d+$"));
+        QVector<UserNoteMarker> markers;
+        for (const UserNoteMarker &marker : userNoteMarkersFromVideoParameters(videoParameters, totalFrames)) {
+            if (!madeHere.match(marker.comment).hasMatch()) markers.append(marker);
+        }
+        for (qint32 index = 0; index < segmentStarts.size(); ++index) {
+            if (noteMarkerIndexForFrame(markers, segmentStarts.at(index)) < 0) {
+                markers.append({segmentStarts.at(index), QStringLiteral("Segment %1").arg(index + 1)});
+            }
+        }
+        if (applyUserNoteMarkersToVideoParameters(videoParameters, normaliseUserNoteMarkers(markers, totalFrames))) {
+            tbcSource.setVideoParameters(videoParameters);
+            ui->actionSave_Metadata->setEnabled(true);
+            updateTimelineMarkers();
+            updateNotesViewerState();
+            updateMetadataStatusPanel();
+        }
+    });
+    connect(editSegmentsWidget, &EditSegmentsWidget::goToFrameRequested, this, [this](qint32 frameNumber) {
+        if (!tbcSource.getIsSourceLoaded()) return;
+        setPlaybackRunning(false);
+        setCurrentFrame(qBound<qint32>(1, frameNumber, qMax<qint32>(1, tbcSource.getNumberOfFrames())));
+        const qint32 currentNumber = tbcSource.getFieldViewEnabled() ? currentFieldNumber : currentFrameNumber;
+        updatePositionEditorValue(currentNumber);
+        ui->posHorizontalSlider->setValue(currentNumber);
+    });
+
     exportDialog = new ExportDialog(this);
     ui->mainTabWidget->addTab(exportDialog, tr("Export"));
     exportDialog->setGenerateProxyEnabledPreference(configuration.getGenerateProxyEnabled());
@@ -2198,6 +2265,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
                             break;
                         }
                     }
+                    // The teletext viewer has no parent (it is a window of
+                    // its own, not kept above this one), so the window
+                    // manager would put it on whichever monitor it likes
+                    if (widget == teletextViewerDialog) {
+                        tbc::ui::centerDialogOverParent(widget, this);
+                    }
                 }
             }
         }
@@ -2667,6 +2740,9 @@ void MainWindow::updateGuiUnloaded()
     if (vbiExportDialog) {
         vbiExportDialog->setSource(&tbcSource);
     }
+    if (editSegmentsWidget) {
+        editSegmentsWidget->setSource(0, QString());
+    }
 }
 
 void MainWindow::updateVideoPushButton()
@@ -3039,7 +3115,26 @@ bool MainWindow::isViewerTabActive() const
     if (!ui || !ui->mainTabWidget || !ui->viewerTab) {
         return true;
     }
-    return ui->mainTabWidget->currentWidget() == ui->viewerTab;
+    // The Edit tab shows the same picture as the Viewer
+    return ui->mainTabWidget->currentWidget() == ui->viewerTab
+           || (editSegmentsWidget && ui->mainTabWidget->currentWidget() == editSegmentsWidget);
+}
+
+TbcMetaData::VideoParameters MainWindow::displayedVideoParameters() const
+{
+    TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
+    if (const int segmentIndex = editSegmentAtCurrentFrame(); segmentIndex >= 0) {
+        const ExportSegment &segment = editSegmentsWidget->segment(segmentIndex);
+        TbcSource::applyFramingOffset(videoParameters, segment.offsetX, segment.offsetY);
+    }
+    return videoParameters;
+}
+
+// In the Edit tab, the segment under the playhead whose framing the picture shows (-1 = global framing)
+int MainWindow::editSegmentAtCurrentFrame() const
+{
+    if (!editSegmentsWidget || ui->mainTabWidget->currentWidget() != editSegmentsWidget) return -1;
+    return editSegmentsWidget->segmentAt(currentFrameNumber);
 }
 
 QImage MainWindow::renderedCurrentImageForExport()
@@ -3165,6 +3260,19 @@ void MainWindow::updateImageViewer()
         cancelInFlightAsyncFrameRender();
         asyncFrameImage = QImage();
     }
+    // The preview levels/trims to the framing it shows: inside a segment in
+    // the Edit tab that is the segment's (an async render picks it up next)
+    if (!asyncFrameRenderInProgress && tbcSource.getIsSourceLoaded()) {
+        int offsetX = 0;
+        int offsetY = 0;
+        if (const int segmentIndex = editSegmentAtCurrentFrame(); segmentIndex >= 0) {
+            offsetX = editSegmentsWidget->segment(segmentIndex).offsetX;
+            offsetY = editSegmentsWidget->segment(segmentIndex).offsetY;
+        }
+        if (tbcSource.setPreviewFramingOffset(offsetX, offsetY)) {
+            asyncFrameImage = QImage();
+        }
+    }
     QImage image;
     if (useAsyncRender) {
         image = asyncFrameImage;
@@ -3223,7 +3331,8 @@ void MainWindow::updateImageViewer()
             }
         }
 
-        if (showExportBoundary) {
+        // The Edit tab always shows the active area: it is what segments adjust
+        if (showExportBoundary || editSegmentAtCurrentFrame() >= 0) {
             const QVector<QRect> activeRects = getActiveVideoRects();
             if (!activeRects.isEmpty() && pixmap.width() > 0 && pixmap.height() > 0) {
                 const double scaleX = static_cast<double>(scaledPixmap.width()) / static_cast<double>(pixmap.width());
@@ -3282,7 +3391,28 @@ void MainWindow::updateImageViewer()
         ui->imageViewerLabel->setPixmap(scaledPixmap);
     }
 
-    // Update the current frame markers on the graphs
+    // Update the current frame markers on the graphs (and the Edit tab timeline)
+    if (editSegmentsWidget) {
+        editSegmentsWidget->setCurrentFrame(currentFrameNumber);
+        if (tbcSource.getIsSourceLoaded()) {
+            const TbcMetaData::VideoParameters global = tbcSource.getVideoParameters();
+            editSegmentsWidget->setActiveArea(global.activeVideoStart, global.activeVideoEnd);
+        }
+    }
+    // Keep the Video Parameters dialog on the framing the picture shows: a
+    // segment's in the Edit tab, the global one otherwise
+    if (videoParametersDialog && tbcSource.getIsSourceLoaded()) {
+        const int segmentIndex = editSegmentAtCurrentFrame();
+        QString key = QStringLiteral("global");
+        if (segmentIndex >= 0) {
+            const ExportSegment &segment = editSegmentsWidget->segment(segmentIndex);
+            key = QStringLiteral("%1:%2:%3").arg(segmentIndex).arg(segment.offsetX).arg(segment.offsetY);
+        }
+        if (key != videoParametersDialogSegmentKey) {
+            videoParametersDialogSegmentKey = key;
+            videoParametersDialog->setVideoParameters(displayedVideoParameters());
+        }
+    }
     blackSnrAnalysisDialog->updateFrameMarker(currentFrameNumber);
     whiteSnrAnalysisDialog->updateFrameMarker(currentFrameNumber);
     dropoutAnalysisDialog->updateFrameMarker(currentFrameNumber);
@@ -3302,7 +3432,8 @@ QVector<QRect> MainWindow::getActiveVideoRects() const
         return rects;
     }
 
-    const TbcMetaData::VideoParameters &videoParameters = tbcSource.getVideoParameters();
+    // In the Edit tab, show the active area of the segment under the playhead
+    const TbcMetaData::VideoParameters videoParameters = displayedVideoParameters();
     if (videoParameters.activeVideoStart < 0 || videoParameters.activeVideoEnd <= videoParameters.activeVideoStart) {
         return rects;
     }
@@ -3377,7 +3508,8 @@ QVector<QRect> MainWindow::getActiveVideoRects() const
 
 bool MainWindow::isExportBoundaryDragAvailable() const
 {
-    if (!showExportBoundary || !tbcSource.getIsSourceLoaded() || !isViewerTabActive()) {
+    if ((!showExportBoundary && editSegmentAtCurrentFrame() < 0) || !tbcSource.getIsSourceLoaded()
+        || !isViewerTabActive()) {
         return false;
     }
     if (!ui || !ui->imageViewerLabel || !ui->mouseModePushButton) {
@@ -3498,6 +3630,23 @@ void MainWindow::applyExportBoundaryDragAtViewerPoint(const QPoint &viewerPoint)
 
     TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
     bool changed = false;
+
+    // Inside a segment in the Edit tab, an edge drag moves that segment's
+    // active area (its offsets) instead of resizing the global one
+    if (const int segmentIndex = editSegmentAtCurrentFrame(); segmentIndex >= 0) {
+        const ExportSegment &segment = editSegmentsWidget->segment(segmentIndex);
+        qint32 offsetX = segment.offsetX;
+        qint32 offsetY = segment.offsetY;
+        if (exportBoundaryDragHandle == ExportBoundaryHandle::Left) {
+            offsetX = sourceX - videoParameters.activeVideoStart;
+        } else if (exportBoundaryDragHandle == ExportBoundaryHandle::Right) {
+            offsetX = sourceX + 1 - videoParameters.activeVideoEnd;
+        } else if (exportBoundaryDragHandle == ExportBoundaryHandle::Top) {
+            offsetY = sourceY - videoParameters.firstActiveFrameLine;
+        }
+        editSegmentsWidget->setSegmentOffsets(segmentIndex, offsetX, offsetY);
+        return;
+    }
 
     switch (exportBoundaryDragHandle) {
     case ExportBoundaryHandle::Top: {
@@ -5970,6 +6119,11 @@ void MainWindow::on_actionTeletext_Viewer_triggered()
         && teletextViewerDialog->directory().compare(suggestedDirectory, Qt::CaseInsensitive) != 0) {
         teletextViewerDialog->setDirectory(suggestedDirectory);
     }
+    // Its file pickers start in the folder of the source that is loaded
+    const QString sourceFilename = tbcSource.getCurrentSourceFilename().isEmpty() ? lastFilename
+                                                                                 : tbcSource.getCurrentSourceFilename();
+    teletextViewerDialog->setSourceDirectory(sourceFilename.isEmpty() ? QString()
+                                                                      : QFileInfo(sourceFilename).absolutePath());
 
     teletextViewerDialog->show();
     teletextViewerDialog->raise();
@@ -8600,8 +8754,29 @@ void MainWindow::mouseScanLineSelect(qint32 oX, qint32 oY)
 }
 
 // Handle parameters changed signal from the video parameters dialogue
-void MainWindow::videoParametersChangedSignalHandler(const TbcMetaData::VideoParameters &videoParameters)
+void MainWindow::videoParametersChangedSignalHandler(const TbcMetaData::VideoParameters &changedVideoParameters)
 {
+    TbcMetaData::VideoParameters videoParameters = changedVideoParameters;
+
+    // Inside a segment in the Edit tab the dialog shows that segment's active
+    // area: a change to it moves the segment's area; anything else is global
+    if (const int segmentIndex = editSegmentAtCurrentFrame(); segmentIndex >= 0) {
+        const TbcMetaData::VideoParameters global = tbcSource.getVideoParameters();
+        const ExportSegment &segment = editSegmentsWidget->segment(segmentIndex);
+        const TbcMetaData::VideoParameters shown = displayedVideoParameters();
+        const qint32 offsetX = segment.offsetX + (videoParameters.activeVideoStart - shown.activeVideoStart);
+        const qint32 offsetY = segment.offsetY + (videoParameters.firstActiveFrameLine - shown.firstActiveFrameLine);
+        videoParameters.activeVideoStart = global.activeVideoStart;
+        videoParameters.activeVideoEnd = global.activeVideoEnd;
+        videoParameters.firstActiveFrameLine = global.firstActiveFrameLine;
+        videoParameters.lastActiveFrameLine = global.lastActiveFrameLine;
+        videoParameters.firstActiveFieldLine = global.firstActiveFieldLine;
+        videoParameters.lastActiveFieldLine = global.lastActiveFieldLine;
+        editSegmentsWidget->setSegmentOffsets(segmentIndex, offsetX, offsetY);
+        // Keep the segment list just updated, not the dialog's copy of it
+        videoParameters.userSegmentsJson = tbcSource.getVideoParameters().userSegmentsJson;
+    }
+
     cancelInFlightAsyncFrameRender();
     // Update the VideoParameters in the source
     tbcSource.setVideoParameters(videoParameters);
@@ -8810,6 +8985,34 @@ void MainWindow::on_finishedLoading(bool success)
         }
         if (vbiExportDialog) {
             vbiExportDialog->setSource(&tbcSource);
+        }
+        if (editSegmentsWidget) {
+            editSegmentsWidget->setSource(tbcSource.getNumberOfFrames(),
+                                          tbcSource.getVideoParameters().userSegmentsJson);
+            // What the Edit tab's detection reads: the luma (or composite)
+            // file, one field of a frame. A chroma-only source has no picture
+            // to find the edges of.
+            if (tbcSource.getSourceMode() != TbcSource::CHROMA_SOURCE) {
+                const TbcMetaData::VideoParameters videoParameters = tbcSource.getVideoParameters();
+                PictureScan::Source scanSource;
+                scanSource.filename = tbcSource.getCurrentSourceFilename();
+                scanSource.geometry.fieldWidth = videoParameters.fieldWidth;
+                scanSource.geometry.fieldHeight = videoParameters.fieldHeight;
+                scanSource.geometry.colourBurstEnd = videoParameters.colourBurstEnd;
+                scanSource.geometry.activeVideoStart = videoParameters.activeVideoStart;
+                scanSource.geometry.activeVideoEnd = videoParameters.activeVideoEnd;
+                scanSource.geometry.firstActiveFieldLine = videoParameters.firstActiveFieldLine;
+                scanSource.geometry.lastActiveFieldLine = videoParameters.lastActiveFieldLine;
+                scanSource.geometry.black16bIre = videoParameters.black16bIre;
+                scanSource.geometry.white16bIre = videoParameters.white16bIre;
+                scanSource.geometry.blanking16bIre = videoParameters.blanking16bIre;
+                const qint32 frames = tbcSource.getNumberOfFrames();
+                scanSource.firstFields.reserve(frames);
+                for (qint32 frame = 1; frame <= frames; ++frame) {
+                    scanSource.firstFields.append(tbcSource.getFrameFirstFieldNumber(frame));
+                }
+                editSegmentsWidget->setScanSource(scanSource);
+            }
         }
 
         // Set the main window title

@@ -8,6 +8,9 @@ set(tbc-analyse_SOURCES
     ../audio-align/audioalignmentutil.cpp ../audio-align/audioalignmentutil.h
     closedcaptionsdialog.cpp closedcaptionsdialog.ui
     efmhandlerdialog.cpp efmhandlerdialog.h
+    editsegmentswidget.cpp editsegmentswidget.h
+    pictureanalysis.cpp pictureanalysis.h
+    picturescan.cpp picturescan.h
     exportdialog.cpp exportdialog.ui
     e2eexportdriver.cpp e2eexportdriver.h
     exportarguments.cpp exportarguments.h

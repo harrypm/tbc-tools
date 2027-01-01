@@ -63,6 +63,7 @@ public:
                            int &userEditInSelection, int &userEditOutSelection,
                            int &userMarkerSelection, QString &userMarkerComment,
                            QString &userMarkersJson,
+                           QString &userSegmentsJson,
                            QString &captureNotes, bool &isProgressive);
 
     // Read PCM audio parameters
@@ -131,6 +132,7 @@ public:
                            int userEditInSelection, int userEditOutSelection,
                            int userMarkerSelection, const QString &userMarkerComment,
                            const QString &userMarkersJson,
+                           const QString &userSegmentsJson,
                            const QString &captureNotes, bool isProgressive);
 
     // Update existing capture metadata  
@@ -149,6 +151,7 @@ public:
                              int userEditInSelection, int userEditOutSelection,
                              int userMarkerSelection, const QString &userMarkerComment,
                              const QString &userMarkersJson,
+                           const QString &userSegmentsJson,
                              const QString &captureNotes, bool isProgressive);
 
     // Write PCM audio parameters

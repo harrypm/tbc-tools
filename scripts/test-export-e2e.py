@@ -82,6 +82,22 @@ FIXTURES = {
     # decoded: shows the order and integrity of the split pictures
     "pal_ramp_prog": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL", (".tbc.json",)),
     "ntsc_ramp_prog": ("src/tbc-video-export/tests/files", "ntsc_composite", "NTSC", (".tbc.json",)),
+    # pal_yc5_vitc with the export segments of pal_segments: frame 3, where
+    # the timecode jumps, is cut
+    "pal_segments_vitc": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    # pal_yc5 with export segments set (as tbc-analyse's Edit tab saves them):
+    # exported part by part with their framing, then joined
+    "pal_segments": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    # pal_yc5 with markers set (as tbc-analyse saves them), alone and with the
+    # export segments of pal_segments: they become the file's chapters
+    "pal_markers": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    "pal_segments_markers": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    # one segment's framing moved past the picture edge (ffmpeg crop/pad shift)
+    "pal_segments_edge": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL"),
+    # A tape of two recordings between static and black, built at test time
+    # (build_shifted_recordings): the second sits 10 samples to the left.
+    # For the Edit tab's detection.
+    "pal_autoseg": ("src/tbc-video-export/tests/files", "pal_svideo_5", "PAL", (".tbc.json",)),
 }
 
 
@@ -149,7 +165,69 @@ def build_field_ramp(rel_dir: Path, base: str, dest: Path):
     (dest / f"{base}.tbc").write_bytes(out.tobytes())
 
 
-FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite,
+# What build_shifted_recordings makes, in frames. The shift is in samples,
+# negative to the left: the capture's picture ends too near the line end to
+# move right and still show its edge.
+AUTOSEG_SHIFT = -10
+# Auto segment centres each segment's active area on its picture: the
+# capture's own picture sits this far from the middle of its active area
+AUTOSEG_CENTRE = -2
+AUTOSEG_LAYOUT = [("static", 2), ("black", 2), ("picture", 13), ("moved", 13), ("black", 2), ("static", 2)]
+
+
+def build_shifted_recordings(rel_dir: Path, base: str, dest: Path):
+    """A tape as tbc-analyse's Edit tab has to take apart: AUTOSEG_LAYOUT.
+
+    Static, black, a recording, the same recording moved by AUTOSEG_SHIFT
+    samples (as from another machine), black, static. The picture is the
+    capture's frames, repeated. Deterministic and numpy-free.
+    """
+    import random
+
+    width, height = 1135, 313
+    line_bytes = width * 2
+    frame_bytes = 2 * height * line_bytes
+    source = (rel_dir / f"{base}.tbc").read_bytes()
+    data = json.loads((rel_dir / f"{base}.tbc.json").read_text())
+    frames = [source[index * frame_bytes:(index + 1) * frame_bytes] for index in range(len(source) // frame_bytes)]
+    black_sample = int(data["videoParameters"]["black16bIre"]).to_bytes(2, "little")
+    generator = random.Random(1)
+
+    def lines(frame):
+        return (frame[offset:offset + line_bytes] for offset in range(0, frame_bytes, line_bytes))
+
+    def make(kind, index):
+        frame = frames[index % len(frames)]
+        if kind == "static":  # every sample on its own
+            return generator.getrandbits(frame_bytes * 8).to_bytes(frame_bytes, "little")
+        if kind == "black":  # sync and burst kept, nothing after them
+            return b"".join(line[:150 * 2] + black_sample * (width - 150) for line in lines(frame))
+        if kind == "moved":
+            # What lies between the burst and the next sync edge moves, and
+            # the gap it leaves is filled with the porch sample beside it.
+            # (Rotating the whole line would move the sync edge too, which
+            # reads as a picture edge at the line end.)
+            head, tail, count = 150 * 2, (width - 6) * 2, abs(AUTOSEG_SHIFT)
+            if AUTOSEG_SHIFT < 0:
+                return b"".join(line[:head] + line[head + 2 * count:tail] + line[tail - 2:tail] * count + line[tail:]
+                                for line in lines(frame))
+            return b"".join(line[:head] + line[head - 2:head] * count + line[head:tail - 2 * count] + line[tail:]
+                            for line in lines(frame))
+        return frame
+
+    fields = []
+    with open(dest / f"{base}.tbc", "wb") as out:
+        for kind, count in AUTOSEG_LAYOUT:
+            for index in range(count):
+                out.write(make(kind, index))
+                for entry in data["fields"][2 * (index % len(frames)):2 * (index % len(frames)) + 2]:
+                    fields.append(dict(entry, seqNo=len(fields) + 1))
+    data["fields"] = fields
+    data["videoParameters"]["numberOfSequentialFields"] = len(fields)
+    (dest / f"{base}.tbc.json").write_text(json.dumps(data))
+
+
+FIXTURE_BUILDERS = {"secam_cvbs": build_secam_composite, "pal_autoseg": build_shifted_recordings,
                     "pal_ramp_prog": build_field_ramp, "ntsc_ramp_prog": build_field_ramp}
 
 # videoParameters overrides written into a fixture's copied .tbc.json
@@ -164,13 +242,25 @@ FIXTURE_JSON_OVERRIDES = {
     "ntsc_yc_prog": {"scanType": "progressive"},
     "pal_ramp_prog": {"scanType": "progressive", "chromaDecoder": "mono"},
     "ntsc_ramp_prog": {"scanType": "progressive", "chromaDecoder": "mono"},
+    "pal_segments": {"UserSegmentsJson": json.dumps([
+        {"start": 1, "end": 2, "offsetX": 0, "offsetY": 0},
+        {"start": 4, "end": 5, "offsetX": 8, "offsetY": 4}])},
+    "pal_segments_edge": {"UserSegmentsJson": json.dumps([
+        {"start": 1, "end": 2, "offsetX": 0, "offsetY": 0},
+        {"start": 3, "end": 4, "offsetX": -200, "offsetY": 40}])},
 }
+FIXTURE_JSON_OVERRIDES["pal_segments_vitc"] = FIXTURE_JSON_OVERRIDES["pal_segments"]
+FIXTURE_JSON_OVERRIDES["pal_markers"] = {"UserMarkersJson": json.dumps([
+    {"frame": 2, "comment": "Intro"}, {"frame": 3, "comment": "Cut"}, {"frame": 4, "comment": ""}])}
+FIXTURE_JSON_OVERRIDES["pal_segments_markers"] = {**FIXTURE_JSON_OVERRIDES["pal_segments"],
+                                                  **FIXTURE_JSON_OVERRIDES["pal_markers"]}
 # VITC written into both fields of each frame: (timecode per frame, frames per second)
 FIXTURE_VITC = {
     # two frames, then a cut to another timecode
     "pal_yc5_vitc": (["10:00:00:00", "10:00:00:01", "01:00:00:00", "01:00:00:01", "01:00:00:02"], 25),
     "ntsc_yc_vitc": (["01:00:00;00"], 30),  # drop-frame
 }
+FIXTURE_VITC["pal_segments_vitc"] = FIXTURE_VITC["pal_yc5_vitc"]
 FIXTURE_SUFFIXES = (".tbc", "_chroma.tbc", ".tbc.json", ".tbc.db", "_chroma.tbc.db", "_chroma.tbc.json")
 AUDIO_TRACK = "src/tbc-video-export/tests/files/audio_48_16.wav"
 # D1 frame height: 625-line 720x576, 525-line 720x486 (SMPTE 259M)
@@ -220,6 +310,13 @@ BAR_LAYOUTS = {
 }
 BAR_PATTERNS = (("white", (1, 1, 1)), ("yellow", (1, 1, 0)), ("cyan", (0, 1, 1)), ("green", (0, 1, 0)),
                 ("magenta", (1, 0, 1)), ("red", (1, 0, 0)), ("blue", (0, 0, 1)))
+
+
+def packet_data(packet: dict) -> bytes:
+    """Return the bytes of a packet from ffprobe -show_data (a hex dump:
+    offset, sixteen bytes in pairs, then the same as text)."""
+    return b"".join(bytes.fromhex(line[10:50].replace(" ", ""))
+                    for line in packet.get("data", "").splitlines() if line[8:10] == ": ")
 
 
 def bar_problems(env, path: Path, layout: str):
@@ -275,6 +372,7 @@ class Case:
     expect_log: list = field(default_factory=list)  # gui: text the export log must contain
     expect_log_regex: list = field(default_factory=list)  # gui: regexes the export log must match
     expect_modals: dict = field(default_factory=dict)  # gui: {text in a dialog: must it appear}
+    edit: list = field(default_factory=list)  # gui: Edit-tab steps run before the export (the driver's "edit")
     page: str = ""  # gui: "vbi" drives the Tools > Export VBI... window in place of the Export tab
     expect_refused: str = ""  # gui: the export must not start, with this text in a dialog
 
@@ -440,8 +538,8 @@ def run_bytes(cmd):
 
 
 def probe(env: Env, path: Path):
-    cmd = env.ffprobe + ["-v", "error", "-count_frames", "-show_entries",
-           "format=format_name:stream=codec_type,codec_name,width,height,pix_fmt,field_order,display_aspect_ratio,"
+    cmd = env.ffprobe + ["-v", "error", "-count_frames", "-show_chapters", "-show_entries",
+           "format=format_name:format_tags:stream=codec_type,codec_name,width,height,pix_fmt,field_order,display_aspect_ratio,"
            "r_frame_rate,nb_read_frames,sample_rate,channels", "-of", "json", str(path)]
     code, out, err = run(cmd, os.environ, None, 300)
     if code != 0:
@@ -660,8 +758,8 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
             problems += bars
     if expect.get("timecode_runs"):
         # MOV: a timecode track with one sample per unbroken run, in frames
-        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "d", "-show_entries",
-                                            "stream_tags=timecode:packet=pts_time,duration_time", "-of", "json",
+        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "d", "-show_data", "-show_entries",
+                                            "stream_tags=timecode:packet=pts_time,duration_time,data", "-of", "json",
                                             str(main)], os.environ, None, 300)
         track = json.loads(out or "{}")
         rate = Fraction(*expect["timecode_rate"])
@@ -671,23 +769,38 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
         if (start, runs) != (expect["timecode"], expect["timecode_runs"]):
             problems.append(f"timecode track starts {start} with runs {runs}, expected {expect['timecode']} "
                             f"with {expect['timecode_runs']}")
+        # a sample is the frame count of its run's first frame
+        samples = [int.from_bytes(packet_data(p), "big") for p in track.get("packets", [])]
+        if samples != expect.get("timecode_samples", samples):
+            problems.append(f"timecode samples {samples}, expected {expect['timecode_samples']}")
         if (out_base.parent / (out_base.name + ".timecode.mov")).exists():
             problems.append("the timecode track carrier file was left behind")
     if expect.get("timecode_cues"):
         # MKV: a subtitle track named Timecode, off by default, one cue per frame
-        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "s", "-count_packets", "-show_entries",
-                                            "stream=nb_read_packets:stream_tags=title:stream_disposition=default",
-                                            "-of", "json", str(main)], os.environ, None, 300)
-        tracks = [(int(t.get("nb_read_packets", 0)), t.get("disposition", {}).get("default"))
-                  for t in json.loads(out or "{}").get("streams", []) if t.get("tags", {}).get("title") == "Timecode"]
-        if tracks != [(len(expect["timecode_cues"]), 0)]:
-            problems.append(f"Timecode subtitle tracks (cues, default): {tracks}, expected "
-                            f"[({len(expect['timecode_cues'])}, 0)]")
-        cue_file = out_base.parent / (out_base.name + ".timecode.srt")
-        cues = cue_file.read_text().split("\n\n") if cue_file.is_file() else []
-        texts = [cue.splitlines()[2] for cue in cues if len(cue.splitlines()) == 3]
-        if texts != expect["timecode_cues"]:
-            problems.append(f"timecode cues {texts}, expected {expect['timecode_cues']}")
+        code, out, err = run(env.ffprobe + ["-v", "error", "-select_streams", "s", "-show_data", "-show_entries",
+                                            "stream=index:stream_tags=title:stream_disposition=default"
+                                            ":packet=stream_index,data", "-of", "json", str(main)],
+                             os.environ, None, 300)
+        probed = json.loads(out or "{}")
+        tracks = [(t.get("index"), t.get("disposition", {}).get("default"))
+                  for t in probed.get("streams", []) if t.get("tags", {}).get("title") == "Timecode"]
+        if len(tracks) != 1 or tracks[0][1] != 0:
+            problems.append(f"Timecode subtitle tracks (index, default): {tracks}, expected one, not default")
+        else:
+            texts = [packet_data(p).decode("ascii", "replace") for p in probed.get("packets", [])
+                     if p.get("stream_index") == tracks[0][0]]
+            if texts != expect["timecode_cues"]:
+                problems.append(f"timecode cues {texts}, expected {expect['timecode_cues']}")
+    if expect.get("chapters") is not None:
+        # (title, seconds from the start of the file) of every chapter
+        chapters = [(c.get("tags", {}).get("title"), round(float(c["start_time"]), 2))
+                    for c in data.get("chapters", [])]
+        if chapters != expect["chapters"]:
+            problems.append(f"chapters {chapters}, expected {expect['chapters']}")
+    if expect.get("format_tag"):
+        tags = {k.lower() for k in data.get("format", {}).get("tags", {})}
+        if expect["format_tag"] not in tags:
+            problems.append(f"format tag {expect['format_tag']} missing (has {sorted(tags)})")
     for sidecar in expect.get("sidecars", []):
         if not (out_base.parent / (out_base.name + sidecar)).is_file():
             problems.append(f"missing sidecar {out_base.name}{sidecar}")
@@ -806,7 +919,8 @@ def cli_cases(env: Env, level: str):
         # The whole timecode track goes into the export, breaks included: a
         # timecode track in MOV, a subtitle track of one cue per frame in MKV.
         ("timecode-track-mov", "pal_yc5_vitc", ["--export-metadata", "--profile", "prores_hq", "--length", "5"],
-         {"ext": "mov", "timecode": "10:00:00:00", "timecode_rate": (25, 1), "timecode_runs": [(0, 2), (2, 3)]}),
+         {"ext": "mov", "timecode": "10:00:00:00", "timecode_rate": (25, 1), "timecode_runs": [(0, 2), (2, 3)],
+          "timecode_samples": [900000, 90000]}),
         ("timecode-track-mov-range", "pal_yc5_vitc",
          ["--export-metadata", "--profile", "prores_hq", "--start", "2", "--length", "3"],
          {"ext": "mov", "timecode": "10:00:00:01", "timecode_rate": (25, 1), "timecode_runs": [(0, 1), (1, 2)]}),
@@ -939,6 +1053,49 @@ def cli_cases(env: Env, level: str):
     option_cases.append(("mxf-web-stays-progressive", "secam_yc",
                          ["--profile", "h264_web", "--profile-container", "mxf", "--length", "2"],
                          {"codec": "h264", "ext": "mxf", "field_order": "progressive"}))
+    # Export segments: the gaps are cut, each part keeps its framing (moved
+    # inside the decoder window or shifted in ffmpeg past the edge), and the
+    # joined file keeps the parts' size, field order and tags in every container
+    seg = {"frames": 4, "width": 928, "height": h["PAL"]}
+    option_cases += [
+        ("segments-mkv", "pal_segments", ["--audio-track", str(env.source / AUDIO_TRACK)],
+         {**seg, "ext": "mkv", "format_tag": "tbc_segments", "_audio": 1}),
+        ("segments-mxf-prores", "pal_segments", ["--profile", "prores_hq", "--profile-container", "mxf"],
+         {**seg, "codec": "prores", "ext": "mxf", "field_order_matches_resolved": True}),
+        ("segments-mp4-h264", "pal_segments", ["--profile", "h264", "--profile-container", "mp4"],
+         {**seg, "codec": "h264", "ext": "mp4"}),
+        ("segments-d10", "pal_segments", ["--profile", "d10"],
+         {"frames": 4, "codec": "mpeg2video", "ext": "mxf", "width": 720, "height": 608,
+          "field_order_matches_resolved": True}),
+        # web deinterlaces to double rate: 4 frames -> 8
+        ("segments-web", "pal_segments", ["--profile", "h264_web"],
+         {"frames": 8, "codec": "h264", "field_order": "progressive"}),
+        ("segments-past-edge", "pal_segments_edge", [], {**seg, "format_tag": "tbc_segments"}),
+        # --d1: a segment's framing moves the D1 raster, or the picture past its edge
+        ("segments-d1", "pal_segments", ["--d1"], {"frames": 4, "width": 720, "height": h["PAL"]}),
+        ("segments-d1-past-edge", "pal_segments_edge", ["--d1"], {"frames": 4, "width": 720, "height": h["PAL"]}),
+        ("segments-ignored", "pal_segments", ["--ignore-segments", "--length", "5"], {**seg, "frames": 5}),
+        # The joined file carries the timecode of the frames kept: frames 1-2
+        # (10:00:00:00 on) and 4-5 (01:00:00:01 on, frame count 90001)
+        ("segments-timecode-mov", "pal_segments_vitc", ["--export-metadata", "--profile", "prores_hq"],
+         {"frames": 4, "ext": "mov", "timecode": "10:00:00:00", "timecode_rate": (25, 1),
+          "timecode_runs": [(0, 2), (2, 2)], "timecode_samples": [900000, 90001]}),
+        ("segments-timecode-mkv", "pal_segments_vitc", ["--export-metadata"],
+         {"frames": 4, "ext": "mkv",
+          "timecode_cues": FIXTURE_VITC["pal_segments_vitc"][0][:2] + FIXTURE_VITC["pal_segments_vitc"][0][3:]}),
+        # Every marker is a chapter running to the next one, after a "Start"
+        # chapter for the frames before the first. Joined, the chapters sit
+        # where their frames land: frame 3 is cut, so "Cut" has no chapter,
+        # and frame 4 is the joined file's third frame.
+        ("chapters-markers", "pal_markers", ["--export-metadata", "--length", "5"],
+         {"frames": 5, "ext": "mkv", "chapters": [("Start", 0.0), ("Intro", 0.04), ("Cut", 0.08), ("User Marker (4)", 0.12)]}),
+        ("chapters-markers-mov", "pal_markers", ["--export-metadata", "--profile", "prores_hq", "--length", "5"],
+         {"frames": 5, "ext": "mov", "chapters": [("Start", 0.0), ("Intro", 0.04), ("Cut", 0.08), ("User Marker (4)", 0.12)]}),
+        ("segments-chapters-mkv", "pal_segments_markers", ["--export-metadata"],
+         {"frames": 4, "ext": "mkv", "chapters": [("Start", 0.0), ("Intro", 0.04), ("User Marker (4)", 0.08)]}),
+        ("segments-chapters-mov", "pal_segments_markers", ["--export-metadata", "--profile", "prores_hq"],
+         {"frames": 4, "ext": "mov", "chapters": [("Start", 0.0), ("Intro", 0.04), ("User Marker (4)", 0.08)]}),
+    ]
     decoders = [("PAL2D", "pal_yc"), ("TRANSFORM2D", "pal_cvbs"), ("TRANSFORM3D", "pal_cvbs"),
                 ("NTSC1D", "ntsc_cvbs"), ("NTSC2D", "ntsc_cvbs"), ("NTSC3D", "ntsc_ld"),
                 ("NTSC3DNOADAPT", "ntsc_ld"), ("MONO", "pal_cvbs"), ("SECAM", "secam_yc")]
@@ -954,7 +1111,10 @@ def cli_cases(env: Env, level: str):
                 "secam-bars-check-rejects-luma-only", "d1-pal", "d1-ntsc", "d1-secam", "d1-pal-reframed", "vbi",
                 "timecode-track-mov", "timecode-track-mov-dropframe", "timecode-track-mkv", "luma-only", "field-order-tff", "two-step", "process-vbi",
                 "decoder-transform3d", "decoder-ntsc2d", "secam", "interfield-combined",
-                "progressive-pal", "progressive-line-double", "progressive-d1-ntsc", "progressive-weaved"}
+                "progressive-pal", "progressive-line-double", "progressive-d1-ntsc", "progressive-weaved",
+                "segments-mkv", "segments-mxf-prores", "segments-past-edge", "segments-d1",
+                "segments-timecode-mov", "segments-timecode-mkv",
+                "chapters-markers", "chapters-markers-mov", "segments-chapters-mkv", "segments-chapters-mov"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
         audio = expect.pop("_audio", 0)
@@ -1234,6 +1394,31 @@ def gui_cases(env: Env, level: str):
     cases.append(Case("gui", "gui-progressive-d10-refused", "pal_cvbs_prog", widgets=[("profileComboBox", "d10")],
                       expect_refused="D10 (IMX) is an interlaced format"))
 
+    # A source with export segments (tbc-analyse's Edit tab) exports joined
+    ffv1_case("gui-segments", [], fixture="pal_segments",
+              expect={"frames": 4, "format_tag": "tbc_segments"})
+    cases.append(Case("gui", "gui-segments-prores", "pal_segments",
+                      widgets=[("profileComboBox", "prores")],
+                      expect={"codec": "prores", "frames": 4}))
+
+    # Auto segment on a tape of two recordings (AUTOSEG_LAYOUT): the content
+    # is found between the static and black, each recording gets its own
+    # segment with the offset that centres the active area on its picture,
+    # and the export is those frames
+    content_start = 1 + sum(count for kind, count in AUTOSEG_LAYOUT[:2])
+    moved_start = content_start + AUTOSEG_LAYOUT[2][1]
+    content_end = moved_start + AUTOSEG_LAYOUT[3][1] - 1
+    ffv1_case("gui-segments-auto", [], fixture="pal_autoseg",
+              edit=[{"frame": content_start + 1}, {"click": "autoSegmentButton"}, {"click": "findLastFrameButton"},
+                    {"click": "segmentMarkersButton"}],
+              expect={"frames": content_end - content_start + 1, "format_tag": "tbc_segments",
+                      "edit_frame": content_end, "markers": [content_start, moved_start],
+                      "chapters": [("Segment 1", 0.0),
+                                   ("Segment 2", round((moved_start - content_start) / 25, 2))],
+                      "segments": [{"start": content_start, "end": moved_start - 1, "offsetX": AUTOSEG_CENTRE},
+                                   {"start": moved_start, "end": content_end,
+                                    "offsetX": AUTOSEG_CENTRE + AUTOSEG_SHIFT}]})
+
     # Native VBI export. It has its own window (Tools > Export VBI...) with
     # the default line range of the source's line standard; the Export tab
     # only carries an "Export VBI" tick box beside Generate Proxy. Either way
@@ -1266,13 +1451,17 @@ def gui_cases(env: Env, level: str):
     ffv1_case("vbi-with-video", [("exportVbiCheckBox", True), ("inPointSpinBox", 2), ("outPointSpinBox", 4)],
               fixture="pal_yc5", expect={"frames": 3, "vbi": {"start": 2, "length": 3}},
               expect_log=["VBI export complete:"])
+    # ... which with export segments are the segments, joined
+    ffv1_case("vbi-with-segments", [("exportVbiCheckBox", True)], fixture="pal_segments",
+              expect={"frames": 4, "format_tag": "tbc_segments", "vbi": {"ranges": [(1, 2), (4, 5)]}},
+              expect_log=["VBI export complete:"])
 
     if level != "full":
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
                 "framing-ntsc-", "lossy-warning-", "vbi-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
                 "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only", "gui-cvbs-mono",
-                "gui-progressive-pal-d1", "gui-progressive-ntsc-480", "gui-progressive-d10-refused")
+                "gui-progressive-pal-d1", "gui-progressive-ntsc-480", "gui-progressive-d10-refused", "gui-segments")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
     return cases
 
@@ -1287,6 +1476,8 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
         spec["advanced"] = case.advanced
     if case.profile_config:
         spec["profile_config"] = case.profile_config
+    if case.edit:
+        spec["edit"] = case.edit
     if case.page:
         spec["page"] = case.page
     code, result, err, _case_dir = gui_run(env, case.name, case.fixture, spec, env.case_timeout)
@@ -1315,6 +1506,14 @@ def run_gui_case(env: Env, case: Case) -> Outcome:
     for pattern in case.expect_log_regex:
         if not re.search(pattern, result.get("log", "")):
             problems.append(f"export log does not match {pattern!r}")
+    # what the Edit-tab steps left
+    edit_state = result.get("edit", {})
+    if "segments" in case.expect and edit_state.get("segments") != case.expect["segments"]:
+        problems.append(f"segments are {edit_state.get('segments')}, expected {case.expect['segments']}")
+    if "markers" in case.expect and edit_state.get("markers") != case.expect["markers"]:
+        problems.append(f"markers are at {edit_state.get('markers')}, expected {case.expect['markers']}")
+    if "edit_frame" in case.expect and edit_state.get("frame") != case.expect["edit_frame"]:
+        problems.append(f"the Edit tab is on frame {edit_state.get('frame')}, expected {case.expect['edit_frame']}")
     # the status readout comes from the exporter's progress display, drawn for
     # a pseudo-terminal without a size: its fields must stay apart
     if re.search(r"GB(Duration|Bitrate):|\S(Remaining|Finishes):", result.get("log", "")):
