@@ -44,13 +44,26 @@ public:
     TransformPal(qint32 xComplex, qint32 yComplex, qint32 zComplex);
     virtual ~TransformPal();
 
+    // What the filter does with each FFT bin and its mirror image about the
+    // subcarrier, from the two magnitudes.
+    enum TransformMode {
+        // Keep both when the smaller is at least the threshold times the
+        // larger, zero both otherwise (GB2365247 claim 5; pyctools-pal
+        // "thresh" and "2Dthresh")
+        thresholdMode = 0,
+        // Scale the larger down to the magnitude of the smaller, leaving both
+        // phases alone (GB2365247 claim 2, the patent's preferred filter;
+        // pyctools-pal "limit")
+        levelMode
+    };
+
     // Configure TransformPal.
     //
-    // threshold is the similarity threshold for the filter. Values from 0-1
-    // are meaningful, with higher values requiring signals to be more similar
-    // to be considered chroma.
+    // threshold is the similarity threshold for the filter in thresholdMode.
+    // Values from 0-1 are meaningful, with higher values requiring signals to
+    // be more similar to be considered chroma.
     void updateConfiguration(const TbcMetaData::VideoParameters &videoParameters,
-                             double threshold, const QVector<double> &thresholds);
+                             TransformMode mode, double threshold, const QVector<double> &thresholds);
 
     // Filter input fields.
     //
@@ -87,6 +100,7 @@ protected:
     // Configuration parameters
     bool configurationSet;
     TbcMetaData::VideoParameters videoParameters;
+    TransformMode mode = thresholdMode;
     QVector<double> thresholds;
 };
 

@@ -277,6 +277,18 @@ def add_ldtool_opts(parent: argparse.ArgumentParser) -> None:
     )
 
     decoder_opts.add_argument(
+        "--transform-mode",
+        type=str.lower,
+        choices=["threshold", "level"],
+        metavar="mode",
+        help="Transform: What is done with an FFT bin and its mirror image.\n"
+        "Available modes:\n"
+        "  threshold (default): keep or drop both\n"
+        "  level: scale the larger down to the smaller"
+        "\n\n",
+    )
+
+    decoder_opts.add_argument(
         "--transform-threshold",
         type=float,
         metavar="float",

@@ -125,8 +125,8 @@ void PalColour::updateConfiguration(const TbcMetaData::VideoParameters &_videoPa
         }
 
         // Configure the filter
-        transformPal->updateConfiguration(videoParameters, configuration.transformThreshold,
-                                          configuration.transformThresholds);
+        transformPal->updateConfiguration(videoParameters, configuration.transformMode,
+                                          configuration.transformThreshold, configuration.transformThresholds);
     }
 
     configurationSet = true;

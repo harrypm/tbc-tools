@@ -468,6 +468,15 @@ if(BUILD_TESTING)
     )
     set_tests_properties(chroma-secam-composite-luma PROPERTIES DEPENDS chroma-ntsc-console)
 
+    # Chroma left in the luma (dot crawl) on a still pattern: NTSC 2D/3D combs,
+    # Transform PAL in threshold and level mode
+    add_test(
+        NAME chroma-crawl
+        COMMAND ${SCRIPTS_DIR}/test-chroma-crawl
+            --build ${CMAKE_BINARY_DIR}
+    )
+    set_tests_properties(chroma-crawl PROPERTIES DEPENDS chroma-secam-composite-luma SKIP_RETURN_CODE 77)
+
     # Tests using pre-generated TBC files (ld-decode/ld-cut not part of this repo)
     # Note: These tests were previously named ld-cut-ntsc and decode-ntsc-cav but both
     # used the same source file. Now using pre-generated TBC, they test the same pipeline.

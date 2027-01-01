@@ -853,6 +853,9 @@ class WrapperFFmpeg(Wrapper):
         if self._state.opts.chroma_nr is not None:
             metadata["tbc_export_chroma_nr"] = str(self._state.opts.chroma_nr)
 
+        if self._state.opts.transform_mode is not None:
+            metadata["tbc_export_transform_mode"] = str(self._state.opts.transform_mode)
+
         if self._state.opts.transform_threshold is not None:
             metadata["tbc_export_transform_threshold"] = str(
                 self._state.opts.transform_threshold

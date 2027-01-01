@@ -348,6 +348,12 @@ int main(int argc, char *argv[])
                                            QCoreApplication::translate("main", "Transform: Use 1D UV filter (default 2D)"));
     parser.addOption(simplePALOption);
 
+    // Option to select the Transform PAL filter mode
+    QCommandLineOption transformModeOption(QStringList() << "transform-mode",
+                                           QCoreApplication::translate("main", "Transform: What is done with a bin and its mirror image: threshold (keep or drop both) or level (scale the larger down to the smaller) (default threshold)"),
+                                           QCoreApplication::translate("main", "mode"));
+    parser.addOption(transformModeOption);
+
     // Option to select the Transform PAL threshold
     QCommandLineOption transformThresholdOption(QStringList() << "transform-threshold",
                                                 QCoreApplication::translate("main", "Transform: Uniform similarity threshold (default 0.4)"),
@@ -790,6 +796,19 @@ int main(int argc, char *argv[])
 
     if (parser.isSet(simplePALOption)) {
         palConfig.simplePAL = true;
+    }
+
+    if (parser.isSet(transformModeOption)) {
+        const QString name = parser.value(transformModeOption).toLower();
+        if (name == "threshold") {
+            palConfig.transformMode = TransformPal::thresholdMode;
+        } else if (name == "level") {
+            palConfig.transformMode = TransformPal::levelMode;
+        } else {
+            // Quit with error
+            qCritical("Transform mode must be threshold or level");
+            return -1;
+        }
     }
 
     if (parser.isSet(transformThresholdOption)) {
