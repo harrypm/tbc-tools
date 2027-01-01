@@ -260,6 +260,7 @@ class WrapperTBCChromaDecoder(Wrapper):
                 self._state.opts.convert_opt("reverse", "-r"),
                 self._state.opts.convert_opt("oftest", "-o"),
                 self._state.opts.convert_opt("simple_pal", "--simple-pal"),
+                self._state.opts.convert_opt("transform_mode", "--transform-mode"),
                 self._state.opts.convert_opt(
                     "transform_threshold", "--transform-threshold"
                 ),

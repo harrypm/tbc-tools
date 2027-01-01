@@ -60,6 +60,7 @@ A composite (CVBS) SECAM TBC carries the luma and the FM block in one signal. Th
 
 #### NTSC-Specific 3D Options for Adaptive Threshold:
 - `-f ntsc3d`:  Default behavior (threshold = 1.0)
+- Where the frames either side of the current one match it (under 2 IRE of difference at threshold 1.0, fading out by 5 IRE), `ntsc3d` takes the chroma from those frames, so a still picture has no dot crawl and no cross-colour. The threshold scales those marks too
 - `-f ntsc3d --adapt-threshold 1.5`: More aggressive 3D filtering (less fallback to 2D/1D)
 - `-f ntsc3d --adapt-threshold 0.1`: More conservative (more likely to use 2D/1D on motion)
 
@@ -81,7 +82,8 @@ A composite (CVBS) SECAM TBC carries the luma and the FM block in one signal. Th
 
 #### Transform Decoder Options
 - `--simple-pal`: Transform: Use 1D UV filter (default 2D)
-- `--transform-threshold <number>`: Transform: Uniform similarity threshold (default 0.4)
+- `--transform-mode <mode>`: Transform: what is done with each FFT bin and its mirror image about the subcarrier. `threshold` (default): both are kept when the smaller is at least the threshold times the larger, and dropped otherwise. `level`: the larger is scaled down to the size of the smaller (the rule the Transform PAL patent prefers; pyctools-pal `limit`). Level takes less luma for chroma (less cross-colour, about 10 % less error on natural pictures with `transform2d`) and leaves slightly more chroma in the luma. The thresholds are not used in level mode
+- `--transform-threshold <number>`: Transform: Uniform similarity threshold in threshold mode (default 0.4)
 - `--transform-thresholds <file>`: Transform: File containing per-bin similarity thresholds
 - `--show-ffts`: Transform: Overlay the input and output FFTs
 

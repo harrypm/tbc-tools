@@ -243,10 +243,27 @@ private:
             double pixel[MAX_HEIGHT][MAX_WIDTH];
         } clpbuffer[3];
 
+        // The composite signal through the wide chroma band-pass (see split1D),
+        // and the part of the 2D chroma that comes from outside the 1D
+        // band-pass (see addOuterBand)
+        Sample wideband;
+        Sample outerband;
+
         // Result of evaluating a 3D candidate
         struct Candidate {
             double penalty;
             double sample;
+        };
+
+        // What getBestCandidate found for one sample
+        struct Selection {
+            // The best candidate, and its 1D chroma sample
+            qint32 index;
+            double sample;
+            // How still the picture is here (0 moving - 1 still), and the mean
+            // of the wide-band samples at this place in the frames either side
+            double stillWeight;
+            double stillSample;
         };
 
         // The component frame for output (if there is one)
@@ -257,9 +274,10 @@ private:
         void measureBurst();
         double subcarrierPhase(qint32 lineNumber, qint32 h) const;
         void split2DMeasured();
-        void getBestCandidate(qint32 lineNumber, qint32 h,
-                              const FrameBuffer &previousFrame, const FrameBuffer &nextFrame,
-                              qint32 &bestIndex, double &bestSample) const;
+        Selection getBestCandidate(qint32 lineNumber, qint32 h,
+                                   const FrameBuffer &previousFrame, const FrameBuffer &nextFrame) const;
+        void addOuterBand(const double *narrow, const double *wide, const double *inPhase, double *outer,
+                          qint32 startSample, qint32 endSample) const;
         Candidate getCandidate(qint32 refLineNumber, qint32 refH,
                                const FrameBuffer &frameBuffer, qint32 lineNumber, qint32 h,
                                double adjustPenalty) const;

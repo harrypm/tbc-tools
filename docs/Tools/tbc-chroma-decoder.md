@@ -319,6 +319,11 @@ Options:
                                               burst phase
   --simple-pal                                Transform: Use 1D UV filter
                                               (default 2D)
+  --transform-mode <mode>                     Transform: What is done with a
+                                              bin and its mirror image:
+                                              threshold (keep or drop both) or
+                                              level (scale the larger down to
+                                              the smaller) (default threshold)
   --transform-threshold <number>              Transform: Uniform similarity
                                               threshold (default 0.4)
   --transform-thresholds <file>               Transform: File containing

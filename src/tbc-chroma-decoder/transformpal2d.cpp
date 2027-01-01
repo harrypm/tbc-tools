@@ -257,6 +257,18 @@ void TransformPal2D::applyFilter()
             const double m_in_sq = fftwAbsSq(in_val);
             const double m_ref_sq = fftwAbsSq(ref_val);
 
+            if (mode == levelMode) {
+                // Bring the larger of the two down to the magnitude of the
+                // smaller. Neither phase changes.
+                const double in_gain = (m_in_sq > m_ref_sq) ? sqrt(m_ref_sq / m_in_sq) : 1.0;
+                const double ref_gain = (m_ref_sq > m_in_sq) ? sqrt(m_in_sq / m_ref_sq) : 1.0;
+                bo[x][0] = in_val[0] * in_gain;
+                bo[x][1] = in_val[1] * in_gain;
+                bo_ref[x_ref][0] = ref_val[0] * ref_gain;
+                bo_ref[x_ref][1] = ref_val[1] * ref_gain;
+                continue;
+            }
+
             // Compare the magnitudes of the two values, and discard both
             // if they are more different than the threshold for this
             // bin.

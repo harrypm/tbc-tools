@@ -101,6 +101,38 @@ static constexpr quint32 CANDIDATE_SHADES[] = {
     0xFF80FF, // CAND_NEXT_FRAME - purple
 };
 
+namespace {
+// The wide chroma band-pass: 33 taps at 4fSC, flat from 1.5 MHz below fSC to
+// 1.5 MHz above it (1D chroma's band-pass is 3 dB down 1.3 MHz from fSC),
+// nothing at DC. It is symmetric about fSC, so every other tap is zero; these
+// are the taps 0, +-2, +-4 ... samples from the centre.
+constexpr qint32 WIDE_TAPS = 9;
+constexpr double WIDE_COEFFS[WIDE_TAPS] = {
+    0.56309955, -0.30815051, -0.05467311, 0.07387061, 0.03762830, -0.02046753, -0.02074368, 0.00474743, 0.00623872
+};
+
+// addOuterBand: the outer band is taken in full where what the two lines have
+// in common is under OUTER_BAND_ACCEPT of what they differ by, not at all
+// over OUTER_BAND_REJECT, both summed over OUTER_BAND_REACH samples each way
+constexpr double OUTER_BAND_ACCEPT = 0.25;
+constexpr double OUTER_BAND_REJECT = 0.75;
+constexpr qint32 OUTER_BAND_REACH = 3;
+
+// split2D: a neighbouring line whose luma is further from this line's than
+// the other neighbour's, by more than LUMA_MATCH_FLOOR (IRE), has LUMA_MATCH
+// times the excess added to its chroma difference
+constexpr double LUMA_MATCH = 2.0;
+constexpr double LUMA_MATCH_FLOOR = 5.0;
+
+// getBestCandidate: the picture is still where the frames either side differ
+// by under STILL_LOW (IRE, times the adaptive threshold), moving over
+// STILL_HIGH. VERY_STILL_* are the same for using the whole band.
+constexpr double STILL_LOW = 2.0;
+constexpr double STILL_HIGH = 5.0;
+constexpr double VERY_STILL_LOW = 1.0;
+constexpr double VERY_STILL_HIGH = 3.0;
+}
+
 // Since we are at exactly 4fsc, calculating the value of a in-phase sine wave at a specific position
 // is very simple.
 static constexpr double sin4fsc_data[] = {1.0, 0.0, -1.0, 0.0};
@@ -901,6 +933,12 @@ Comb::FrameBuffer::FrameBuffer(const TbcMetaData::VideoParameters &videoParamete
             }
         }
     }
+    for (qint32 y = 0; y < MAX_HEIGHT; y++) {
+        for (qint32 x = 0; x < MAX_WIDTH; x++) {
+            wideband.pixel[y][x] = 0.0;
+            outerband.pixel[y][x] = 0.0;
+        }
+    }
 }
 
 bool Comb::FrameBuffer::split3DnnTransform(FrameBuffer &nextFrame, qint32 frameIndex,
@@ -1425,6 +1463,12 @@ void Comb::FrameBuffer::loadFields(const SourceField &firstField, const SourceFi
             }
         }
     }
+    for (qint32 y = 0; y < MAX_HEIGHT; y++) {
+        for (qint32 x = 0; x < MAX_WIDTH; x++) {
+            wideband.pixel[y][x] = 0.0;
+            outerband.pixel[y][x] = 0.0;
+        }
+    }
 
     for (qint32 line = 0; line < frameHeight; line++) {
         if (line < nnAccChroma.size()) {
@@ -1626,7 +1670,48 @@ void Comb::FrameBuffer::split1D()
 
             // Record the 1D C value
             clpbuffer[0].pixel[lineNumber][h] = tc1;
+
+            // The same through the wide band-pass, where the line has room for it
+            double wide = tc1;
+            if (h >= 2 * (WIDE_TAPS - 1) && h < videoParameters.fieldWidth - 2 * (WIDE_TAPS - 1)) {
+                wide = WIDE_COEFFS[0] * line[h];
+                for (qint32 tap = 1; tap < WIDE_TAPS; tap++) {
+                    wide += WIDE_COEFFS[tap] * (line[h - (2 * tap)] + line[h + (2 * tap)]);
+                }
+            }
+            wideband.pixel[lineNumber][h] = wide;
         }
+    }
+}
+
+// Work out the part to add to a line of chroma made from the 1D band-pass
+// (narrow) that only the same made from the wide band-pass (wide) has: the
+// chroma sidebands further from the subcarrier, which otherwise stay in the
+// luma as dots along every vertical colour edge.
+//
+// narrow and wide are differences between this line and another that should
+// hold the same luma with the chroma inverted. inPhase is what the two have
+// in common in the outer band, their sum in place of their difference: none
+// for chroma, all of it for luma that is the same on both, and about as much
+// as the difference for detail that merely differs. So the outer band is
+// taken where, over a few samples, the difference is several times the sum.
+void Comb::FrameBuffer::addOuterBand(const double *narrow, const double *wide, const double *inPhase, double *outer,
+                                     qint32 startSample, qint32 endSample) const
+{
+    for (qint32 h = startSample; h < endSample; h++) {
+        double difference = 0.0, sum = 0.0;
+        const qint32 first = qMax(startSample, h - OUTER_BAND_REACH);
+        const qint32 last = qMin(endSample - 1, h + OUTER_BAND_REACH);
+        for (qint32 k = first; k <= last; k++) {
+            difference += fabs(wide[k] - narrow[k]);
+            sum += fabs(inPhase[k]);
+        }
+
+        double gain = 0.0;
+        if (difference > 0.0) {
+            gain = qBound(0.0, (OUTER_BAND_REJECT - (sum / difference)) / (OUTER_BAND_REJECT - OUTER_BAND_ACCEPT), 1.0);
+        }
+        outer[h] = gain * (wide[h] - narrow[h]);
     }
 }
 
@@ -1668,6 +1753,24 @@ void Comb::FrameBuffer::split2D()
             nextLine = clpbuffer[0].pixel[lineNumber + 2];
         }
 
+        // The same lines through the wide band-pass. The weights below are
+        // worked out from the 1D chroma and used for both.
+        const double *previousWide = blackLine;
+        if (lineNumber - 2 >= videoParameters.firstActiveFrameLine) {
+            previousWide = wideband.pixel[lineNumber - 2];
+        }
+        const double *currentWide = wideband.pixel[lineNumber];
+        const double *nextWide = blackLine;
+        if (lineNumber + 2 < videoParameters.lastActiveFrameLine) {
+            nextWide = wideband.pixel[lineNumber + 2];
+        }
+        double narrowChroma[MAX_WIDTH], wideChroma[MAX_WIDTH], inPhase[MAX_WIDTH];
+        const quint16 *rawCurrent = rawbuffer.data() + (lineNumber * videoParameters.fieldWidth);
+        const quint16 *rawPrevious = (lineNumber - 2 >= videoParameters.firstActiveFrameLine)
+            ? rawbuffer.data() + ((lineNumber - 2) * videoParameters.fieldWidth) : nullptr;
+        const quint16 *rawNext = (lineNumber + 2 < videoParameters.lastActiveFrameLine)
+            ? rawbuffer.data() + ((lineNumber + 2) * videoParameters.fieldWidth) : nullptr;
+
         for (qint32 h = startSample; h < endSample; h++) {
             double kp, kn;
 
@@ -1682,6 +1785,25 @@ void Comb::FrameBuffer::split2D()
             kn  = fabs(fabs(currentLine[h]) - fabs(nextLine[h]));
             kn += fabs(fabs(currentLine[h - 1]) - fabs(nextLine[h - 1]));
             kn -= (fabs(currentLine[h]) + fabs(nextLine[h - 1])) * .10;
+
+            if (rawPrevious && rawNext) {
+                // A line whose luma below the chroma band is further from this
+                // line's than the other's is the wrong side of an edge,
+                // whatever the chroma band says (which cannot tell a colour
+                // from the opposite colour a line away). Only the excess
+                // counts, so detail that differs both ways loses nothing.
+                double lumaPrevious = 0.0, lumaNext = 0.0;
+                for (qint32 k = h - 1; k <= h + 1; k++) {
+                    const double lowCurrent = rawCurrent[k] - currentLine[k];
+                    lumaPrevious += lowCurrent - (rawPrevious[k] - previousLine[k]);
+                    lumaNext += lowCurrent - (rawNext[k] - nextLine[k]);
+                }
+                lumaPrevious = fabs(lumaPrevious) / 3;
+                lumaNext = fabs(lumaNext) / 3;
+                const double least = qMin(lumaPrevious, lumaNext) + (LUMA_MATCH_FLOOR * irescale);
+                kp += LUMA_MATCH * qMax(0.0, lumaPrevious - least);
+                kn += LUMA_MATCH * qMax(0.0, lumaNext - least);
+            }
 
             // Map the difference into a weighting 0-1.
             // 1 means in phase or unknown; 0 means out of phase (more than kRange difference).
@@ -1717,8 +1839,27 @@ void Comb::FrameBuffer::split2D()
             tc1  = ((currentLine[h] - previousLine[h]) * kp * sc);
             tc1 += ((currentLine[h] - nextLine[h]) * kn * sc);
             tc1 /= 4;
+            narrowChroma[h] = tc1;
 
-            clpbuffer[1].pixel[lineNumber][h] = tc1;
+            // The same from the wide band
+            tc1  = ((currentWide[h] - previousWide[h]) * kp * sc);
+            tc1 += ((currentWide[h] - nextWide[h]) * kn * sc);
+            tc1 /= 4;
+            wideChroma[h] = tc1;
+
+            // And what the lines have in common in the part of the wide band
+            // that the 1D chroma lacks (see addOuterBand)
+            const double outerCurrent = currentWide[h] - currentLine[h];
+            tc1  = ((outerCurrent + (previousWide[h] - previousLine[h])) * kp * sc);
+            tc1 += ((outerCurrent + (nextWide[h] - nextLine[h])) * kn * sc);
+            tc1 /= 4;
+            inPhase[h] = tc1;
+        }
+
+        double *outer = outerband.pixel[lineNumber];
+        addOuterBand(narrowChroma, wideChroma, inPhase, outer, startSample, endSample);
+        for (qint32 h = startSample; h < endSample; h++) {
+            clpbuffer[1].pixel[lineNumber][h] = narrowChroma[h] + outer[h];
         }
     }
 }
@@ -1847,23 +1988,32 @@ void Comb::FrameBuffer::split3D(const FrameBuffer &previousFrame, const FrameBuf
 
         for (qint32 h = startSample; h < endSample; h++) {
             // Select the best candidate
-            qint32 bestIndex;
-            double bestSample;
-            getBestCandidate(lineNumber, h, previousFrame, nextFrame, bestIndex, bestSample);
-            if (bestIndex >= CAND_PREV_FIELD) {
+            const Selection best = getBestCandidate(lineNumber, h, previousFrame, nextFrame);
+            if (best.index >= CAND_PREV_FIELD) {
                 // Compute a 3D result.
                 // This sample is Y + C; the candidate is (ideally) Y - C. So compute C as ((Y + C) - (Y - C)) / 2.
-                clpbuffer[2].pixel[lineNumber][h] = (clpbuffer[0].pixel[lineNumber][h] - bestSample) / 2;
+                // The sidebands outside the 1D band-pass are the ones the 2D filter found.
+                clpbuffer[2].pixel[lineNumber][h] = ((clpbuffer[0].pixel[lineNumber][h] - best.sample) / 2)
+                    + outerband.pixel[lineNumber][h];
+            }
+            if (best.stillWeight > 0.0) {
+                // A still picture: the frames either side hold the same luma
+                // with the chroma inverted, so the difference over the whole
+                // of the wide band is all of the chroma and none of the luma
+                const double stillChroma = (wideband.pixel[lineNumber][h] - best.stillSample) / 2;
+                clpbuffer[2].pixel[lineNumber][h] = (best.stillWeight * stillChroma)
+                    + ((1.0 - best.stillWeight) * clpbuffer[2].pixel[lineNumber][h]);
             }
         }
     }
 }
 
 // Evaluate all candidates for 3D decoding for a given position, and return the best one
-void Comb::FrameBuffer::getBestCandidate(qint32 lineNumber, qint32 h,
-                                         const FrameBuffer &previousFrame, const FrameBuffer &nextFrame,
-                                         qint32 &bestIndex, double &bestSample) const
+Comb::FrameBuffer::Selection Comb::FrameBuffer::getBestCandidate(qint32 lineNumber, qint32 h,
+                                                                 const FrameBuffer &previousFrame,
+                                                                 const FrameBuffer &nextFrame) const
 {
+    qint32 bestIndex;
     Candidate candidates[8];
 
     // Bias the comparison so that we prefer 3D results, then 2D, then 1D
@@ -1924,7 +2074,51 @@ void Comb::FrameBuffer::getBestCandidate(qint32 lineNumber, qint32 h,
         bestIndex = CAND_PREV_FRAME;
     }
 
-    bestSample = candidates[bestIndex].sample;
+    Selection best;
+    best.index = bestIndex;
+    best.sample = candidates[bestIndex].sample;
+
+    // Is the picture still here? The frames before and after this one are two
+    // frames apart, so their subcarrier is in the same phase and the composite
+    // signals can be compared as they are, with no need to separate luma from
+    // chroma first. This frame has the opposite phase, so it is compared below
+    // the chroma band only (the composite less its 1D chroma).
+    best.stillWeight = 0.0;
+    best.stillSample = 0.0;
+    if (configuration.adaptive
+        && candidates[CAND_PREV_FRAME].penalty < 1000.0 && candidates[CAND_NEXT_FRAME].penalty < 1000.0
+        && h >= 2 && h < videoParameters.fieldWidth - 2) {
+        const quint16 *line = rawbuffer.data() + (lineNumber * videoParameters.fieldWidth);
+        const quint16 *previousLine = previousFrame.rawbuffer.data() + (lineNumber * videoParameters.fieldWidth);
+        const quint16 *nextLine = nextFrame.rawbuffer.data() + (lineNumber * videoParameters.fieldWidth);
+        double difference = 0.0;
+        for (qint32 offset = -2; offset <= 2; offset++) {
+            difference += fabs(static_cast<double>(previousLine[h + offset]) - nextLine[h + offset]);
+            const double low = line[h + offset] - clpbuffer[0].pixel[lineNumber][h + offset];
+            const double previousLow = previousLine[h + offset] - previousFrame.clpbuffer[0].pixel[lineNumber][h + offset];
+            const double nextLow = nextLine[h + offset] - nextFrame.clpbuffer[0].pixel[lineNumber][h + offset];
+            difference += fabs(low - ((previousLow + nextLow) / 2));
+        }
+        difference = difference / 5 / irescale;
+
+        // Full weight below the low mark, none above the high one (IRE)
+        const double low = STILL_LOW * configuration.adaptThreshold;
+        const double high = STILL_HIGH * configuration.adaptThreshold;
+        best.stillWeight = qBound(0.0, (high - difference) / (high - low), 1.0);
+        best.stillSample = (previousFrame.wideband.pixel[lineNumber][h] + nextFrame.wideband.pixel[lineNumber][h]) / 2;
+
+        // Where it is stiller yet, the same over the whole band, so that no
+        // sideband at all is left in the luma. (Written as the wide-band
+        // sample that gives that chroma.)
+        const double veryLow = VERY_STILL_LOW * configuration.adaptThreshold;
+        const double veryHigh = VERY_STILL_HIGH * configuration.adaptThreshold;
+        const double wholeBand = qBound(0.0, (veryHigh - difference) / (veryHigh - veryLow), 1.0);
+        const double wholeSample = wideband.pixel[lineNumber][h]
+            - (line[h] - ((static_cast<double>(previousLine[h]) + nextLine[h]) / 2));
+        best.stillSample = (wholeBand * wholeSample) + ((1.0 - wholeBand) * best.stillSample);
+    }
+
+    return best;
 }
 
 // Evaluate a candidate for 3D decoding
@@ -2569,9 +2763,9 @@ void Comb::FrameBuffer::overlayMap(const FrameBuffer &previousFrame, const Frame
         // Fill the output frame with the RGB values
         for (qint32 h = videoParameters.activeVideoStart; h < videoParameters.activeVideoEnd; h++) {
             // Select the best candidate
-            qint32 bestIndex;
-            double bestSample;
-            getBestCandidate(lineNumber, h, previousFrame, nextFrame, bestIndex, bestSample);
+            const Selection best = getBestCandidate(lineNumber, h, previousFrame, nextFrame);
+            // Where it is mostly the still-picture result, show it as the frames either side
+            const qint32 bestIndex = (best.stillWeight > 0.5) ? static_cast<qint32>(CAND_PREV_FRAME) : best.index;
 
             // Leave Y' the same, but replace UV with the appropriate shade
             U[h] = shades[bestIndex].u;

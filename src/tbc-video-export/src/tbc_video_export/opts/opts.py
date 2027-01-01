@@ -68,6 +68,7 @@ class Opts(argparse.Namespace):
     chroma_gain: float | None
     chroma_phase: float | None
     luma_nr: float | None
+    transform_mode: str | None
     transform_threshold: float | None
     transform_thresholds: str | None
 
