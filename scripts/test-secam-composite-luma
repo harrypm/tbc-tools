@@ -28,6 +28,16 @@ the luma output. The response must be flat in the pass band, fall and never
 rise again through the roll-off, sit near half amplitude at 3.2 MHz, and
 leave nothing at the colour block's frequencies.
 
+A second TBC carries a clean FM carrier (rest carriers, a colour step) on
+known luma (thin white lines and steps on grey). With a carrier like that the
+decoder subtracts it instead of low-passing it away and narrows the low-pass
+only where the colour changes; the luma must come out close to what went in:
+no carrier left in flat areas, no ringing beside the luma edges, and a bounded
+error at the colour step. Some of its rows carry a colour step as an encoder
+sends it, through the LF pre-emphasis and the deviation limiter that cuts the
+overshoot off; the decoded colour must be at the new level right after the
+step, not creep to it.
+
 With --fixtures it also checks that low-passed luma as the guide of the
 luma-guided colour stage (--secam-luma-guide): a composite built from the
 etienne colour-bar pair, guided by itself, must give the colour of the
@@ -148,6 +158,267 @@ def measure_gain(rows, frequency, x_offset):
             wc += window * math.cos(angle) ** 2
         total += math.hypot(s / ws, c / wc)
     return total / len(rows) / AMPLITUDE
+
+
+# --- clean carrier: the carrier subtracted, the low-pass narrowed at colour transitions ---
+
+BELL_F0 = 4286000.0
+F_OR, F_OB = 4406250.0, 4250000.0        # D'R and D'B rest carriers
+CARRIER_LEVEL = 0.115 * (WHITE - BLACK)  # peak at the bell's centre: 23 % of black-white, peak to peak
+CARRIER_START, CARRIER_END = 104, 1120
+LINES_FIRST, LINES_LAST = 60, 140        # field rows of the luma pattern
+COLOUR_FIRST, COLOUR_LAST = 160, 210     # field rows of the slow colour step
+SHARP_FIRST, SHARP_LAST = 220, 290       # field rows of the sharp colour step
+THIN_LINES = (300, 420)                  # white lines 4 samples wide on grey, like a test card's grid
+STEPS = ((560, WHITE), (700, BLACK), (840, MID))
+COLOUR_STEP = (520, 800)
+COLOUR_RISE = 24
+SHARP_RISE = 5
+LIMITED_FIRST, LIMITED_LAST = 24, 56     # field rows of the colour step the encoder's limiter cuts
+LIMITED_RISE = 6
+D_UNIT_R, D_UNIT_B = 280000.0, 230000.0  # deviation for D'R = 1 and D'B = 1
+RAILS_R, RAILS_B = (-506000.0, 350000.0), (-350000.0, 506000.0)  # the limiter (BT.470 Table 4)
+PRE_TAU = SAMPLE_RATE / (2 * math.pi * 255000.0)                 # the LF pre-emphasis pole, in samples
+MAX_FLAT_ERROR = 0.25        # RMS % of black-white, away from every edge: the carrier is gone
+MAX_RING_ERROR = 0.30        # RMS %, 8 to 45 samples from a luma edge: no ringing beside it (the plain low-pass: 0.41)
+MAX_OVERSHOOT = 1.0          # %, beyond the levels either side of a luma edge (the plain low-pass: 1.55)
+MAX_COLOUR_EDGE_ERROR = 0.15 # RMS %, within 45 samples of the slow colour step
+MAX_LIMITED_STEP_ERROR = 4.0 # RMS % of the colour step, 10 to 70 samples after it: the colour is at its new level
+                             # (1.1; 14.1 with --secam-step-restore 0)
+MIN_TAPE_STEP_ERROR = 10.0   # the same step in a TBC whose metadata names a tape format: not restored
+MAX_SHARP_EDGE_ERROR = 0.12  # RMS %, within 45 samples of the sharp colour step, whose sidebands reach into the luma
+                             # band: needs the lines two apart averaged where their carriers are opposite (0.22 without)
+
+
+def anti_bell(frequency):
+    """The encoder's HF pre-correction (BT.470 Table 4 item 10d) at a positive frequency."""
+    big_f = frequency / BELL_F0 - BELL_F0 / frequency
+    return complex(1, 16 * big_f) / complex(1, 1.26 * big_f)
+
+
+def fft(values, inverse=False):
+    """Radix-2 FFT of a list whose length is a power of two."""
+    n = len(values)
+    out = list(values)
+    j = 0
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j |= bit
+        if i < j:
+            out[i], out[j] = out[j], out[i]
+    length = 2
+    while length <= n:
+        angle = (2 if inverse else -2) * math.pi / length
+        turn = complex(math.cos(angle), math.sin(angle))
+        half = length // 2
+        for start in range(0, n, length):
+            w = 1 + 0j
+            for k in range(start, start + half):
+                a, b = out[k], out[k + half] * w
+                out[k], out[k + half] = a + b, a - b
+                w *= turn
+        length <<= 1
+    return [v / n for v in out] if inverse else out
+
+def soft_step(x, at, rise):
+    """0 before at - rise / 2, 1 after at + rise / 2, raised cosine between."""
+    t = (x - at) / rise + 0.5
+    return 0.0 if t <= 0 else 1.0 if t >= 1 else 0.5 - 0.5 * math.cos(math.pi * t)
+
+
+def pattern_luma(x):
+    """The luma pattern's level at sample x: thin white lines and three steps on mid grey."""
+    if not ACTIVE_START <= x < ACTIVE_END:
+        return BLACK
+    value = MID
+    for at in THIN_LINES:
+        value += (WHITE - MID) * (soft_step(x, at - 2, 3) - soft_step(x, at + 2, 3))
+    level = MID
+    for at, target in STEPS:
+        value += (target - level) * soft_step(x, at, 4)
+        level = target
+    return value
+
+
+def carrier_line(red, rise, limited=False):
+    """One line of FM carrier as the encoder sends it: constant amplitude, at rest (rise 0) or
+    deviated between the COLOUR_STEP samples with that rise, then through the anti-bell.
+    limited: the deviation is a colour step of D'R = 1 / D'B = -1 through the LF pre-emphasis
+    (1 + jf / 85 kHz) / (1 + jf / 255 kHz) and the limiter."""
+    rest = F_OR if red else F_OB
+    deviation = 200000.0 if red else -150000.0
+    size = 2048
+    signal, phase = [0j] * size, 0.0
+    lowpassed = 0.0
+    for x in range(WIDTH):
+        frequency = rest
+        if limited:
+            level = (1.0 if red else -1.0) * (soft_step(x, COLOUR_STEP[0], LIMITED_RISE)
+                                              - soft_step(x, COLOUR_STEP[1], LIMITED_RISE))
+            lowpassed += (1 - math.exp(-1 / PRE_TAU)) * (level - lowpassed)
+            emphasised = (level + 2 * (level - lowpassed)) * (D_UNIT_R if red else D_UNIT_B)
+            low, high = RAILS_R if red else RAILS_B
+            frequency += min(max(emphasised, low), high)
+        elif rise:
+            frequency += deviation * (soft_step(x, COLOUR_STEP[0], rise) - soft_step(x, COLOUR_STEP[1], rise))
+        phase += 2 * math.pi * frequency / SAMPLE_RATE
+        gate = soft_step(x, CARRIER_START, 16) - soft_step(x, CARRIER_END, 16)
+        signal[x] = complex(gate * CARRIER_LEVEL * math.sin(phase), 0)
+    spectrum = fft(signal)
+    for k in range(1, size // 2):
+        gain = anti_bell(k * SAMPLE_RATE / size)
+        spectrum[k] *= gain
+        spectrum[size - k] *= gain.conjugate()
+    spectrum[0] = spectrum[size // 2] = 0j
+    return [v.real for v in fft(spectrum, inverse=True)[:WIDTH]]
+
+def make_carrier_tbc(path, fields):
+    grey = [SYNC_TIP if x < SYNC_END else (MID if ACTIVE_START <= x < ACTIVE_END else BLACK) for x in range(WIDTH)]
+    lines = [SYNC_TIP if x < SYNC_END else pattern_luma(x) for x in range(WIDTH)]
+    built = {}
+    for red in (False, True):
+        for kind, luma, rise in (("grey", grey, 0), ("lines", lines, 0), ("colour", grey, COLOUR_RISE),
+                                 ("sharp", grey, SHARP_RISE), ("limited", grey, 0)):
+            carrier = carrier_line(red, rise, kind == "limited")
+            # the subcarrier starts a line at 0 or at 180 degrees
+            for sign in (1, -1):
+                built[red, kind, sign] = array.array("H", [int(round(y + sign * c)) for y, c in zip(luma, carrier)])
+    with open(path, "wb") as f:
+        for index in range(fields):
+            field = array.array("H")
+            for row in range(HEIGHT):
+                kind = ("lines" if LINES_FIRST <= row < LINES_LAST
+                        else "colour" if COLOUR_FIRST <= row < COLOUR_LAST
+                        else "sharp" if SHARP_FIRST <= row < SHARP_LAST
+                        else "limited" if LIMITED_FIRST <= row < LIMITED_LAST else "grey")
+                # the colour sequence runs on through the fields (313 lines each); two lines
+                # start one way up, the third the other (BT.470)
+                field.extend(built[(row + index) % 2 == 0, kind, -1 if row % 3 == 2 else 1])
+            if sys.byteorder != "little":
+                field.byteswap()
+            field.tofile(f)
+    meta = {
+        "videoParameters": {
+            "numberOfSequentialFields": fields, "system": "SECAM", "medium": "CVBS",
+            "fieldWidth": WIDTH, "fieldHeight": HEIGHT, "sampleRate": SAMPLE_RATE,
+            "black16bIre": BLACK, "white16bIre": WHITE, "blanking16bIre": BLACK,
+            "colourBurstStart": 98, "colourBurstEnd": 138,
+            "activeVideoStart": ACTIVE_START, "activeVideoEnd": ACTIVE_END, "tapeFormat": "CVBS",
+        },
+        "pcmAudioParameters": {"bits": 16, "isLittleEndian": True, "isSigned": True, "sampleRate": 0},
+        "fields": [{"isFirstField": i % 2 == 0, "isDuplicateField": False, "syncConf": 100,
+                    "seqNo": i + 1, "fieldPhaseID": (i % 8) + 1} for i in range(fields)],
+    }
+    with open(path + ".json", "w") as f:
+        json.dump(meta, f)
+
+
+def limited_step_error(path, x_offset):
+    """Colour 10 to 70 samples after the limited step, RMS distance from its new level in % of the step."""
+    colour_width, colour_height, colour = read_colour(path)
+    limited_rows = [2 * (field_row - FIRST_FIELD_LINE) + half
+                    for field_row in range(LIMITED_FIRST + 6, LIMITED_LAST - 6) for half in (0, 1)]
+    limited = 0.0
+    for plane in (0, 1):
+        def level(first, last):
+            return [sum(colour[(plane * colour_height + row) * colour_width + x - x_offset] for row in limited_rows)
+                    / len(limited_rows) for x in range(COLOUR_STEP[0] + first, COLOUR_STEP[0] + last)]
+        before = sum(level(-70, -30)) / 40
+        settled = sum(level(140, 220)) / 80
+        short = math.sqrt(sum((value - settled) ** 2 for value in level(10, 70)) / 60)
+        limited = max(limited, short / abs(settled - before) * 100)
+    return limited
+
+
+def check_tape_label(decoder, workdir):
+    """The clean-carrier TBC again, labelled as a tape recording: nothing is restored. Returns problems."""
+    tbc = os.path.join(workdir, "carrier.tbc")
+    with open(tbc + ".json") as f:
+        meta = json.load(f)
+    meta["videoParameters"]["tapeFormat"] = "QUADRUPLEX"
+    meta["videoParameters"]["medium"] = "TAPE"
+    with open(os.path.join(workdir, "carrier_tape.json"), "w") as f:
+        json.dump(meta, f)
+    out = os.path.join(workdir, "carrier_tape.y4m")
+    result = subprocess.run([decoder, "--quiet", "-f", "secam", "-s", "1", "-l", "1", "-p", "y4m",
+                             "--input-json", os.path.join(workdir, "carrier_tape.json"), tbc, out],
+                            capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise RuntimeError("tbc-chroma-decoder failed on the tape-labelled TBC")
+    width, _, _ = read_luma(out)
+    x_offset = ACTIVE_START - (width - (ACTIVE_END - ACTIVE_START)) // 2
+    limited = limited_step_error(out, x_offset)
+    print(f"labelled as tape, colour after a step the limiter cut: {limited:.2f} % of the step from its new level")
+    if limited < MIN_TAPE_STEP_ERROR:
+        return [f"labelled as tape: the colour step was restored ({limited:.2f}%, a tape recording is to be left alone)"]
+    return []
+
+
+def check_clean_carrier(decoder, workdir):
+    """Luma of a composite with a clean FM carrier against the luma it was built from. Returns problems."""
+    tbc = os.path.join(workdir, "carrier.tbc")
+    out = os.path.join(workdir, "carrier.y4m")
+    make_carrier_tbc(tbc, 4)
+    result = subprocess.run([decoder, "--quiet", "-f", "secam", "-s", "1", "-l", "1", "-p", "y4m",
+                             "--input-json", tbc + ".json", tbc, out],
+                            capture_output=True, text=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise RuntimeError("tbc-chroma-decoder failed on the clean-carrier TBC")
+    width, height, luma = read_luma(out)
+    x_offset = ACTIVE_START - (width - (ACTIVE_END - ACTIVE_START)) // 2
+    span = WHITE - BLACK
+
+    def rows_of(first, last):
+        return [luma[2 * (field_row - FIRST_FIELD_LINE) + half]
+                for field_row in range(first + 6, last - 6) for half in (0, 1)]
+
+    def rms(rows, truth, columns):
+        total = sum((row[x - x_offset] - truth(x)) ** 2 for row in rows for x in columns)
+        return math.sqrt(total / (len(rows) * len(columns))) / span * 100
+
+    edges = [at for at in THIN_LINES] + [at for at, _ in STEPS]
+    distance = lambda x: min(abs(x - at) for at in edges)  # noqa: E731
+    inside = range(ACTIVE_START + 60, ACTIVE_END - 60)
+    line_rows = rows_of(LINES_FIRST, LINES_LAST)
+    flat = rms(line_rows, pattern_luma, [x for x in inside if distance(x) > 45])
+    ring = rms(line_rows, pattern_luma, [x for x in inside if 8 <= distance(x) <= 45])
+    # overshoot: beyond the range of the pattern within 45 samples
+    overshoot = 0.0
+    for x in inside:
+        if not 8 <= distance(x) <= 45:
+            continue
+        near = [pattern_luma(n) for n in range(x - 45, x + 46)]
+        mean = sum(row[x - x_offset] for row in line_rows) / len(line_rows)
+        overshoot = max(overshoot, (mean - max(near)) / span * 100, (min(near) - mean) / span * 100)
+    colour_rows = rows_of(COLOUR_FIRST, COLOUR_LAST)
+    colour_distance = lambda x: min(abs(x - at) for at in COLOUR_STEP)  # noqa: E731
+    colour_edge = rms(colour_rows, lambda x: MID, [x for x in inside if colour_distance(x) <= 45])
+    colour_flat = rms(colour_rows, lambda x: MID, [x for x in inside if colour_distance(x) > 45])
+    sharp_rows = rows_of(SHARP_FIRST, SHARP_LAST)
+    sharp_edge = rms(sharp_rows, lambda x: MID, [x for x in inside if colour_distance(x) <= 45])
+    limited = limited_step_error(out, x_offset)
+    print(f"clean carrier, colour after a step the limiter cut: {limited:.2f} % of the step from its new level")
+    print(f"clean carrier, luma error in % of black-white: flat {flat:.3f}, beside luma edges {ring:.3f} "
+          f"(overshoot {overshoot:.3f}), at the slow colour step {colour_edge:.3f}, at the sharp one {sharp_edge:.3f}, "
+          f"in flat colour {colour_flat:.3f}")
+    problems = []
+    for name, value, limit in (("away from edges", flat, MAX_FLAT_ERROR), ("in flat colour", colour_flat, MAX_FLAT_ERROR),
+                               ("beside luma edges", ring, MAX_RING_ERROR),
+                               ("at the slow colour step", colour_edge, MAX_COLOUR_EDGE_ERROR),
+                               ("at the sharp colour step", sharp_edge, MAX_SHARP_EDGE_ERROR)):
+        if value > limit:
+            problems.append(f"clean carrier: luma error {name} {value:.3f}% (limit {limit}%)")
+    if limited > MAX_LIMITED_STEP_ERROR:
+        problems.append(f"clean carrier: colour {limited:.2f}% of the step from its new level after a limited step "
+                        f"(limit {MAX_LIMITED_STEP_ERROR}%)")
+    if overshoot > MAX_OVERSHOOT:
+        problems.append(f"clean carrier: overshoot beside a luma edge {overshoot:.3f}% (limit {MAX_OVERSHOOT}%)")
+    return problems
 
 
 GUIDE_FIXTURE = "secam-etienne-cbars-10f"
@@ -285,6 +556,9 @@ def main():
         for (f0, g0), (f1, g1) in zip(zip(FREQUENCIES, gains), zip(FREQUENCIES[1:], gains[1:])):
             if g1 > g0 + 0.01:
                 problems.append(f"the response rises from {g0:.3f} at {f0 / 1e6:g} MHz to {g1:.3f} at {f1 / 1e6:g} MHz")
+
+        problems += check_clean_carrier(decoder, workdir)
+        problems += check_tape_label(decoder, workdir)
 
         if args.fixtures:
             problems += check_guide(decoder, args.fixtures, workdir)

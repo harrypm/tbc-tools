@@ -86,6 +86,15 @@ public:
         // FM click ("SECAM fire") concealment level. 0 bypasses the stage;
         // 1.0 is the default. Higher = more aggressive detection.
         double clickNrLevel = 1.0;
+        // Colour step restoration on a composite input with a clean carrier
+        // (see restoreColourSteps): 0 disables, 1 is the full correction.
+        double stepRestore = 1.0;
+        // Delay of the colour against the luma on a direct composite capture
+        // (not tape), in nanoseconds (see decodeField, phase D).
+        double compositeColourDelay = 140.0;
+        // Set when the delay was asked for by name: it then applies in full
+        // to any input, tape and separate luma and chroma TBCs included.
+        bool colourDelayExplicit = false;
         // Extra LF shelf de-emphasis on top of the standard one, for tapes
         // whose decoded colour still carries some LF pre-correction (the
         // colour overshoots after every colour edge, then settles over a few
@@ -196,7 +205,7 @@ private:
         std::vector<double> fInstRef;                  // Hz, bell-free path
         std::vector<double> demod;      // deviation in D'B/D'R units, pre-concealment
         std::vector<double> deemph;     // after the exact LF de-emphasis
-        std::vector<double> lumaFiltered; // composite low-passed below the FM block (combined input)
+        std::vector<double> lumaFiltered; // luma of a combined input: the composite without the FM block (separateLuma)
         std::vector<double> dr;         // (R'-Y'), filled to every line
         std::vector<double> db;         // (B'-Y'), filled to every line
         std::vector<bool> lineIsRed;
@@ -206,6 +215,22 @@ private:
         std::vector<std::complex<double>> maskChroma;  // analytic x band x bell
         std::vector<double> maskBand;                  // analytic x band (bell-free)
         std::vector<double> maskLuma;                  // low-pass below the block (combined luma)
+        std::vector<double> maskLumaNarrow;            // narrower low-pass, at colour transitions
+        std::vector<double> maskLumaWide;              // low-pass the carrier is subtracted under
+        std::vector<std::complex<double>> maskLumaCarrier; // carrier estimate back into the composite
+        std::vector<double> maskLumaPairBand;          // the band two matching lines are averaged over
+
+        // Combined-input luma with a clean carrier (separateLuma); the
+        // field-sized ones are only sized when that path runs
+        std::vector<std::complex<float>> lumaCarrier;  // carrier estimate, mixed down
+        std::vector<float> lumaWeight;                 // 0 = carrier subtracted ... 1 = narrow low-pass
+        std::vector<float> lumaPairWeight;             // the core of a transition: line-pair cancellation
+        std::vector<float> lumaScratchA;
+        double lumaTrust = 0.0;                        // how far the carrier is trusted (separateLuma), 0..1
+        std::vector<double> stepGradient;              // restoreColourSteps: the deviation's step measure
+        std::vector<double> stepDecay;                 // its decay table, per time constant
+        std::vector<float> lumaScratchB;
+        std::vector<float> lumaScratchC;
         double carrierOffset = 0.0;                    // Hz from nominal block centre
         double mixFrequency = 0.0;                     // baseband mix, follows the offset
 
@@ -253,6 +278,11 @@ private:
     void filterRowLuma(const quint16 *fieldData, qint32 numSamples, qint32 row,
                        FieldWork &work) const;
 
+    /// Luma of a combined input for the whole field into work.lumaFiltered:
+    /// the low-pass of filterRowLuma, or with a clean carrier the composite
+    /// with the carrier subtracted, narrowed at colour transitions
+    void separateLuma(const quint16 *fieldData, qint32 numSamples, FieldWork &work) const;
+
     /// Instantaneous frequency (Hz) over one row of an analytic signal via
     /// the differentiating FIR on the mixed-down analytic signal
     void discriminateRow(const std::complex<double> *analyticData, qint32 numSamples,
@@ -260,6 +290,10 @@ private:
 
     /// Apply the exact LF de-emphasis mask to one row of the deviation signal
     void filterRowDeemphasis(FieldWork &work, qint32 numSamples, qint32 row, bool isRed) const;
+
+    /// Raise one de-emphasised row to the level its deviation settles at
+    /// after a large colour step (the encoder's limiter left it short)
+    void restoreColourSteps(FieldWork &work, qint32 row, double strength) const;
 
     /// (Re)build maskChroma/maskBand and mixFrequency for work.carrierOffset
     /// and work.useNarrowBand
