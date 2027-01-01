@@ -1068,6 +1068,7 @@ void EditSegmentsWidget::refresh()
                                                : tr("No segments: the export uses the in/out range"));
     } else {
         // (which segment the current frame is in shows on the timeline)
-        summaryLabel->setText(tr("%n segment(s)", "", segments.size()) + tr(", %1 frames exported").arg(totalFrames));
+        summaryLabel->setText((segments.size() == 1 ? tr("1 segment") : tr("%1 segments").arg(segments.size()))
+                              + tr(", %1 frames exported").arg(totalFrames));
     }
 }
