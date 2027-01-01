@@ -1067,8 +1067,7 @@ void EditSegmentsWidget::refresh()
         summaryLabel->setText(pendingStart > 0 ? tr("Segment starts at %1").arg(pendingStart)
                                                : tr("No segments: the export uses the in/out range"));
     } else {
-        summaryLabel->setText((index >= 0 ? tr("Segment %1 of %2").arg(index + 1).arg(segments.size())
-                                          : tr("%n segment(s)", "", segments.size()))
-                              + tr(", %1 frames exported").arg(totalFrames));
+        // (which segment the current frame is in shows on the timeline)
+        summaryLabel->setText(tr("%n segment(s)", "", segments.size()) + tr(", %1 frames exported").arg(totalFrames));
     }
 }
