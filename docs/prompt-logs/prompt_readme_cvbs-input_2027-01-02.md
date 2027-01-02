@@ -13,6 +13,8 @@
 
 > I thought It was already added but aprrently not
 
+> It works, commit and push
+
 ## Work log
 
 ### Starting point
@@ -45,7 +47,15 @@
 - tbc-process-vbi: VBI identical on every field (NTSC and PAL); NTSC dropouts identical run for run, PAL within 1-2 samples. The decoder's `.meta` files unchanged (md5).
 - tbc-dropout-correct, ld-discmap, ld-disc-stacker, tbc-metadata-converter, tbc-export-metadata: run on CVBS input; ld-disc-stacker gives the same pattern as stacking the TBC.
 - Tests: `testcvbsfile` (library, synthetic files), tbc-video-export pytest `TestCvbsInput`, e2e CLI/GUI cases on two one-frame ld-decode 8.0 fixtures with colour-bar checks (shown to catch a 180 degree hue error).
-- ctest (without e2e) 52/52 serially. Full e2e (contract + cli + gui, level full): see the commit/PR notes for the final run.
+- ctest (without e2e) 52/52 serially. With `-j 8`, `chroma-ntsc-rgb` and `decode-pretbc-*` failed; each passes alone (parallel interference between those tests; main not checked under `-j 8`).
+- Full e2e (contract + cli + gui, level full): 322/322, before and after the audio auto-load change; the CVBS cases alone (filter "cvbs") 67/67 on the final build.
+- CI guardrails (`ci.tests.test_check_ci_contracts`, `ci/run_local_ci_parity.sh --guardrails-only`): pass.
+- The user tried tbc-analyse with `.cvbs` files on the Decode PC: "It works".
+- Built and tested on Linux x86_64 only (Decode PC); Windows and macOS not built.
+
+### Commit and restore point
+
+- `576b4f1` Read ld-decode 8.0 CVBS files (.cvbs + .meta) as TBCs, then the restore point (`docs/fix_notes/log_note_cvbs-input-validated_2027-01-02.md`, `docs/restore-points/cvbs-input-validated_2027-01-02.zip`), pushed to `main` with `[skip ci]`.
 
 ### Not done
 
