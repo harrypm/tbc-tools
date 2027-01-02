@@ -20,6 +20,12 @@ Pictures go in the same folder and are referred to by file name:
 
 The generator points such relative links at the file in the tagged tree, so they load in the release page. Keep pictures small (PNG for dialogs, JPEG for frames of video); release assets hold the packages only.
 
+## Pictures kept for the next release
+
+`docs/releases/unreleased/` holds pictures chosen ahead of a release whose number is not yet known. When writing `docs/releases/vX.Y.Z/highlights.md`, move them into that folder (`git mv`) and refer to them there.
+
+* `edit-tab-segments.jpg`: the Edit tab on a 3 h 27 min PAL VHS tape with 75 segments from Auto segment (chosen by Harry on 2027-01-02 as the release picture for the Edit tab).
+
 ## Screenshots of tbc-analyse in the dark theme
 
 tbc-analyse can picture itself without a display. Its end-to-end test driver (`--e2e-export`, see `scripts/test-export-e2e.py`) takes two keys for this in its JSON spec:
