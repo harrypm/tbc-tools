@@ -192,8 +192,8 @@ void JsonConverter::reportMetadataContents(TbcMetaData &metaData)
     }
     
     // PCM Audio parameters (if present)
-    const TbcMetaData::PcmAudioParameters &audioParams = metaData.getPcmAudioParameters();
-    if (audioParams.isValid) {
+    if (metaData.hasPcmAudioParameters()) {
+        const TbcMetaData::PcmAudioParameters &audioParams = metaData.getPcmAudioParameters();
         qInfo() << "PCM Audio Parameters:";
         qInfo() << "  Sample Rate:" << audioParams.sampleRate << "Hz";
         qInfo() << "  Bits per Sample:" << audioParams.bits;
@@ -270,7 +270,7 @@ void JsonConverter::reportMetadataContents(TbcMetaData &metaData)
     // Summary for conversion planning
     qInfo() << "SQLite Conversion Planning:";
     qInfo() << "  Main capture record: 1 row";
-    qInfo() << "  PCM audio parameters:" << (audioParams.isValid ? "1 row" : "0 rows (no audio)");
+    qInfo() << "  PCM audio parameters:" << (metaData.hasPcmAudioParameters() ? "1 row" : "0 rows (no audio)");
     qInfo() << "  Field records:" << metaData.getNumberOfFields() << "rows";
     qInfo() << "  VBI rows:" << fieldsWithVbi;
     qInfo() << "  VITC rows:" << fieldsWithVitc;
@@ -599,8 +599,8 @@ bool JsonConverter::insertData(TbcMetaData &metaData)
         }
         
         // Insert PCM audio parameters if present
-        const TbcMetaData::PcmAudioParameters &audioParams = metaData.getPcmAudioParameters();
-        if (audioParams.isValid) {
+        if (metaData.hasPcmAudioParameters()) {
+            const TbcMetaData::PcmAudioParameters &audioParams = metaData.getPcmAudioParameters();
             query.prepare(
                 "INSERT INTO pcm_audio_parameters ("
                 "capture_id, bits, is_signed, is_little_endian, sample_rate"

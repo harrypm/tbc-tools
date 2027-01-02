@@ -32,6 +32,7 @@
 #include <QThread>
 
 #include "tbc/logging.h"
+#include "cvbsfile.h"
 #include "correctorpool.h"
 namespace {
 void appendMetadataCandidate(QStringList &candidates, const QString &candidate)
@@ -49,6 +50,8 @@ QStringList metadataCandidatesForInput(const QString &inputFilename)
     QStringList candidates;
     appendMetadataCandidate(candidates, inputFilename + QStringLiteral(".db"));
     appendMetadataCandidate(candidates, inputFilename + QStringLiteral(".json"));
+    // A CVBS file (<name>.cvbs, see cvbsfile.h): its own <name>.meta, after tbc-tools' <name>.cvbs.db
+    appendMetadataCandidate(candidates, CvbsFile::metaFileFor(inputFilename));
 
     const QFileInfo inputInfo(inputFilename);
     const QString basePath = QDir(inputInfo.absolutePath()).filePath(inputInfo.completeBaseName());

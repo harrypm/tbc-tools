@@ -65,6 +65,13 @@ FIXTURES = {
     # decoder separating the block from the CVBS signal)
     "secam_cvbs": ("test-data/secam", "secam-etienne-cbars-10f", "SECAM", (".tbc.json", ".tbc.db")),
     "mesecam_yc": ("test-data/secam", "mesecam-tape275-testcard-10f", "MESECAM"),
+    # ld-decode 8.0 CVBS files (<name>.cvbs with its own <name>.meta,
+    # CVBS_U10_4FSC, one frame) of test cards: jason (PAL) and Snell & Wilcox
+    # SW2 (NTSC, a frame with a dropout in its .dropouts.meta, and its
+    # analogue audio <name>_audio_0.wav)
+    "pal_cvbs_u10": ("src/tbc-video-export/tests/files", "pal_composite_u10", "PAL", (".cvbs", ".meta")),
+    "ntsc_cvbs_u10": ("src/tbc-video-export/tests/files", "ntsc_composite_u10", "NTSC",
+                      (".cvbs", ".meta", ".dropouts.meta", "_audio_0.wav")),
     # pal_yc with MONO chosen in its metadata (as the chroma decoder dialog saves it)
     "pal_yc_mono": ("src/tbc-video-export/tests/files", "pal_svideo", "PAL"),
     "pal_cvbs_mono": ("src/tbc-video-export/tests/files", "pal_composite", "PAL"),
@@ -291,7 +298,7 @@ GUI_PROFILE_CODEC = {
 WEB_CODEC = {"h264": "h264", "hevc": "hevc", "av1": "av1"}
 VIDEO_EXTS = (".mkv", ".mov", ".mxf", ".mp4")
 
-# Colour-bar references in the SECAM fixtures, sampled on the active picture
+# Colour-bar references in the SECAM and CVBS fixtures, sampled on the active picture
 # scaled to 720x576: bar centre x positions (white, yellow, cyan, green,
 # magenta, red, blue) and the y span to average over.
 #   etienne: full-field EBU bars (Etienne Quadruplex, SECAM)
@@ -300,6 +307,12 @@ VIDEO_EXTS = (".mkv", ".mov", ".mxf", ".mp4")
 #            line (TBC samples 173-1119) rather than the capture's active
 #            area (203-1123): x_d1 = (203 + x * 920/720 - 173) * 720/946.
 #            The Etienne bars are wide enough to need no D1 variant.
+#   jason:   bar row of the jason PAL card (pal_cvbs_u10), which has no
+#            white bar
+#   snw:     the magenta and red blocks at the foot of the Snell & Wilcox
+#            NTSC card (ntsc_cvbs_u10): NTSC colour decoded half a subcarrier
+#            cycle out (samples two off the TBC grid) shows them green and cyan
+# A None centre skips that bar.
 # The last value is the minimum saturation (max-min RGB spread) a coloured
 # bar must keep: the Quadruplex bars are clean, the VHS card has reduced
 # chroma bandwidth (its cyan measures ~75).
@@ -307,6 +320,8 @@ BAR_LAYOUTS = {
     "etienne": ((45, 135, 222, 311, 400, 488, 578), 100, 400, 80),
     "tfb": ((162, 217, 272, 327, 382, 437, 492), 115, 195, 45),
     "tfb_d1": ((180, 234, 287, 341, 394, 448, 501), 115, 195, 45),
+    "jason": ((None, 166, 241, 320, 401, 478, 555), 200, 250, 100),
+    "snw": ((None, None, None, None, 131, 635, None), 525, 560, 100),
 }
 BAR_PATTERNS = (("white", (1, 1, 1)), ("yellow", (1, 1, 0)), ("cyan", (0, 1, 1)), ("green", (0, 1, 0)),
                 ("magenta", (1, 0, 1)), ("red", (1, 0, 0)), ("blue", (0, 0, 1)))
@@ -331,6 +346,8 @@ def bar_problems(env, path: Path, layout: str):
     centres, y0, y1, min_spread = BAR_LAYOUTS[layout]
     problems = []
     for (name, pattern), cx in zip(BAR_PATTERNS, centres):
+        if cx is None:
+            continue
         total, count = [0, 0, 0], 0
         for y in range(y0, y1, 2):
             for x in range(cx - 12, cx + 12, 2):
@@ -468,9 +485,12 @@ class Env:
                     decoy.chmod(decoy.stat().st_mode | stat.S_IEXEC)
         missing = []
         for key, (rel_dir, base, _system, *only) in FIXTURES.items():
-            # Y/C fixtures need their chroma TBC; all need the TBC + metadata.
+            # Y/C fixtures need their chroma TBC; all need the TBC + metadata
+            # (a CVBS file its .meta).
             required = (".tbc", ".tbc.json") + (("_chroma.tbc",) if key.endswith("_yc")
                                                 or FIXTURE_BUILDERS.get(key) is build_secam_composite else ())
+            if ".cvbs" in (only[0] if only else ()):
+                required = (".cvbs", ".meta")
             missing += [str(Path(rel_dir) / (base + suffix)) for suffix in required
                         if not (self.source / rel_dir / (base + suffix)).is_file()]
             dest = self.fixtures / key
@@ -499,7 +519,8 @@ class Env:
         return missing
 
     def fixture_tbc(self, key):
-        return self.fixtures / key / (FIXTURES[key][1] + ".tbc")
+        _rel_dir, base, _system, *only = FIXTURES[key]
+        return self.fixtures / key / (base + (".cvbs" if ".cvbs" in (only[0] if only else ()) else ".tbc"))
 
     def environ(self, case_home: Path):
         env = dict(os.environ)
@@ -749,6 +770,12 @@ def verify_output(env: Env, case: Case, out_base: Path, export_output: str = "")
             problems = [p for p in problems if wanted not in p]
             if not caught:
                 problems.append(f"field-order check did not report '{wanted}': the check is not sensitive")
+    if "concealments" in expect:
+        # tbc-video-export's closing line: "... with N dropout concealments."
+        found = re.search(r"with (\d+) dropout concealments", export_output)
+        if not found or int(found.group(1)) != expect["concealments"]:
+            problems.append(f"expected {expect['concealments']} dropout concealments, the export reported "
+                            f"{found.group(1) if found else 'none'}")
     if expect.get("bars"):
         bars = bar_problems(env, main, expect["bars"])
         if expect.get("bars_must_fail"):
@@ -1096,6 +1123,16 @@ def cli_cases(env: Env, level: str):
         ("segments-chapters-mov", "pal_segments_markers", ["--export-metadata", "--profile", "prores_hq"],
          {"frames": 4, "ext": "mov", "chapters": [("Start", 0.0), ("Intro", 0.04), ("User Marker (4)", 0.08)]}),
     ]
+    # ld-decode 8.0 CVBS input (.cvbs + .meta): colour checked through dropout
+    # correction (the NTSC file's dropout comes from its .dropouts.meta),
+    # straight from the file into the chroma decoder, and with VBI processing
+    option_cases += [
+        ("cvbs-u10-pal", "pal_cvbs_u10", [], {"bars": "jason", "concealments": 0}),
+        ("cvbs-u10-ntsc", "ntsc_cvbs_u10", [], {"bars": "snw", "concealments": 1}),
+        ("cvbs-u10-pal-no-dropout-correct", "pal_cvbs_u10", ["--no-dropout-correct"], {"bars": "jason"}),
+        ("cvbs-u10-ntsc-no-dropout-correct", "ntsc_cvbs_u10", ["--no-dropout-correct"], {"bars": "snw"}),
+        ("cvbs-u10-ntsc-process-vbi", "ntsc_cvbs_u10", ["--process-vbi"], {"bars": "snw", "concealments": 1}),
+    ]
     decoders = [("PAL2D", "pal_yc"), ("TRANSFORM2D", "pal_cvbs"), ("TRANSFORM3D", "pal_cvbs"),
                 ("NTSC1D", "ntsc_cvbs"), ("NTSC2D", "ntsc_cvbs"), ("NTSC3D", "ntsc_ld"),
                 ("NTSC3DNOADAPT", "ntsc_ld"), ("MONO", "pal_cvbs"), ("SECAM", "secam_yc")]
@@ -1114,7 +1151,8 @@ def cli_cases(env: Env, level: str):
                 "progressive-pal", "progressive-line-double", "progressive-d1-ntsc", "progressive-weaved",
                 "segments-mkv", "segments-mxf-prores", "segments-past-edge", "segments-d1",
                 "segments-timecode-mov", "segments-timecode-mkv",
-                "chapters-markers", "chapters-markers-mov", "segments-chapters-mkv", "segments-chapters-mov"}
+                "chapters-markers", "chapters-markers-mov", "segments-chapters-mkv", "segments-chapters-mov",
+                "cvbs-u10-pal", "cvbs-u10-ntsc", "cvbs-u10-ntsc-no-dropout-correct"}
         option_cases = [c for c in option_cases if c[0] in keep]
     for name, fixture, args, expect in option_cases:
         audio = expect.pop("_audio", 0)
@@ -1346,6 +1384,10 @@ def gui_cases(env: Env, level: str):
     # correction, and the 10-bit/8-bit FFV1 choice, all colour-checked.
     secam_range = [("inPointSpinBox", 1), ("outPointSpinBox", 2)]
     ffv1_case("gui-secam-bars-cvbs", secam_range, fixture="secam_cvbs", expect={"bars": "etienne"})
+    # ld-decode 8.0 CVBS files opened in tbc-analyse and exported; the NTSC
+    # file's <name>_audio_0.wav is taken as the audio track by itself
+    ffv1_case("gui-cvbs-u10-pal", [], fixture="pal_cvbs_u10", expect={"bars": "jason"})
+    ffv1_case("gui-cvbs-u10-ntsc", [], fixture="ntsc_cvbs_u10", expect={"bars": "snw"}, audio=1)
     cases.append(Case("gui", "gui-secam-bars-prores", "secam_yc",
                       widgets=[("profileComboBox", "prores")] + secam_range,
                       expect={"codec": "prores", "bars": "etienne"}))
@@ -1460,7 +1502,7 @@ def gui_cases(env: Env, level: str):
         keep = ("regression-", "profile-ffv1", "profile-prores", "profile-web", "framing-active_vbi",
                 "framing-ntsc-", "lossy-warning-", "vbi-",
                 "dropout-heavy", "audio-flac", "proxy-h264", "in-out-points", "custom-profile-config",
-                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-yc-mono-luma-only", "gui-cvbs-mono",
+                "system-", "gui-secam-bars-cvbs", "gui-secam-bars-prores", "gui-cvbs-u10-", "gui-yc-mono-luma-only", "gui-cvbs-mono",
                 "gui-progressive-pal-d1", "gui-progressive-ntsc-480", "gui-progressive-d10-refused", "gui-segments")
         cases = [c for c in cases if c.name.startswith(keep) and "container" not in c.name and "bit" not in c.name]
     return cases

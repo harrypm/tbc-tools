@@ -754,8 +754,8 @@ bool DiscMap::saveTargetMetadata(QFileInfo outputFileInfo)
     sourceVideoParameters.isMapped = true;
     targetMetadata.setVideoParameters(sourceVideoParameters);
 
-    // Store the PCM audio parameters
-    targetMetadata.setPcmAudioParameters(metaData->getPcmAudioParameters());
+    // Store the PCM audio parameters (a CVBS source has none)
+    if (metaData->hasPcmAudioParameters()) targetMetadata.setPcmAudioParameters(metaData->getPcmAudioParameters());
 
     // Set the number of sequential fields
     targetMetadata.setNumberOfFields(m_numberOfFrames * 2);

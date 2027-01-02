@@ -13,6 +13,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "tbc/logging.h"
+#include "cvbsfile.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -344,7 +345,8 @@ QString normalizedTeletextBaseName(const QFileInfo &pathInfo)
         QStringLiteral(".ytbc"),
         QStringLiteral(".ctbc"),
         QStringLiteral(".tbcy"),
-        QStringLiteral(".tbcc")
+        QStringLiteral(".tbcc"),
+        QStringLiteral(".cvbs")
     };
     for (const QString &suffix : suffixesToStrip) {
         if (!baseNameLower.endsWith(suffix)) {
@@ -484,7 +486,10 @@ QString resolveSourceFilenameForMetadata(const QString &metadataFilename)
         return output;
     };
 
-    if (metadataStemLower.endsWith(QStringLiteral(".tbc"))
+    if (metadataStemLower.endsWith(QStringLiteral(".cvbs"))) {
+        // <name>.cvbs.db: tbc-tools' metadata for a CVBS file
+        appendFileNameCandidate(metadataStem);
+    } else if (metadataStemLower.endsWith(QStringLiteral(".tbc"))
         || metadataStemLower.endsWith(QStringLiteral(".ytbc"))
         || metadataStemLower.endsWith(QStringLiteral(".ctbc"))
         || metadataStemLower.endsWith(QStringLiteral(".tbcy"))
@@ -511,6 +516,8 @@ QString resolveSourceFilenameForMetadata(const QString &metadataFilename)
         appendFileNameCandidate(metadataStem + QStringLiteral(".tbcy"));
         appendFileNameCandidate(metadataStem + QStringLiteral(".ctbc"));
         appendFileNameCandidate(metadataStem + QStringLiteral(".tbcc"));
+        // <name>.meta: a CVBS file's own metadata
+        appendFileNameCandidate(metadataStem + QStringLiteral(".cvbs"));
     }
 
     for (const QString &candidate : sourceCandidates) {
@@ -541,6 +548,8 @@ QString resolveMetadataFilenameForSource(const QString &sourceFilename,
     const auto appendCandidatesForFile = [&appendMetadataCandidate](const QFileInfo &info) {
         appendMetadataCandidate(info.filePath() + QStringLiteral(".json"));
         appendMetadataCandidate(info.filePath() + QStringLiteral(".db"));
+        // A CVBS file's own <name>.meta, after tbc-tools' <name>.cvbs.db
+        appendMetadataCandidate(CvbsFile::metaFileFor(info.filePath()));
 
         const QString basePath = QDir(info.absolutePath()).filePath(info.completeBaseName());
         appendMetadataCandidate(basePath + QStringLiteral(".json"));
@@ -767,6 +776,7 @@ bool isSupportedInputExtension(const QString &filePath)
         || suffix == QStringLiteral("ctbc")
         || suffix == QStringLiteral("tbcy")
         || suffix == QStringLiteral("tbcc")
+        || suffix == QStringLiteral("cvbs")
         || suffix == QStringLiteral("db")
         || suffix == QStringLiteral("json");
 }
@@ -1423,6 +1433,9 @@ MainWindow::MainWindow(QString inputFilenameParam, bool metadataOnlyParam, QWidg
     connect(metadataEditorDialog, &MetadataEditorDialog::pcmAudioParametersChanged,
             this, [this](const TbcMetaData::PcmAudioParameters &pcmAudioParameters) {
         if (!tbcSource.getIsSourceLoaded()) return;
+        // The dialog sends these with every edit: a source without PCM audio
+        // (a CVBS file) gets an invalid set back, which must not be stored
+        if (!pcmAudioParameters.isValid) return;
         tbcSource.setPcmAudioParameters(pcmAudioParameters);
         ui->actionSave_Metadata->setEnabled(true);
     });
@@ -5105,8 +5118,9 @@ void MainWindow::on_actionOpen_TBC_file_triggered()
     }
 
     QStringList filters;
-    filters << tr("TBC/Metadata (*.tbc *.ytbc *.ctbc *.tbcy *.tbcc *.db *.json)")
+    filters << tr("TBC/CVBS/Metadata (*.tbc *.ytbc *.ctbc *.tbcy *.tbcc *.cvbs *.db *.json)")
             << tr("TBC output (*.tbc *.ytbc *.ctbc *.tbcy *.tbcc)")
+            << tr("CVBS (*.cvbs)")
             << tr("Metadata (*.db *.json)")
             << tr("All Files (*)");
 
@@ -5129,7 +5143,7 @@ void MainWindow::on_actionOpen_TBC_file_triggered()
 
     if (!inputFileName.isEmpty() && !isSupportedInputExtension(inputFileName)) {
         QMessageBox::warning(this, tr("Unsupported file"),
-                             tr("Please select a supported file type (.tbc, .ytbc, .ctbc, .tbcy, .tbcc, .db, .json)."));
+                             tr("Please select a supported file type (.tbc, .ytbc, .ctbc, .tbcy, .tbcc, .cvbs, .db, .json)."));
         return;
     }
 
@@ -5280,7 +5294,7 @@ void MainWindow::on_actionProcess_VBI_triggered()
         inputFileName = QFileDialog::getOpenFileName(this,
                                                      tr("Select TBC file for VBI processing"),
                                                      startPath,
-                                                     tr("TBC files (*.tbc *.ytbc *.ctbc *.tbcy *.tbcc);;All Files (*)"));
+                                                     tr("TBC/CVBS files (*.tbc *.ytbc *.ctbc *.tbcy *.tbcc *.cvbs);;All Files (*)"));
 #endif
     }
     if (inputFileName.isEmpty()) {
@@ -5459,7 +5473,8 @@ void MainWindow::on_actionFix_JSON_SNR_triggered()
                || filename.endsWith(QStringLiteral(".ytbc"), Qt::CaseInsensitive)
                || filename.endsWith(QStringLiteral(".ctbc"), Qt::CaseInsensitive)
                || filename.endsWith(QStringLiteral(".tbcy"), Qt::CaseInsensitive)
-               || filename.endsWith(QStringLiteral(".tbcc"), Qt::CaseInsensitive);
+               || filename.endsWith(QStringLiteral(".tbcc"), Qt::CaseInsensitive)
+               || filename.endsWith(QStringLiteral(".cvbs"), Qt::CaseInsensitive);
     };
 
     // VITS metrics processing is now a mode of tbc-process-vbi (--vits), so fix
@@ -9024,6 +9039,22 @@ void MainWindow::on_finishedLoading(bool success)
         tbcDebugStream() << "MainWindow::loadTbcFile(): Setting source directory to:" << inFileInfo.absolutePath();
         configuration.writeConfiguration();
         applyEfmHandlerAutoloads(inFileInfo.absolutePath());
+
+        // A CVBS file's analogue audio is <name>_audio_N.wav beside it
+        // (ld-decode 8.0): the export's audio tracks, unless some are set
+        if (CvbsFile::isCvbsFile(inFileInfo.filePath()) && exportDialog
+            && !exportDialog->hasAudioTracksConfigured()) {
+            const QString basePath = QDir(inFileInfo.absolutePath()).filePath(inFileInfo.completeBaseName());
+            QStringList trackFiles;
+            QStringList trackNames;
+            for (qint32 track = 0; track < 4; track++) {
+                const QFileInfo wav(basePath + QStringLiteral("_audio_%1.wav").arg(track));
+                if (!wav.isFile()) break;
+                trackFiles << wav.absoluteFilePath();
+                trackNames << wav.completeBaseName();
+            }
+            if (!trackFiles.isEmpty()) exportDialog->loadAudioTracksForExport(trackFiles, trackNames);
+        }
     } else {
         // Load failed
         updateGuiUnloaded();

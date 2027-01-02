@@ -7,6 +7,8 @@ As there can be many capture issues (especially with damaged/rotten discs) combi
 
 It is recommended to run tbc-process-vbi on the input .tbc before running this tool.
 
+An ld-decode 8.0 CVBS file (`<name>.cvbs`) can be mapped like a .tbc; the output is a .tbc with its `.tbc.db`. Its analogue audio is `<name>_audio_0.wav`, not field-synced PCM, so no audio is mapped with it (as with `--no-audio`).
+
 ```
 Options:
   -h, --help     Displays this help.

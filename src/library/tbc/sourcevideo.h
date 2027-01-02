@@ -30,6 +30,10 @@
 #include <QDebug>
 #include <QVector>
 
+#include "cvbsfile.h"
+
+// Reads the fields of a TBC file, or of a CVBS file (<base>.cvbs with its
+// <base>.meta, see cvbsfile.h), which gives the same fields as a TBC.
 class SourceVideo
 {
 public:
@@ -84,6 +88,11 @@ private:
 
     // Field caching
     QCache<qint32, Data> fieldCache;
+
+    // CVBS input: fields cut from the frames (see cvbsfile.h)
+    bool isCvbsInput = false;
+    CvbsFile cvbsFile;
+    Data readCvbsField(qint32 fieldIndex);
 };
 
 #endif // SOURCEVIDEO_H

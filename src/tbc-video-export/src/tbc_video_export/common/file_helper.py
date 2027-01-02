@@ -152,16 +152,21 @@ class FileHelper:
         is auto-converted to JSON via tbc-metadata-converter so the
         JSON-based toolchain can consume it (decode-orc captures ship SQLite
         metadata at the base .tbc name, e.g. foo.tbc.db next to foo.tbcy).
+
+        A CVBS input (foo.cvbs) looks for foo.cvbs.json, then foo.cvbs.db
+        (what the tbc-tools write for it), then the decoder's own foo.meta.
         """
+        cvbs_input = self.tbcs.get(TBCType.COMBINED, Path()).suffix.lower() == ".cvbs"
         json_path = (
             Path(self._opts.input_tbc_json)
             if self._opts.input_tbc_json is not None
-            else Path(f"{self.input_name}.tbc.json")
+            else Path(f"{self.input_name}.cvbs.json" if cvbs_input else f"{self.input_name}.tbc.json")
         )
 
-        # --input-tbc-json pointing directly at a SQLite .db converts it (the
-        # suffix check must come first: a .db path is_file() too).
-        if json_path.suffix == ".db":
+        # --input-tbc-json pointing directly at a SQLite .db (or a CVBS .meta)
+        # converts it (the suffix check must come first: a .db path is_file()
+        # too).
+        if json_path.suffix in (".db", ".meta"):
             if json_path.is_file():
                 return self._convert_sqlite_to_json(json_path, json_path)
             return json_path
@@ -172,6 +177,10 @@ class FileHelper:
         db_path = json_path.with_suffix(".db")
         if db_path.is_file():
             return self._convert_sqlite_to_json(db_path, json_path)
+
+        meta_path = Path(f"{self.input_name}.meta")
+        if cvbs_input and self._opts.input_tbc_json is None and meta_path.is_file():
+            return self._convert_sqlite_to_json(meta_path, json_path)
 
         # No json and no db: return the original path so TBCJsonHelper raises
         # its usual 'TBC json not found' error.
@@ -337,6 +346,15 @@ class FileHelper:
             (f"{self.input_name}.tbcy", False),
             (f"{self.input_name}.ytbc", False),
         ]
+
+        # A CVBS file (ld-decode 8.0's default output: <name>.cvbs with its
+        # <name>.meta) is a combined capture the tbc-tools read as a TBC.
+        # Given as the input it comes first, else after the TBCs.
+        cvbs_candidate = (f"{self.input_name}.cvbs", True)
+        if Path(self._opts.input_file).suffix.lower() == ".cvbs":
+            luma_candidates.insert(0, cvbs_candidate)
+        else:
+            luma_candidates.append(cvbs_candidate)
 
         # Chroma candidates: the standard _chroma.tbc suffix first, then the
         # Y/C chroma extensions (.tbcc pairs with .tbcy, .ctbc pairs with

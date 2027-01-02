@@ -55,7 +55,9 @@ def parse_opts(
 
     # general
     general_opts = parser.add_argument_group("general")
-    general_opts.add_argument("input_file", type=str, help="Path to the TBC file.\n\n")
+    general_opts.add_argument(
+        "input_file", type=str, help="Path to the TBC file (or the .cvbs file of ld-decode 8.0).\n\n"
+    )
     general_opts.add_argument(
         "output_file",
         type=str,

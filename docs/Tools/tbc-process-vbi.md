@@ -9,6 +9,8 @@ It currently supports:
 * Closed Captions (NTSC only)
 * Vertical Interval Timecode
 
+An ld-decode 8.0 CVBS file (`<name>.cvbs`) can be the input too. Its own `<name>.meta` belongs to the decoder and is left as it is: without `--output-metadata`/`--output-json` the results go to `<name>.cvbs.db`, which the other tools read in preference to the `.meta` from then on.
+
 While ld-decode and vhs-decode extract some of this information during decoding, tbc-process-vbi supports more formats and does more thorough sanity-checking, so it's a good idea to run it after decoding and before further processing. If you are stacking multiple captures, you should run it again on the stacked TBC file to update the metadata.
 
 Syntax:

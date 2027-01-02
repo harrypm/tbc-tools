@@ -130,6 +130,8 @@ Please see the [releases page](https://github.com/harrypm/tbc-tools/releases/) f
 
 - **File Extensions**: TBC files use `.tbc` extension; metadata is commonly `.tbc.json` & `.tbc.db` (SQLite) 
 
+- **CVBS files (ld-decode 8.0)**: the tools also read ld-decode 8.0's default output, `<name>.cvbs` with its `<name>.meta` (CVBS file format, `CVBS_U10_4FSC` or `CVBS_U16_4FSC`, PAL or NTSC), as a TBC: give them the `.cvbs` file. Dropouts come from `<name>.dropouts.meta`. The fields are cut from the frames without resampling; NTSC fields come out sample for sample as in an ld-decode TBC. The decoder's `.meta` is never written: tbc-process-vbi and tbc-analyse's Save Metadata write `<name>.cvbs.db`, which the tools then read in its place. The analogue audio is `<name>_audio_0.wav` (give it to tbc-video-export as an audio track), not a field-synced `.pcm`.
+
 - **Dependencies**: Most tools require FFmpeg and other multimedia libraries.
 
 - **Performance**: Many tools support multi-threading for fast real-time or faster processing.

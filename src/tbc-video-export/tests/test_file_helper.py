@@ -144,6 +144,70 @@ class TestTBCJsonSqliteAutoConvert:
             os.chmod(tmp_path, stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO)
 
 
+class TestCvbsInput:
+    """An ld-decode 8.0 CVBS file (<name>.cvbs with its own <name>.meta)."""
+
+    FIXTURE = Path(__file__).parent / "files" / "ntsc_composite_u10"
+
+    def _stage(self, tmp_path: Path, converted: bool = True, with_tbc: bool = False) -> Path:
+        """Stage cap.cvbs + cap.meta.
+
+        converted: also cap.cvbs.json, as an earlier run leaves it (so no
+        tbc-metadata-converter is needed); with_tbc: also a cap.tbc (empty)
+        with its cap.tbc.json.
+        """
+        for suffix in (".cvbs", ".meta"):
+            (tmp_path / f"cap{suffix}").write_bytes(Path(f"{self.FIXTURE}{suffix}").read_bytes())
+        ntsc_json = (Path(__file__).parent / "files" / "ntsc_composite.tbc.json").read_text()
+        if converted:
+            (tmp_path / "cap.cvbs.json").write_text(ntsc_json)
+        if with_tbc:
+            (tmp_path / "cap.tbc").touch()
+            (tmp_path / "cap.tbc.json").write_text(ntsc_json)
+        return tmp_path / "cap.cvbs"
+
+    def test_cvbs_is_combined(
+        self,
+        program_state: Callable[[list[str], Path], ProgramState],
+        tmp_path: Path,
+    ) -> None:
+        state = program_state([], self._stage(tmp_path))
+        helper = FileHelper(state.opts, state.config)
+
+        assert helper.tbcs == {TBCType.COMBINED: tmp_path / "cap.cvbs"}
+        assert helper.tbc_luma == tmp_path / "cap.cvbs"
+
+    def test_given_file_wins_over_a_tbc_of_the_same_name(
+        self,
+        program_state: Callable[[list[str], Path], ProgramState],
+        tmp_path: Path,
+    ) -> None:
+        cvbs = self._stage(tmp_path, with_tbc=True)
+
+        state = program_state([], cvbs)
+        assert FileHelper(state.opts, state.config).tbcs[TBCType.COMBINED] == cvbs
+
+        state = program_state([], tmp_path / "cap.tbc")
+        assert FileHelper(state.opts, state.config).tbcs[TBCType.COMBINED] == tmp_path / "cap.tbc"
+
+    def test_meta_auto_converts_to_json(
+        self,
+        program_state: Callable[[list[str], Path], ProgramState],
+        tmp_path: Path,
+    ) -> None:
+        if not _converter_available():
+            pytest.skip("tbc-metadata-converter not found in PATH or script dir.")
+
+        state = program_state([], self._stage(tmp_path, converted=False))
+        helper = FileHelper(state.opts, state.config)
+
+        assert helper.tbc_json.video_system == VideoSystem.NTSC
+        # tbc-tools' metadata for <name>.cvbs is <name>.cvbs.db / .cvbs.json
+        assert helper.tbc_json.file_name == tmp_path / "cap.cvbs.json"
+        # the decoder's .meta is left as it was
+        assert (tmp_path / "cap.meta").read_bytes() == Path(f"{self.FIXTURE}.meta").read_bytes()
+
+
 class TestTBCJson:
     """Tests for tbc json helper."""
 

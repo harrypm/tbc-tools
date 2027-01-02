@@ -30,6 +30,7 @@
 #include <QDir>
 
 #include "tbc/logging.h"
+#include "cvbsfile.h"
 #include "discmapper.h"
 namespace {
 void appendMetadataCandidate(QStringList &candidates, const QString &candidate)
@@ -47,6 +48,8 @@ QStringList metadataCandidatesForInput(const QString &inputFilename)
     QStringList candidates;
     appendMetadataCandidate(candidates, inputFilename + QStringLiteral(".db"));
     appendMetadataCandidate(candidates, inputFilename + QStringLiteral(".json"));
+    // A CVBS file (<name>.cvbs, see cvbsfile.h): its own <name>.meta, after tbc-tools' <name>.cvbs.db
+    appendMetadataCandidate(candidates, CvbsFile::metaFileFor(inputFilename));
 
     const QFileInfo inputInfo(inputFilename);
     const QString basePath = QDir(inputInfo.absolutePath()).filePath(inputInfo.completeBaseName());
@@ -228,6 +231,13 @@ int main(int argc, char *argv[])
             qCritical("The specified output file already exists - please delete the existing file or use another output file name");
             return -1;
         }
+    }
+
+    // A CVBS file's analogue audio is <name>_audio_0.wav, not field-synced
+    // PCM, so there is no audio to map with it
+    if (!noAudio && CvbsFile::isCvbsFile(inputFilename)) {
+        qInfo() << "CVBS input: its analogue audio (<name>_audio_0.wav) is not mapped - no analogue audio will be written (as --no-audio)";
+        noAudio = true;
     }
 
     // Perform disc mapping

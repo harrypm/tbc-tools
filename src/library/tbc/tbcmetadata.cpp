@@ -14,6 +14,7 @@
 
 #include "tbcmetadata.h"
 
+#include "cvbsfile.h"
 #include "sqliteio.h"
 #include "jsonio.h"
 
@@ -910,6 +911,7 @@ bool TbcMetaData::read(QString fileName)
 
         return true;
     }
+    if (CvbsFile::isCvbsMetaFile(fileName)) return readCvbs(fileName);
     if (!QFileInfo::exists(fileName)) {
         qCritical() << "SQLite input file does not exist:" << fileName;
         return false;
@@ -1043,6 +1045,13 @@ bool TbcMetaData::read(QString fileName)
 // Write all metadata out to an SQLite file
 bool TbcMetaData::write(QString fileName) const
 {
+    if (CvbsFile::isCvbsMetaFile(fileName)) {
+        // The decoder's CVBS metadata, which decode-orc and the decoder's own
+        // tools read too: tbc-tools keeps its metadata beside it instead
+        qCritical().noquote() << "Not writing to" << fileName
+                              << "- it is CVBS metadata; tbc-tools writes the metadata of <name>.cvbs to <name>.cvbs.db";
+        return false;
+    }
     if (isJsonMetadataFilename(fileName)) {
         std::ofstream jsonFile(fileName.toStdString());
         if (jsonFile.fail()) {
@@ -1238,6 +1247,91 @@ bool TbcMetaData::write(QString fileName) const
         return false;
     }
 
+    return true;
+}
+
+// Read the metadata of a CVBS file from its <base>.meta: the video parameters
+// of a TBC with the same fields (see cvbsfile.h), one field record per field
+// and the dropouts of <base>.dropouts.meta
+bool TbcMetaData::readCvbs(const QString &fileName)
+{
+    CvbsFile cvbs;
+    QString error;
+    if (!cvbs.open(fileName, error)) {
+        qCritical().noquote() << error;
+        return false;
+    }
+    QVector<DropOuts> fieldDropOuts;
+    if (!cvbs.readDropouts(fieldDropOuts, error)) {
+        qWarning().noquote() << error << "- reading the file without its dropouts";
+        fieldDropOuts = QVector<DropOuts>(cvbs.frames * 2);
+    }
+
+    clear();
+
+    videoParameters.numberOfSequentialFields = cvbs.frames * 2;
+    videoParameters.system = cvbs.system;
+    videoParameters.fieldWidth = cvbs.fieldWidth();
+    videoParameters.fieldHeight = cvbs.fieldHeight();
+    videoParameters.white16bIre = cvbs.white16bIre();
+    videoParameters.black16bIre = cvbs.black16bIre();
+    videoParameters.blanking16bIre = cvbs.blanking16bIre();
+    if (cvbs.system == PAL) {
+        // 4fSC. The burst and active area are those of an ld-decode TBC: the
+        // CVBS lines start at 0H, as the TBC's do.
+        videoParameters.sampleRate = 17734475.0;
+        videoParameters.colourBurstStart = 98;
+        videoParameters.colourBurstEnd = 138;
+        videoParameters.activeVideoStart = 185;
+        videoParameters.activeVideoEnd = 1107;
+        // The samples are subcarrier-locked, but the reader already lines up
+        // the second field (see cvbsfile.h); set, this would make
+        // tbc-chroma-decoder shift it by two samples again
+        videoParameters.isSubcarrierLocked = false;
+    } else {
+        // 4fSC. The reader cuts the fields as in an ld-decode NTSC TBC (see
+        // cvbsfile.h), so the burst and active area are the TBC's.
+        videoParameters.sampleRate = 4.0 * 315.0e6 / 88.0;
+        videoParameters.colourBurstStart = 74;
+        videoParameters.colourBurstEnd = 110;
+        videoParameters.activeVideoStart = 134;
+        videoParameters.activeVideoEnd = 894;
+        videoParameters.isSubcarrierLocked = true;
+    }
+    // tapeFormat stays empty, as in an ld-decode TBC (capture_notes is free text)
+    videoParameters.gitBranch = cvbs.gitBranch;
+    videoParameters.gitCommit = cvbs.gitCommit;
+    videoParameters.isValid = true;
+
+    // A file starts on the first field of the colour sequence (NTSC colour
+    // frame A, PAL sequence frame 1); the field phase IDs follow from that
+    const qint32 sequenceFields = cvbs.system == PAL ? 8 : 4;
+    fields.reserve(cvbs.frames * 2);
+    for (qint32 i = 0; i < cvbs.frames * 2; i++) {
+        Field field;
+        field.seqNo = i + 1;
+        field.isFirstField = (i % 2) == 0;
+        field.syncConf = 100;
+        field.fieldPhaseID = (i % sequenceFields) + 1;
+        field.audioSamples = 0;
+        field.dropOuts = fieldDropOuts[i];
+        fields.append(field);
+    }
+
+    qInfo().noquote() << "Reading CVBS file" << cvbs.cvbsFileName << "-" << (cvbs.system == PAL ? "PAL," : "NTSC,")
+                      << cvbs.encodingName + "," << cvbs.frames << "frames from" << (cvbs.decoder.isEmpty() ? QStringLiteral("an unnamed decoder") : cvbs.decoder);
+    if (!cvbs.isLocked) {
+        qWarning().noquote() << fileName << "declares STANDARD_STABLE_UNLOCKED: the subcarrier phase is not locked"
+                             << "to the samples, so the field phase IDs are assumed from the position in the file"
+                             << "and NTSC colour may decode wrongly";
+    }
+    if (!cvbs.isContinuous) {
+        qInfo().noquote() << fileName << "declares sequence_continuous = false: the frames hold at least one"
+                          << "discontinuity (typically a skip during the decode)";
+    }
+
+    initialiseVideoSystemParameters();
+    generatePcmAudioMap();
     return true;
 }
 

@@ -19,6 +19,7 @@
 
 #include "tbcsource.h"
 #include "tbc/logging.h"
+#include "cvbsfile.h"
 #include "yuvrangedialog.h"
 
 #include "sourcefield.h"
@@ -805,6 +806,15 @@ void TbcSource::unloadSource()
     resetState();
 }
 
+// Where the metadata read from metadataFilename is saved: there, except for a
+// CVBS file's <name>.meta, which belongs to the decoder - tbc-tools saves its
+// metadata to <name>.cvbs.db and reads that in preference from then on
+QString TbcSource::saveMetadataFilename(const QString &metadataFilename)
+{
+    if (!CvbsFile::isCvbsMetaFile(metadataFilename)) return metadataFilename;
+    return metadataFilename.chopped(5) + QStringLiteral(".cvbs.db");
+}
+
 // Start saving the metadata file for the current source
 void TbcSource::saveSourceMetadata()
 {
@@ -812,10 +822,11 @@ void TbcSource::saveSourceMetadata()
     tbcDebugStream() << "TbcSource::saveSourceMetadata(): Starting background save thread";
     disconnect(&watcher, &QFutureWatcher<bool>::finished, nullptr, nullptr);
     connect(&watcher, &QFutureWatcher<bool>::finished, this, &TbcSource::finishBackgroundSave);
+    const QString metadataFilename = saveMetadataFilename(currentMetadataFilename);
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    future = QtConcurrent::run(this, &TbcSource::startBackgroundSave, currentMetadataFilename);
+    future = QtConcurrent::run(this, &TbcSource::startBackgroundSave, metadataFilename);
 #else
-    future = QtConcurrent::run(&TbcSource::startBackgroundSave, this, currentMetadataFilename);
+    future = QtConcurrent::run(&TbcSource::startBackgroundSave, this, metadataFilename);
 #endif
     watcher.setFuture(future);
 }
@@ -1361,6 +1372,9 @@ void TbcSource::setVideoParameters(const TbcMetaData::VideoParameters &videoPara
 // Get the PcmAudioParameters for the current source
 const TbcMetaData::PcmAudioParameters &TbcSource::getPcmAudioParameters() const
 {
+    // No PCM audio (a CVBS file): an invalid set
+    static const TbcMetaData::PcmAudioParameters none;
+    if (!metaData.hasPcmAudioParameters()) return none;
     return metaData.getPcmAudioParameters();
 }
 
@@ -2724,6 +2738,11 @@ bool TbcSource::startBackgroundLoad(QString sourceFilename)
         if (!candidates.contains(baseDbCandidate)) {
             candidates << baseDbCandidate;
         }
+        // A CVBS file's own <name>.meta, after tbc-tools' <name>.cvbs.db
+        const QString cvbsMetaCandidate = CvbsFile::metaFileFor(info.filePath());
+        if (!cvbsMetaCandidate.isEmpty()) {
+            candidates << cvbsMetaCandidate;
+        }
         const QString suffix = info.suffix().toLower();
         if (suffix == QLatin1String("ytbc")
             || suffix == QLatin1String("ctbc")
@@ -2951,6 +2970,10 @@ bool TbcSource::startBackgroundSave(QString metadataFilename)
 
 void TbcSource::finishBackgroundSave()
 {
+    // A CVBS file's metadata now lives in <name>.cvbs.db
+    const bool saved = future.result();
+    if (saved) currentMetadataFilename = saveMetadataFilename(currentMetadataFilename);
+
     // Send a finished saving message to the main window
-    emit finishedSaving(future.result());
+    emit finishedSaving(saved);
 }

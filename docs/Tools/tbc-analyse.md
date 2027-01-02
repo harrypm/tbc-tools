@@ -58,6 +58,8 @@ This will display a list of available files filtered by the .tbc extension.  Sim
 
 If you decoded a videotape using vhs-decode, then you will have two TBC files, one for luma and one for chroma - you can select either of them and tbc-analyse will open both automatically.
 
+ld-decode 8.0 writes a CVBS file by default (`<name>.cvbs` with its `<name>.meta`): open the `.cvbs` file. Its metadata is the decoder's `.meta` (with the dropouts of `<name>.dropouts.meta`), which tbc-analyse never writes: Save Metadata writes `<name>.cvbs.db`, which is opened in preference to the `.meta` from then on.
+
 # The tbc-analyse main window
 
 Once a TBC file is opened the main window provides a view of the currently selected video frame as well as information about the current frame.  There are two primary frame views selected by the 'Source' button which changes to 'Chroma' when clicked to indicate the currently selected viewing mode.

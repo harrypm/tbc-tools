@@ -274,6 +274,9 @@ public:
     void setVideoParameters(const VideoParameters &videoParameters);
 
     const PcmAudioParameters &getPcmAudioParameters() const;
+    // False when the metadata has no PCM audio (a CVBS file, whose audio is a
+    // separate WAV): getPcmAudioParameters() then throws
+    bool hasPcmAudioParameters() const { return pcmAudioParameters.isValid; }
     void setPcmAudioParameters(const PcmAudioParameters &pcmAudioParam);
 
     // Handle line parameters
@@ -330,6 +333,8 @@ private:
     void initialiseVideoSystemParameters();
     qint32 getFieldNumber(qint32 frameNumber, qint32 field) const;
     void generatePcmAudioMap();
+    // The metadata of a CVBS file (<base>.meta, see cvbsfile.h)
+    bool readCvbs(const QString &fileName);
 };
 
 #endif // TBCMETADATA_H

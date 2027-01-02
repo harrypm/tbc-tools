@@ -75,6 +75,34 @@ bool SourceVideo::open(QString filename, qint32 _fieldLength, qint32 _fieldLineL
         return false;
     }
 
+    // A CVBS file: its .meta gives the encoding and the number of frames
+    isCvbsInput = CvbsFile::isCvbsFile(filename);
+    if (isCvbsInput) {
+        QString error;
+        if (!cvbsFile.open(CvbsFile::metaFileFor(filename), error)) {
+            qWarning().noquote() << error;
+            return false;
+        }
+        if (_fieldLength != cvbsFile.fieldWidth() * cvbsFile.fieldHeight()
+            || (_fieldLineLength != -1 && _fieldLineLength != cvbsFile.fieldWidth())) {
+            qWarning().noquote() << "The metadata's field size does not match the CVBS file" << filename
+                                 << QStringLiteral("(%1 x %2)").arg(cvbsFile.fieldWidth()).arg(cvbsFile.fieldHeight());
+            return false;
+        }
+        inputFile.setFileName(filename);
+        if (!inputFile.open(QIODevice::ReadOnly)) {
+            qWarning() << "Could not open" << filename << "as source video input file";
+            return false;
+        }
+        availableFields = cvbsFile.frames * 2;
+        tbcDebugStream() << "SourceVideo::open(): CVBS file," << cvbsFile.encodingName << "-" << cvbsFile.frames
+                         << "frames," << availableFields << "fields available";
+        fieldCache.clear();
+        isSourceVideoOpen = true;
+        inputFilePos = -1;
+        return true;
+    }
+
     // Open the source video file
     inputFile.setFileName(filename);
     if (filename == "-") {
@@ -119,6 +147,7 @@ void SourceVideo::close()
     tbcDebugStream() << "SourceVideo::close(): Called, closing the source video file and emptying the frame cache";
     inputFile.close();
     isSourceVideoOpen = false;
+    isCvbsInput = false;
     inputFilePos = -1;
 
     tbcDebugStream() << "SourceVideo::close(): Source video input file closed";
@@ -149,8 +178,9 @@ qint32 SourceVideo::getFieldLength()
 // If startFieldLine and endFieldLine are both -1, read the whole field.
 void SourceVideo::setChunkedReads(bool enabled)
 {
-    // Only for files: a pipe is already read in order by one process
-    chunkedReads = enabled && isSourceVideoOpen && availableFields != -1;
+    // Only for TBC files: a pipe is already read in order by one process, and
+    // a CVBS file is read a field at a time (see readCvbsField)
+    chunkedReads = enabled && isSourceVideoOpen && availableFields != -1 && !isCvbsInput;
     chunkBuffer.clear();
     chunkStart = -1;
     if (!chunkedReads) return;
@@ -208,6 +238,27 @@ SourceVideo::Data SourceVideo::getVideoField(qint32 fieldNumber, qint32 startFie
 
     // Ensure source video is open
     if (!isSourceVideoOpen) qFatal("Application requested TBC field before opening TBC file - Fatal error");
+
+    if (isCvbsInput) {
+        if (fieldNumber < 0 || fieldNumber >= availableFields) {
+            qFatal("Application requested a field outside the input CVBS file");
+        }
+        Data field;
+        if (fieldCache.contains(fieldNumber)) {
+            field = *fieldCache.object(fieldNumber);
+        } else {
+            field = readCvbsField(fieldNumber);
+            fieldCache.insert(fieldNumber, new Data(field), 1);
+        }
+        if (startFieldLine == -1 && endFieldLine == -1) return field;
+
+        // A range of lines (field lines count from 1)
+        if (startFieldLine < 1 || endFieldLine < startFieldLine || endFieldLine > cvbsFile.fieldHeight()) {
+            qFatal("Application requested out-of-bounds field line");
+        }
+        const qint32 width = cvbsFile.fieldWidth();
+        return field.mid((startFieldLine - 1) * width, (endFieldLine - startFieldLine + 1) * width);
+    }
 
     // Calculate the position of the require field line data
     qint64 requiredStartPosition = static_cast<qint64>(fieldByteLength) * static_cast<qint64>(fieldNumber);
@@ -310,15 +361,39 @@ SourceVideo::Data SourceVideo::getVideoField(qint32 fieldNumber, qint32 startFie
     return outputFieldData;
 }
 
+// Cut one field (fieldIndex from 0) out of the CVBS frames: fieldLength
+// samples from CvbsFile::fieldStart, as 16-bit TBC samples
+SourceVideo::Data SourceVideo::readCvbsField(qint32 fieldIndex)
+{
+    // The last frame's second field runs one line past the end of the
+    // frames, and the first NTSC field starts two samples before them: those
+    // samples are blanking
+    Data field(fieldLength, static_cast<quint16>(cvbsFile.blanking16bIre()));
+    const qint64 fieldStart = cvbsFile.fieldStart(fieldIndex);
+    const qint64 start = qMax<qint64>(fieldStart, 0);
+    const qint64 end = qMin<qint64>(fieldStart + fieldLength, static_cast<qint64>(cvbsFile.frames) * cvbsFile.frameSamples());
+    const qint64 count = end - start;
 
+    if (!inputFile.seek(start * 2)) qFatal("Could not seek to the required field position in the input CVBS file");
+    quint16 *samples = field.data() + (start - fieldStart);
+    char *buffer = reinterpret_cast<char *>(samples);
+    qint64 received = 0;
+    while (received < count * 2) {
+        const qint64 receivedBytes = inputFile.read(buffer + received, count * 2 - received);
+        if (receivedBytes <= 0) break;
+        received += receivedBytes;
+    }
+    if (received != count * 2) qFatal("Could not read field data from the input CVBS file");
+    inputFilePos = start * 2 + received;
 
-
-
-
-
-
-
-
-
-
-
+    if (cvbsFile.encoding == CvbsFile::Encoding::U10) {
+        // CVBS_U10_4FSC stores the 10-bit code as a signed 16-bit word; x64 is
+        // the TBC's 16-bit scale (CVBS_U16_4FSC is that already). Codes above
+        // 1023 (a LaserDisc PAL pilot burst) clip at 65535, as in a TBC.
+        for (qint64 i = 0; i < count; i++) {
+            const qint32 value = static_cast<qint16>(samples[i]) * 64;
+            samples[i] = static_cast<quint16>(qBound(0, value, 65535));
+        }
+    }
+    return field;
+}

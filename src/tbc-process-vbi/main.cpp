@@ -49,6 +49,7 @@
 #include "processingpool.h"
 #include "teletextintegration.h"
 #include "tbc/logging.h"
+#include "cvbsfile.h"
 #include "tbc/uistyle.h"
 
 namespace {
@@ -67,6 +68,8 @@ QStringList metadataCandidatesForInput(const QString &inputFilename)
     QStringList candidates;
     appendMetadataCandidate(candidates, inputFilename + QStringLiteral(".db"));
     appendMetadataCandidate(candidates, inputFilename + QStringLiteral(".json"));
+    // A CVBS file (<name>.cvbs, see cvbsfile.h): its own <name>.meta, after tbc-tools' <name>.cvbs.db
+    appendMetadataCandidate(candidates, CvbsFile::metaFileFor(inputFilename));
 
     const QFileInfo inputInfo(inputFilename);
     const QString basePath = QDir(inputInfo.absolutePath()).filePath(inputInfo.completeBaseName());
@@ -301,6 +304,11 @@ static int runCli(int argc, char *argv[])
         outputMetadataFilename = parser.value(outputMetadataOption);
     } else if (parser.isSet(outputJsonOption)) {
         outputMetadataFilename = parser.value(outputJsonOption);
+    } else if (CvbsFile::isCvbsMetaFile(inputMetadataFilename)) {
+        // <name>.meta is the decoder's CVBS metadata: the results go to
+        // <name>.cvbs.db, which the tools then read in preference to it
+        outputMetadataFilename = inputMetadataFilename.chopped(5) + QStringLiteral(".cvbs.db");
+        qInfo().nospace().noquote() << "CVBS input: writing the metadata to " << outputMetadataFilename;
     }
 
     // Open the source video metadata

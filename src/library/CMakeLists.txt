@@ -1,4 +1,5 @@
 add_library(tbc-library STATIC
+    tbc/cvbsfile.cpp
     tbc/dropouts.cpp
     tbc/filters.cpp
     tbc/jsonio.cpp

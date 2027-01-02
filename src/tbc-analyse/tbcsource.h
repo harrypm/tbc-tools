@@ -367,6 +367,7 @@ private:
     bool startBackgroundLoad(QString sourceFilename);
     bool startBackgroundLoadMetadata(QString metadataFilename, QString displayFilename);
     bool startBackgroundSave(QString metadataFilename);
+    static QString saveMetadataFilename(const QString &metadataFilename);
     void applyChromaSettingsFromMetadata(const TbcMetaData::VideoParameters &videoParameters);
 
     bool metadataOnly;

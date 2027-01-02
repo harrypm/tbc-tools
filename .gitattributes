@@ -7,7 +7,9 @@
 *.tbcy  binary
 *.ctbc  binary
 *.ytbc  binary
+*.cvbs  binary
 *.db    binary
+*.meta  binary
 *.pcm   binary
 *.efm   binary
 *.ac3   binary
